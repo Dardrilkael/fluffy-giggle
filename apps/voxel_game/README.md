@@ -102,9 +102,10 @@ display-only diagnostics:
 
 The original RGBA v2 `terrain.png` and `.rgba-terrain` sidecar remain the
 voxel import source. The additional maps do not change or participate in the
-game's terrain reconstruction. The current game profile remains 256x256 at
-1 metre per pixel; larger resolutions and multi-resolution regional tiling
-are future work, not part of this first export implementation.
+game's terrain reconstruction. The current game profile remains 256x256 with one world-coordinate unit per
+pixel. The code does not yet assign that unit a physical metre scale; larger
+resolutions and multi-resolution regional tiling are future work, not part of
+this first export implementation.
 
 Each generated world also writes diagnostic preview PNGs under
 `worlds/generated-world/diagnostics/`. These are display-only outputs and do
