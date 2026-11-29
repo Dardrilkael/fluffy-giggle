@@ -97,7 +97,7 @@ display-only diagnostics:
   `lake-mask.png`. Values are exact IDs/flags, not colorized previews.
 - `watershed-ids.u32le`: one unsigned 32-bit little-endian watershed ID per
   pixel, row-major. This preserves basin identifiers beyond the 8-bit range.
-- `maps.json`: dimensions, coordinate origin/convention, 1 metre per pixel,
+- `maps.json`: dimensions, coordinate origin/convention, one world-coordinate unit per pixel,
   layer meaning, bit depth, units, encoding, and physical decode ranges.
 
 The original RGBA v2 `terrain.png` and `.rgba-terrain` sidecar remain the
