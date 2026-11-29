@@ -1212,3 +1212,29 @@ TEST_CASE("typed biome IDs select distinct ecological surface materials") {
     CHECK(volume.at(2, 20, 0).material_id == 13u); // red sand
     CHECK(volume.at(3, 20, 0).material_id == 15u); // peat
 }
+
+
+TEST_CASE("river influence expands the carved channel beyond its centerline") {
+    WorldDataMapImages maps;
+    maps.elevation = {2, 1, {static_cast<std::uint16_t>(20.0 / 56.0 * 65535.0),
+                              static_cast<std::uint16_t>(20.0 / 56.0 * 65535.0)}};
+    maps.lake_bed_elevation = maps.elevation;
+    maps.mountain_strength = {2, 1, {0u, 0u}};
+    maps.river_strength = {2, 1, {0u, 0u}};
+    maps.river_influence = {2, 1, {65535u, 0u}};
+    maps.material_id = {2, 1, {1u, 1u}};
+    maps.biome_id = {2, 1, {8u, 8u}};
+    maps.feature_flags = {2, 1, {0u, 0u}};
+    maps.ocean_mask = {2, 1, {0u, 0u}};
+    maps.lake_mask = {2, 1, {0u, 0u}};
+    maps.stream_order = {2, 1, {0u, 0u}};
+
+    TerrainSettings settings;
+    settings.min_height = 0.0f;
+    settings.max_height = 56.0f;
+    settings.volume_height = 64u;
+    const auto volume = generate_voxel_volume(maps, settings);
+    CHECK(volume.at(0, 19, 0).kind == VoxelKind::Solid);
+    CHECK(volume.at(0, 20, 0).kind == VoxelKind::Water);
+    CHECK(volume.at(1, 20, 0).kind == VoxelKind::Solid);
+}
