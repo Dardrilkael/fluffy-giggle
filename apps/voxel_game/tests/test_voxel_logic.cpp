@@ -1516,14 +1516,14 @@ TEST_CASE("meshing: exposed faces are classified once and greedily grouped by te
   CHECK(tile1->geometry.vertices.size() == 5u * 4u);
   CHECK(tile1->geometry.indices.size() == 5u * 6u);
 
-  // Water still emits only its top tile, never side or bottom faces.
+  // Water emits its top and exposed side faces, but not its underside.
   clear_chunk();
   CHECK(world.set_block(x, y, z, voxel::Block::water));
   const auto water = world.build_chunk_meshes(cx, cz);
   REQUIRE(water.size() == 1u);
   CHECK(water[0].tile == 7);
-  CHECK(water[0].geometry.vertices.size() == 4u);
-  CHECK(water[0].geometry.indices.size() == 6u);
+  CHECK(water[0].geometry.vertices.size() == 5u * 4u);
+  CHECK(water[0].geometry.indices.size() == 5u * 6u);
 }
 
 TEST_CASE("meshing: cut-out blocks preserve opaque neighbor faces") {

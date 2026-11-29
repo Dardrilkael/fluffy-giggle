@@ -282,7 +282,13 @@ using FaceTileCache =
         if (type_index >= static_cast<std::size_t>(Block::count_)) continue;
 
         for (int fi = 0; fi < 6; ++fi) {
-          const int tile = atlas::kTileFor[type_index][fi];
+          int tile = atlas::kTileFor[type_index][fi];
+          // Water uses its animated surface tile on exposed vertical faces
+          // too, so rivers and lake edges remain visible at eye level.
+          // Keep the underside unrendered; water is not a solid block.
+          if (type == Block::water && fi >= 2 && tile < 0) {
+            tile = atlas::kTileFor[type_index][0];
+          }
           if (tile < 0 || tile >= atlas::kTileCount) continue;
 
           const FaceDir& face = kFaces[fi];
