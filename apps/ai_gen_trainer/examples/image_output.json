@@ -1,0 +1,18 @@
+{
+    "image": {
+        "input": [1, 2, 2],
+        "layers": [
+            {
+                "type": "conv2d",
+                "output_channels": 2,
+                "kernel": [2, 2],
+                "activation": "tanh"
+            }
+        ]
+    },
+    "trunk": [
+        {"units": 4, "activation": "tanh"},
+        {"units": 2, "activation": "linear"}
+    ],
+    "output": {"type": "image", "shape": [1, 1, 2]}
+}

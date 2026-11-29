@@ -31,6 +31,11 @@ if(ws_want_math)
   # numerics home, consumed PRIVATE - never a ws::math type in spice headers).
   add_subdirectory(math)
 endif()
+if(ws_want_ai_gen)
+  # ws::ai_gen: dense/CNN/text/hybrid networks, MSE/classification, SGD/Adam
+  # and exact resumable checkpoints. Pure std + core, with math PRIVATE.
+  add_subdirectory(ai_gen)
+endif()
 # ws::input is the input family promoted out of ui (stage 3a): the event
 # types + the InputFrame snapshot, pure CPU and GLFW-free (codes ride as
 # plain ints). ws::ui's platform TUs are the only writers of an InputFrame,

@@ -6,6 +6,7 @@ A C++20 monorepo for building native applications: a self-contained GUI framewor
 
 - **Self-contained GUI framework** (`ws::ui`) — widget system, canvas layer, docking shell, theme engine with skins, immediate-mode GUI over a retained renderer, Vulkan-backed 2D renderer
 - **SPICE circuit simulator** (`ws::spice`) — netlist parser, MNA solver, `.op`/`.dc`/`.tran`/`.ac` analyses, diode/BJT/MOSFET device models
+- **Neural networks** (`ws::ai_gen`) — dense, CNN, text-embedding and image+text models, SGD/Adam, classification/tensor regression, portable models and exact resumable checkpoints
 - **Schematic editor** (`ws::circsim`) — `.csim` format, graph-based net building, ERC, symbol libraries, headless SVG render
 - **Physics engine** (`ws::physics`) — unified 2D/3D API over Box2D and Jolt (both private backends)
 - **Networking** (`ws::net`) — event loop, framed TCP, UDP, LAN discovery
@@ -18,6 +19,7 @@ A C++20 monorepo for building native applications: a self-contained GUI framewor
 libs/
   core      - logging, asserts, Result<T>/Status error types
   math      - Matrix<T>, LU decomposition, sparse solver, vecmath
+  ai_gen    - dense/CNN/text/hybrid networks, training sessions, model files
   input     - GLFW-free event types + InputFrame (touch/mouse unified)
   gfx       - Vulkan device layer (volk/VMA, all private)
   ui        - app shell + widgets + renderer + canvas + GUI + docking shell
@@ -34,6 +36,7 @@ apps/
   circsim_editor  - schematic capture + simulation (desktop + Android)
   ui_gallery      - widget showcase (desktop + Android)
   spice           - SPICE CLI
+  ai_gen_trainer  - neural-network train/resume/info/predict CLI
   circsim_cli     - circsim CLI (run/erc/netlist/symbols)
   bounce          - physics + UI + audio demo (desktop + Android)
   chatter         - LAN chat (desktop + Android)
@@ -114,6 +117,7 @@ cmake --build --preset spice-debug
 | `bounce` | Physics + UI + audio composition demo | Desktop, Android |
 | `chatter` | LAN chat over ws::net with tap-phrase palette | Desktop, Android |
 | `spice` | SPICE CLI (`run`, `check`, `--format raw`, `--keep-going`) | Desktop |
+| `ai_gen_trainer` | Dense/CNN/text/hybrid CSV training, exact resume, inspection and prediction | Desktop |
 | `circsim_cli` | Circsim CLI (`run`, `erc`, `netlist`, `symbols`) | Desktop |
 | `shell_example` | AppShell acceptance app (text + plot scratchpad) | Desktop |
 | `playground` | Shell smoke-test app | Desktop |
