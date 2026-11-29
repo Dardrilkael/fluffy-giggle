@@ -8,8 +8,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <array>
 #include <fstream>
+#include <iomanip>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -45,6 +48,179 @@ void write_diagnostic_png(
   }
 }
 
+
+void write_gray16_map(
+    const std::filesystem::path& path,
+    const ws::rgba_terrain_core::WorldScalar16Map& map) {
+  const auto status = ws::image::write_gray16_png_file(
+      path.string(), static_cast<std::uint32_t>(map.width),
+      static_cast<std::uint32_t>(map.height), map.pixels);
+  if (!status) {
+    throw std::runtime_error("could not write 16-bit world map '" +
+                             path.string() + "': " + status.error().message);
+  }
+}
+
+void write_gray8_map(
+    const std::filesystem::path& path,
+    const ws::rgba_terrain_core::WorldCategory8Map& map) {
+  const auto status = ws::image::write_gray8_png_file(
+      path.string(), static_cast<std::uint32_t>(map.width),
+      static_cast<std::uint32_t>(map.height), map.pixels);
+  if (!status) {
+    throw std::runtime_error("could not write categorical world map '" +
+                             path.string() + "': " + status.error().message);
+  }
+}
+
+void write_watershed_ids(
+    const std::filesystem::path& path,
+    const ws::rgba_terrain_core::WorldIdentifier32Map& map) {
+  std::filesystem::create_directories(path.parent_path());
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  if (!output) {
+    throw std::runtime_error("could not create watershed ID map: " + path.string());
+  }
+  // Explicit little-endian serialization; never depend on host byte order.
+  std::array<char, 4> bytes{};
+  for (const std::uint32_t value : map.pixels) {
+    bytes[0] = static_cast<char>(value & 0xFFu);
+    bytes[1] = static_cast<char>((value >> 8u) & 0xFFu);
+    bytes[2] = static_cast<char>((value >> 16u) & 0xFFu);
+    bytes[3] = static_cast<char>((value >> 24u) & 0xFFu);
+    output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  }
+  output.flush();
+  if (!output) {
+    throw std::runtime_error("could not finish watershed ID map: " + path.string());
+  }
+}
+
+[[nodiscard]] std::string maps_manifest_text(
+    const ws::rgba_terrain_core::WorldDataMapImages& maps,
+    std::size_t width, std::size_t depth,
+    const ws::rgba_terrain_core::TerrainSettings& settings) {
+  std::ostringstream json;
+  json << std::setprecision(17);
+  json
+      << "{\n"
+      << "  \"schema_version\": 1,\n"
+      << "  \"width\": " << width << ",\n"
+      << "  \"height\": " << depth << ",\n"
+      << "  \"origin_world\": [0, 0],\n"
+      << "  \"coordinate_convention\": \"X east, Z south; row-major; pixel (0,0) is the world origin\",\n"
+      << "  \"horizontal_scale_m_per_pixel\": 1.0,\n"
+      << "  \"world_extent_m\": [" << width << ", " << depth << "],\n"
+      << "  \"maps\": [\n";
+
+  struct Entry {
+    const char* file;
+    const char* semantic;
+    const char* units;
+    const char* encoding;
+    double minimum;
+    double maximum;
+    int bit_depth;
+  };
+  const std::array<Entry, 15> continuous{{
+      {"elevation.png", "surface elevation", "m", "linear_unorm16", settings.min_height, settings.max_height, 16},
+      {"temperature.png", "surface air temperature", "degC", "linear_unorm16", maps.temperature_min_c, maps.temperature_max_c, 16},
+      {"humidity.png", "moisture availability index (not relative humidity)", "unitless", "linear_unorm16", 0.0, 1.0, 16},
+      {"precipitation.png", "normalized precipitation", "unitless", "linear_unorm16", 0.0, 1.0, 16},
+      {"orographic-lift.png", "orographic lift", "unitless", "linear_unorm16", 0.0, 1.0, 16},
+      {"rain-shadow.png", "rain-shadow strength", "unitless", "linear_unorm16", 0.0, 1.0, 16},
+      {"ocean-moisture.png", "ocean moisture contribution", "unitless", "linear_unorm16", 0.0, 1.0, 16},
+      {"flow-accumulation.png", "precipitation-derived flow accumulation", "routing-cell equivalents", "log1p_unorm16", 0.0, maps.flow_accumulation_max, 16},
+      {"river-strength.png", "river strength", "unitless", "linear_unorm16", 0.0, 1.0, 16},
+      {"lake-depth.png", "lake depth", "m", "linear_unorm16", 0.0, maps.lake_depth_max_m, 16},
+      {"river-influence.png", "river landform influence", "unitless", "linear_unorm16", 0.0, 1.0, 16},
+      {"mountain-peak-distance.png", "distance from mountain peak systems", "m", "linear_unorm16", 0.0, maps.mountain_peak_distance_max_m, 16},
+      {"hydraulic-erosion-delta.png", "hydraulic elevation change", "normalized elevation fraction", "signed_unorm16_midpoint_32768", -maps.hydraulic_delta_max, maps.hydraulic_delta_max, 16},
+      {"thermal-erosion-delta.png", "thermal elevation change", "normalized elevation fraction", "signed_unorm16_midpoint_32768", -maps.thermal_delta_max, maps.thermal_delta_max, 16},
+      {"fluvial-terrain-delta.png", "fluvial landform elevation change", "normalized elevation fraction", "signed_unorm16_midpoint_32768", -maps.fluvial_delta_max, maps.fluvial_delta_max, 16},
+  }};
+  for (const auto& item : continuous) {
+    json << "    {\"file\": \"" << item.file << "\", \"semantic\": \""
+         << item.semantic << "\", \"bit_depth\": " << item.bit_depth
+         << ", \"units\": \"" << item.units << "\", \"encoding\": \""
+         << item.encoding << "\", \"minimum\": " << item.minimum
+         << ", \"maximum\": " << item.maximum << "},\n";
+  }
+  const std::array<Entry, 9> categorical{{
+      {"ocean-mask.png", "ocean mask (0=land, 1=ocean)", "category", "raw_u8", 0, 1, 8},
+      {"biome-id.png", "biome identifier", "category ID", "raw_u8", 0, 255, 8},
+      {"ecosystem-id.png", "ecosystem identifier", "category ID", "raw_u8", 0, 255, 8},
+      {"material-id.png", "surface material identifier", "category ID", "raw_u8", 0, 15, 8},
+      {"feature-flags.png", "surface feature bit flags", "bit field", "raw_u8", 0, 255, 8},
+      {"drainage-direction.png", "D8 drainage direction (0..7; 255=sink)", "category", "raw_u8", 0, 255, 8},
+      {"stream-order.png", "Strahler stream order", "order", "raw_u8", 0, 255, 8},
+      {"river-class.png", "river class (0=none, 1=stream, 2=river, 3=major)", "category", "raw_u8", 0, 3, 8},
+      {"lake-mask.png", "inland lake mask (0=no, 1=yes)", "category", "raw_u8", 0, 1, 8},
+  }};
+  for (const auto& item : categorical) {
+    json << "    {\"file\": \"" << item.file << "\", \"semantic\": \""
+         << item.semantic << "\", \"bit_depth\": " << item.bit_depth
+         << ", \"units\": \"" << item.units << "\", \"encoding\": \""
+         << item.encoding << "\", \"minimum\": " << item.minimum
+         << ", \"maximum\": " << item.maximum << "},\n";
+  }
+  json
+      << "    {\"file\": \"watershed-ids.u32le\", \"semantic\": \"stable watershed outlet identifier\", "
+      << "\"bit_depth\": 32, \"units\": \"unsigned ID\", \"encoding\": \"u32le row-major binary\", "
+      << "\"minimum\": 0, \"maximum\": 4294967295}\n"
+      << "  ]\n"
+      << "}\n";
+  return json.str();
+}
+
+void write_world_data_maps(
+    const std::filesystem::path& directory,
+    const ws::rgba_terrain_core::WorldDataMapImages& maps,
+    std::size_t width, std::size_t depth,
+    const ws::rgba_terrain_core::TerrainSettings& settings) {
+  std::filesystem::create_directories(directory);
+#define WS_WRITE_GRAY16(name, filename) write_gray16_map(directory / filename, maps.name)
+  WS_WRITE_GRAY16(elevation, "elevation.png");
+  WS_WRITE_GRAY16(temperature, "temperature.png");
+  WS_WRITE_GRAY16(humidity, "humidity.png");
+  WS_WRITE_GRAY16(precipitation, "precipitation.png");
+  WS_WRITE_GRAY16(orographic_lift, "orographic-lift.png");
+  WS_WRITE_GRAY16(rain_shadow, "rain-shadow.png");
+  WS_WRITE_GRAY16(ocean_moisture, "ocean-moisture.png");
+  WS_WRITE_GRAY16(flow_accumulation, "flow-accumulation.png");
+  WS_WRITE_GRAY16(river_strength, "river-strength.png");
+  WS_WRITE_GRAY16(lake_depth, "lake-depth.png");
+  WS_WRITE_GRAY16(river_influence, "river-influence.png");
+  WS_WRITE_GRAY16(mountain_peak_distance, "mountain-peak-distance.png");
+  WS_WRITE_GRAY16(hydraulic_erosion_delta, "hydraulic-erosion-delta.png");
+  WS_WRITE_GRAY16(thermal_erosion_delta, "thermal-erosion-delta.png");
+  WS_WRITE_GRAY16(fluvial_terrain_delta, "fluvial-terrain-delta.png");
+#undef WS_WRITE_GRAY16
+#define WS_WRITE_GRAY8(name, filename) write_gray8_map(directory / filename, maps.name)
+  WS_WRITE_GRAY8(ocean_mask, "ocean-mask.png");
+  WS_WRITE_GRAY8(biome_id, "biome-id.png");
+  WS_WRITE_GRAY8(ecosystem_id, "ecosystem-id.png");
+  WS_WRITE_GRAY8(material_id, "material-id.png");
+  WS_WRITE_GRAY8(feature_flags, "feature-flags.png");
+  WS_WRITE_GRAY8(drainage_direction, "drainage-direction.png");
+  WS_WRITE_GRAY8(stream_order, "stream-order.png");
+  WS_WRITE_GRAY8(river_class, "river-class.png");
+  WS_WRITE_GRAY8(lake_mask, "lake-mask.png");
+#undef WS_WRITE_GRAY8
+  write_watershed_ids(directory / "watershed-ids.u32le", maps.watershed_id);
+
+  std::ofstream manifest(directory / "maps.json",
+                         std::ios::binary | std::ios::trunc);
+  if (!manifest) {
+    throw std::runtime_error("could not create world maps manifest");
+  }
+  manifest << maps_manifest_text(maps, width, depth, settings);
+  manifest.flush();
+  if (!manifest) {
+    throw std::runtime_error("could not finish writing world maps manifest");
+  }
+}
+
 [[nodiscard]] std::string metadata_text() {
   return
       "# RGBA terrain data map v2\n"
@@ -74,7 +250,7 @@ MapFiles generated_map_files() {
       std::filesystem::path("worlds") / "generated-world";
   return {directory / "terrain.png", directory / "terrain.rgba-terrain",
           directory / "terrain.channels.png", directory / "terrain.rgb.png",
-          directory / "diagnostics"};
+          directory / "diagnostics", directory / "maps"};
 }
 
 void generate_png_map(const MapFiles& files, std::uint32_t seed) {
@@ -91,10 +267,16 @@ void generate_png_map(const MapFiles& files, std::uint32_t seed) {
   const auto settings = terrain_world_profile::settings();
   ws::rgba_terrain_core::WorldClimateDiagnosticImages climate_diagnostics;
   ws::rgba_terrain_core::WorldHydrologyDiagnosticImages hydrology_diagnostics;
+  ws::rgba_terrain_core::WorldDataMapImages data_maps;
   const auto image = sampler.generate_rgba_region(
       0, 0, width, depth, settings,
-      &climate_diagnostics, &hydrology_diagnostics);
+      &climate_diagnostics, &hydrology_diagnostics, &data_maps);
   const auto bytes = flatten_rgba(image);
+
+  if (!files.data_maps_directory.empty()) {
+    write_world_data_maps(files.data_maps_directory, data_maps,
+                          width, depth, settings);
+  }
 
   if (!files.diagnostics_directory.empty()) {
     std::filesystem::create_directories(files.diagnostics_directory);
