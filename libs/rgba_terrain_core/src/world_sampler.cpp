@@ -266,25 +266,76 @@ TerrainField evaluate_terrain(const WorldPlan& plan, double x, double z,
     const double province = fbm(
         warped_x / province_scale, warped_z / province_scale,
         plan.seed ^ 0xA341316CC8013EA4ull, 4);
+    // Lowland relief remains visible between mountain systems. Province
+    // undulation provides broad basins and plateaus; the finer field adds
+    // rolling terrain without letting small noise dominate the silhouette.
     const double hills = fbm(
         warped_x / (province_scale * 0.21),
         warped_z / (province_scale * 0.21),
         plan.seed ^ 0x2718281828459045ull, 3);
-    const double ridge_source = fbm(
-        warped_x / (province_scale * 0.13),
-        warped_z / (province_scale * 0.13),
-        plan.seed ^ 0xAD90777D5A17E3B1ull, 3);
-    const double ridge = std::pow(std::max(0.0, 1.0 - std::abs(ridge_source)),
-                                  1.45);
+
+    // Mountain systems are deliberately built at three nested scales:
+    // a warped massif envelope, long ridge chains, and smaller peak detail.
+    // The old single ridge field was sampled at only 0.13 * province_scale;
+    // it produced narrow noisy ridges instead of broad connected ranges.
+    const double mountain_warp_scale = province_scale * 0.92;
+    const double mountain_warp_x = fbm(
+        warped_x / mountain_warp_scale + 13.7,
+        warped_z / mountain_warp_scale - 6.1,
+        plan.seed ^ 0x6A09E667F3BCC909ull, 3);
+    const double mountain_warp_z = fbm(
+        warped_x / mountain_warp_scale - 19.3,
+        warped_z / mountain_warp_scale + 4.7,
+        plan.seed ^ 0xBB67AE8584CAA73Bull, 3);
+    const double mountain_x =
+        warped_x + mountain_warp_x * province_scale * 0.24;
+    const double mountain_z =
+        warped_z + mountain_warp_z * province_scale * 0.24;
+
+    const double massif_source = fbm(
+        mountain_x / (province_scale * 0.78),
+        mountain_z / (province_scale * 0.78),
+        plan.seed ^ 0x3C6EF372FE94F82Bull, 4);
+    const double major_ridge_source = fbm(
+        mountain_x / (province_scale * 0.34),
+        mountain_z / (province_scale * 0.34),
+        plan.seed ^ 0xA54FF53A5F1D36F1ull, 4);
+    const double peak_detail_source = fbm(
+        mountain_x / (province_scale * 0.105),
+        mountain_z / (province_scale * 0.105),
+        plan.seed ^ 0x510E527FADE682D1ull, 3);
+
+    const double massif = smoothstep(-0.48, 0.34, massif_source);
+    const double major_ridge = std::pow(
+        std::max(0.0, 1.0 - std::abs(major_ridge_source)), 1.35);
+    const double peak_detail = std::pow(
+        std::max(0.0, 1.0 - std::abs(peak_detail_source)), 1.55);
+
     const double mountain_region =
-        smoothstep(0.08, 0.62, province) *
-        smoothstep(-0.18, 0.48, continentalness);
-    const double mountain_strength = clamp01(mountain_region * ridge);
+        smoothstep(0.04, 0.54, province) *
+        smoothstep(-0.22, 0.46, continentalness);
+    const double mountain_belt =
+        mountain_region * (0.38 + 0.62 * massif);
+    const double mountain_strength = clamp01(
+        mountain_belt *
+        (0.26 + 0.74 * major_ridge) *
+        (0.76 + 0.24 * peak_detail));
+
+    // Elevation is raised by the broad mountain body first, then by its
+    // major ridge crest and local peaks. A separate lower-amplitude shoulder
+    // creates foothills around the massif instead of an abrupt mountain wall.
+    const double mountain_relief = mountain_belt *
+        (0.075 + 0.205 * major_ridge + 0.055 * peak_detail);
+    const double foothill_envelope =
+        mountain_region * smoothstep(-0.58, 0.02, massif_source) *
+        (1.0 - smoothstep(0.30, 0.82, massif_source));
+    const double foothill_relief = foothill_envelope *
+        (0.025 + 0.025 * (0.5 + 0.5 * hills));
 
     const double elevation = clamp01(
         plan.sea_level_fraction + continentalness * 0.30 +
-        province * 0.06 + hills * 0.025 + mountain_strength * 0.25 +
-        regional_elevation_bias);
+        province * 0.075 + hills * 0.035 + mountain_relief +
+        foothill_relief + regional_elevation_bias);
 
     return {elevation, continentalness, mountain_strength};
 }
