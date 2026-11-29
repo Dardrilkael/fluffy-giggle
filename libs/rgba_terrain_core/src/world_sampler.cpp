@@ -1049,9 +1049,9 @@ void apply_fluvial_terrain_shaping(
         const std::size_t fan_seed_cell = fan_distance.nearest_source[i];
         if (fan_seed_cell < count &&
             fan_river_source_for_cell[fan_seed_cell] < count) {
-            const std::size_t river_source =
+            const std::size_t fan_river_source =
                 fan_river_source_for_cell[fan_seed_cell];
-            const HydrologyField& river = cells[river_source];
+            const HydrologyField& river = cells[fan_river_source];
             const double runoff = runoff_factor(river.accumulation, threshold);
             const auto radii = river_radii(river, scale, threshold);
             const double fan_radius = radii[2] *
@@ -1063,7 +1063,7 @@ void apply_fluvial_terrain_shaping(
                 const std::size_t seed_x = seed % width;
                 const std::size_t seed_z = seed / width;
                 const auto d = static_cast<std::uint8_t>(
-                    cells[river_source].direction);
+                    cells[fan_river_source].direction);
                 const double flow_x = static_cast<double>(drainage_dx[d]);
                 const double flow_z = static_cast<double>(drainage_dz[d]);
                 const double vx = static_cast<double>(
@@ -1799,63 +1799,6 @@ HydrologyGrid build_hydrology_grid(const WorldPlan& plan) {
     return grid;
 }
 
-// Compute the base terrain elevation at the exact world coordinate,
-// matching the logic in sample_impl for the baseline terrain (no erosion).
-// This includes regional influences, climate (for precipitation), lake
-// surface elevation, and river channel cuts. Returns true if the final
-// elevation <= sea_level_fraction.
-//
-// The comparison accounts for the uint16 packing precision used in the
-// baseline terrain's pixel output (packed_height / 65535.0), which rounds
-// to nearest. We simulate the exact pack/unpack cycle to match the test.
-bool sample_original_ocean(const WorldPlan& plan,
-                           double world_x, double world_z) {
-    const double x = world_x;
-    const double z = world_z;
-
-    // Evaluate regional influences (same as sample_impl).
-    const RegionalInfluences regions = evaluate_regions(plan, x, z);
-    const double region_blend = std::min(1.0, regions.weight_sum);
-    const double regional_elevation_bias = regions.weight_sum > 0.0
-        ? (regions.elevation_sum / regions.weight_sum) * region_blend
-        : 0.0;
-
-    // Evaluate base terrain (same as sample_impl, without erosion offset).
-    const TerrainField terrain = evaluate_terrain(
-        plan, x, z, regional_elevation_bias);
-    const double normalized_elevation = terrain.normalized_elevation;
-
-    // Evaluate climate for precipitation (same as sample_impl).
-    const ClimateField climate = evaluate_climate(
-        plan, x, z, regions, terrain);
-
-    // Evaluate hydrology at this coordinate for river/lake info
-    // (same as sample_impl with include_local_hydrology = true).
-    const HydrologyField hydrology = evaluate_hydrology(
-        plan, x, z, normalized_elevation, climate.precipitation);
-
-    // Compute surface elevation (lake surface or terrain elevation).
-    const double surface_elevation = hydrology.lake
-        ? hydrology.lake_surface_elevation
-        : normalized_elevation;
-
-    // Apply river channel cut (same as pixel packing code).
-    const double channel_cut = hydrology.river
-        ? plan.hydrology.river_channel_depth_fraction * hydrology.river_strength
-        : 0.0;
-
-    const double final_elevation = std::max(0.0, surface_elevation - channel_cut);
-
-    // Simulate the exact pack/unpack cycle used in the baseline terrain:
-    // packed_height = lround(final_elevation * 65535.0), clamped to [0, 65535]
-    // unpacked = packed_height / 65535.0
-    // Ocean if unpacked <= sea_level_fraction
-    const long packed_height = std::lround(final_elevation * 65535.0);
-    const std::uint16_t clamped = static_cast<std::uint16_t>(
-        std::clamp(packed_height, 0l, 65535l));
-    const double unpacked_elevation = static_cast<double>(clamped) / 65535.0;
-    return unpacked_elevation <= plan.sea_level_fraction;
-}
 
 const HydrologyField& hydrology_at(
     const HydrologyGrid& grid, const WorldPlan& plan,
@@ -2087,9 +2030,8 @@ RgbaImage WorldSampler::generate_rgba_region(
         throw std::out_of_range("RGBA region lies outside the finite world");
     }
 
-    // Build a hydrology grid with erosion_enabled = false to exactly match
-    // the baseline terrain's hydrology for ocean classification.
-    // This ensures the erosion_delta diagnostic has zero values at ocean pixels.
+    // Build a hydrology grid with erosion_enabled = false to match the
+    // baseline terrain's lake classification for exact ocean check.
     WorldPlan baseline_plan = plan_;
     baseline_plan.hydrology.erosion_enabled = false;
     const HydrologyGrid baseline_hydrology = build_hydrology_grid(baseline_plan);
@@ -2184,58 +2126,65 @@ RgbaImage WorldSampler::generate_rgba_region(
 
             // Erosion is simulated only on land routing cells. Do not let
             // bilinear interpolation blend neighboring land offsets into
-            // ocean pixels. Use the baseline terrain's hydrology grid (built
-            // with erosion_enabled = false) for river/lake classification,
-            // and compute the exact per-pixel base terrain elevation to match
-            // the baseline terrain's per-pixel ocean check.
-            const bool base_terrain_is_ocean =
-                baseline_hydrology.valid &&
-                [&]() {
-                    const double scale = plan_.hydrology.routing_cell_scale;
-                    const auto gx = std::min(
-                        baseline_hydrology.width - 1,
-                        static_cast<std::size_t>(world_x / scale));
-                    const auto gz = std::min(
-                        baseline_hydrology.height - 1,
-                        static_cast<std::size_t>(world_z / scale));
-                    const auto& hydro = baseline_hydrology.cells[gz * baseline_hydrology.width + gx];
+            // ocean pixels. Compute the exact per-pixel base terrain elevation
+            // (same as sample_impl with erosion_offset = 0) and match the
+            // baseline terrain's per-pixel ocean check exactly.
+            //
+            // The baseline terrain's RGBA packs elevation via sample_impl which:
+            // 1. Uses erosion_offset = 0 for ocean pixels, baseline_offset for land
+            // 2. Checks is_ocean after applying offset
+            // 3. For land+lake pixels, uses lake_surface_elevation
+            const bool base_terrain_is_ocean = [&]() {
+                const double x = static_cast<double>(world_x);
+                const double z = static_cast<double>(world_z);
+                const RegionalInfluences regions = evaluate_regions(plan_, x, z);
+                const double region_blend = std::min(1.0, regions.weight_sum);
+                const double regional_elevation_bias = regions.weight_sum > 0.0
+                    ? (regions.elevation_sum / regions.weight_sum) * region_blend
+                    : 0.0;
+                const TerrainField terrain = evaluate_terrain(
+                    plan_, x, z, regional_elevation_bias);
 
-                    // Compute base terrain elevation at exact world coordinate (same as sample_impl
-                    // with erosion_offset = 0). This matches the baseline terrain's per-pixel
-                    // elevation computation which uses evaluate_terrain at the exact coordinate.
-                    const double x = static_cast<double>(world_x);
-                    const double z = static_cast<double>(world_z);
-                    const RegionalInfluences regions = evaluate_regions(plan_, x, z);
-                    const double region_blend = std::min(1.0, regions.weight_sum);
-                    const double regional_elevation_bias = regions.weight_sum > 0.0
-                        ? (regions.elevation_sum / regions.weight_sum) * region_blend
-                        : 0.0;
-                    const TerrainField terrain = evaluate_terrain(
-                        plan_, x, z, regional_elevation_bias);
-                    const double normalized_elevation = terrain.normalized_elevation;
+                // Erosion never runs on ocean routing cells, so a pixel whose
+                // terrain elevation is already at or below sea level stays
+                // ocean no matter what the offset grid says.
+                if (!baseline_hydrology.valid) {
+                    return terrain.normalized_elevation <=
+                        plan_.sea_level_fraction;
+                }
 
-                    // Compute surface elevation (lake surface or terrain elevation)
-                    // using river/lake info from baseline hydrology grid (grid resolution)
-                    const double surface_elevation = hydro.lake
-                        ? hydro.lake_surface_elevation
-                        : normalized_elevation;
+                // The baseline terrain feeds this same bilinear offset into
+                // sample_impl for every pixel it treats as land, so the
+                // ocean classification has to use the same interpolation -
+                // a nearest routing-cell lookup disagrees with it.
+                const double baseline_offset = sample_elevation_offset(
+                    baseline_hydrology.elevation_offsets,
+                    baseline_hydrology.width, baseline_hydrology.height,
+                    plan_.hydrology.routing_cell_scale, world_x, world_z);
+                double effective_elevation = clamp01(
+                    terrain.normalized_elevation + baseline_offset);
 
-                    // River channels are already carved into the baseline
-                    // fluvial elevation offset; do not apply a second cut.
-                    const double channel_cut = 0.0;
+                // Now check if this effective elevation makes it ocean
+                if (effective_elevation <= plan_.sea_level_fraction) {
+                    return true;  // Ocean pixel
+                }
 
-                    const double final_elevation = std::max(0.0, surface_elevation - channel_cut);
+                // Land pixel: check if it's in a lake basin
+                const auto& hydro = hydrology_at(
+                    baseline_hydrology, plan_, world_x, world_z);
+                if (hydro.lake) {
+                    // Use lake surface elevation
+                    effective_elevation = hydro.lake_surface_elevation;
+                }
 
-                    // Simulate the exact pack/unpack cycle used in the baseline terrain:
-                    // packed_height = lround(final_elevation * 65535.0), clamped to [0, 65535]
-                    // unpacked = packed_height / 65535.0
-                    // Ocean if unpacked <= sea_level_fraction
-                    const long packed_height = std::lround(final_elevation * 65535.0);
-                    const std::uint16_t clamped = static_cast<std::uint16_t>(
-                        std::clamp(packed_height, 0l, 65535l));
-                    const double unpacked_elevation = static_cast<double>(clamped) / 65535.0;
-                    return unpacked_elevation <= plan_.sea_level_fraction;
-                }();
+                // Final check: is the packed elevation <= sea level?
+                const double surface_elevation = effective_elevation;
+                const long packed_height = std::lround(surface_elevation * 65535.0);
+                const std::uint16_t clamped = static_cast<std::uint16_t>(
+                    std::clamp(packed_height, 0l, 65535l));
+                const double unpacked_elevation = static_cast<double>(clamped) / 65535.0;
+                return unpacked_elevation <= plan_.sea_level_fraction;
+            }();
 
             const double erosion_offset =
                 hydrology_grid.valid && !base_terrain_is_ocean

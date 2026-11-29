@@ -89,15 +89,19 @@ TEST_CASE("gradient terrain fields vary spatially and remain order-independent")
 
     double horizontal_variation = 0.0;
     double vertical_variation = 0.0;
-    for (std::size_t row = 0; row < 3; ++row) {
-        for (std::size_t column = 0; column < 2; ++column) {
+    for (std::size_t row = 0; row < 3u; ++row) {
+        for (std::size_t column = 0; column < 2u; ++column) {
             const std::size_t index = row * 3u + column;
             horizontal_variation += std::abs(
                 forward[index + 1u].normalized_elevation -
                 forward[index].normalized_elevation);
-            vertical_variation += std::abs(
-                forward[index + 3u].normalized_elevation -
-                forward[index].normalized_elevation);
+            // Only compare a row against the one below it; the last row has
+            // no successor, so stop before running off the end of the array.
+            if (row + 1u < 3u) {
+                vertical_variation += std::abs(
+                    forward[index + 3u].normalized_elevation -
+                    forward[index].normalized_elevation);
+            }
         }
     }
     CHECK(horizontal_variation > 1.0e-5);
@@ -381,8 +385,9 @@ TEST_CASE("whole-world erosion changes terrain deterministically and preserves c
             const auto& basin_pixel =
                 erosion_diagnostics.watershed_basins.at(world_x, world_z);
             if (!routing_ocean_mask[cell]) {
-                CHECK(basin_pixel.r != 0u || basin_pixel.g != 0u ||
-                      basin_pixel.b != 0u);
+                const bool has_basin_id = basin_pixel.r != 0u || basin_pixel.g != 0u ||
+                                          basin_pixel.b != 0u;
+                CHECK(has_basin_id);
             }
 
             const int direction = direction_from_pixel(
