@@ -1012,3 +1012,70 @@ TEST_CASE("generate full 256x256 terrain with erosion and save output files") {
     CHECK(min_elev < 0.1);  // Should reach near 0 (sea level)
     CHECK(max_elev > 0.4);  // Should reach reasonable mountain height (default plan peaks ~0.45)
 }
+
+TEST_CASE("typed world maps preserve terrain data and chunk alignment") {
+    auto plan = make_default_world_plan(96, 80, 0x16B17u);
+    plan.scales.continent_scale = 120.0;
+    plan.scales.province_scale = 48.0;
+    plan.scales.ecosystem_scale = 32.0;
+    plan.scales.sub_biome_scale = 12.0;
+    plan.scales.habitat_scale = 4.0;
+    plan.hydrology.routing_cell_scale = 8.0;
+    plan.validate();
+
+    const WorldSampler sampler(std::move(plan));
+    TerrainSettings settings;
+    settings.min_height = 0.0f;
+    settings.max_height = 56.0f;
+    settings.sea_level = 12u;
+
+    WorldDataMapImages full_maps;
+    const auto full = sampler.generate_rgba_region(
+        0, 0, 96, 80, settings, nullptr, nullptr, &full_maps);
+
+    const std::size_t count = 96u * 80u;
+    CHECK(full_maps.elevation.pixels.size() == count);
+    CHECK(full_maps.temperature.pixels.size() == count);
+    CHECK(full_maps.humidity.pixels.size() == count);
+    CHECK(full_maps.precipitation.pixels.size() == count);
+    CHECK(full_maps.flow_accumulation.pixels.size() == count);
+    CHECK(full_maps.biome_id.pixels.size() == count);
+    CHECK(full_maps.drainage_direction.pixels.size() == count);
+    CHECK(full_maps.watershed_id.pixels.size() == count);
+
+    for (const std::size_t index : {0u, 17u, 95u, 96u, 1234u, count - 1u}) {
+        const auto& pixel = full.pixels[index];
+        const std::uint16_t packed_height = static_cast<std::uint16_t>(
+            (static_cast<std::uint16_t>(pixel.r) << 8u) | pixel.g);
+        CHECK(full_maps.elevation.pixels[index] == packed_height);
+        CHECK(full_maps.biome_id.pixels[index] == pixel.a);
+        CHECK(full_maps.material_id.pixels[index] == (pixel.b & 0x0Fu));
+        CHECK(full_maps.humidity.pixels[index] <= 65535u);
+        CHECK(full_maps.precipitation.pixels[index] <= 65535u);
+    }
+
+    WorldDataMapImages west_maps;
+    WorldDataMapImages east_maps;
+    const auto west = sampler.generate_rgba_region(
+        0, 0, 32, 80, settings, nullptr, nullptr, &west_maps);
+    const auto east = sampler.generate_rgba_region(
+        32, 0, 64, 80, settings, nullptr, nullptr, &east_maps);
+
+    for (std::size_t z = 0; z < 80u; ++z) {
+        for (std::size_t x = 0; x < 96u; ++x) {
+            const std::size_t full_index = z * 96u + x;
+            const bool is_west = x < 32u;
+            const std::size_t region_index =
+                z * (is_west ? 32u : 64u) + (is_west ? x : x - 32u);
+            const auto& regional_maps = is_west ? west_maps : east_maps;
+            CHECK(full_maps.elevation.pixels[full_index] ==
+                  regional_maps.elevation.pixels[region_index]);
+            CHECK(full_maps.temperature.pixels[full_index] ==
+                  regional_maps.temperature.pixels[region_index]);
+            CHECK(full_maps.watershed_id.pixels[full_index] ==
+                  regional_maps.watershed_id.pixels[region_index]);
+        }
+    }
+    CHECK(west.width == 32u);
+    CHECK(east.width == 64u);
+}
