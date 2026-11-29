@@ -1,9 +1,12 @@
 #include <ws/image/image.hpp>
 
+#include <array>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -189,6 +192,69 @@ ws::core::Result<Image> load_rgba8_memory(
         return ws::core::unexpected<ws::core::Error>(loaded.error());
     }
     return require_rgba(std::move(*loaded));
+}
+
+
+ws::core::Result<Gray16Image> load_gray16_png_file(std::string_view path) {
+    if (path.empty()) {
+        return error(ErrorCode::invalid_argument, "image path is empty");
+    }
+
+    const std::string filename(path);
+    std::array<std::uint8_t, 26> header{};
+    {
+        std::ifstream file(filename, std::ios::binary);
+        if (!file || !file.read(reinterpret_cast<char*>(header.data()),
+                                static_cast<std::streamsize>(header.size()))) {
+            return error(ErrorCode::decode_failed,
+                         "could not read PNG header for grayscale16 image");
+        }
+    }
+    constexpr std::array<std::uint8_t, 8> signature{
+        0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+    if (!std::equal(signature.begin(), signature.end(), header.begin()) ||
+        header[8] != 0u || header[9] != 0u || header[10] != 0u ||
+        header[11] != 13u || header[12] != 'I' || header[13] != 'H' ||
+        header[14] != 'D' || header[15] != 'R' ||
+        header[24] != 16u || header[25] != 0u) {
+        return error(ErrorCode::unsupported_bit_depth,
+                     "expected a PNG with 16-bit grayscale IHDR format");
+    }
+
+    int width = 0;
+    int height = 0;
+    int source_channels = 0;
+    using Stbi16Pixels = std::unique_ptr<stbi_us, decltype(&stbi_image_free)>;
+    Stbi16Pixels decoded(
+        stbi_load_16(filename.c_str(), &width, &height, &source_channels, 1),
+        &stbi_image_free);
+    if (!decoded) {
+        const char* reason = stbi_failure_reason();
+        return error(ErrorCode::decode_failed,
+                     reason != nullptr ? reason : "16-bit PNG decode failed");
+    }
+    if (width <= 0 || height <= 0 || source_channels != 1) {
+        return error(ErrorCode::unsupported_channels,
+                     "grayscale16 PNG must contain one source channel");
+    }
+
+    const auto w = static_cast<std::size_t>(width);
+    const auto h = static_cast<std::size_t>(height);
+    if (w > std::numeric_limits<std::size_t>::max() / h) {
+        return error(ErrorCode::invalid_dimensions,
+                     "grayscale16 PNG sample count overflows size_t");
+    }
+
+    Gray16Image result;
+    result.width = static_cast<std::uint32_t>(width);
+    result.height = static_cast<std::uint32_t>(height);
+    const std::size_t count = w * h;
+    result.pixels.assign(decoded.get(), decoded.get() + count);
+    if (!result.valid()) {
+        return error(ErrorCode::invalid_dimensions,
+                     "decoded grayscale16 image failed layout validation");
+    }
+    return result;
 }
 
 }  // namespace ws::image
