@@ -40,6 +40,62 @@ struct WorldHydrologyDiagnosticImages {
     RgbaImage fluvial_terrain_delta;
 };
 
+
+struct WorldScalar16Map {
+    std::size_t width = 0;
+    std::size_t height = 0;
+    std::vector<std::uint16_t> pixels;
+};
+
+struct WorldCategory8Map {
+    std::size_t width = 0;
+    std::size_t height = 0;
+    std::vector<std::uint8_t> pixels;
+};
+
+struct WorldIdentifier32Map {
+    std::size_t width = 0;
+    std::size_t height = 0;
+    std::vector<std::uint32_t> pixels;
+};
+
+// Lossless typed world fields, separate from visualization-oriented RGBA8
+// diagnostics. Continuous fields are encoded as normalized 16-bit grayscale;
+// categorical IDs remain exact 8-bit values. Watershed IDs remain uint32.
+struct WorldDataMapImages {
+    // Continuous 16-bit maps. Encodings and physical ranges are described by
+    // the generated maps.json manifest.
+    WorldScalar16Map elevation;
+    WorldScalar16Map temperature;
+    WorldScalar16Map humidity;
+    WorldScalar16Map precipitation;
+    WorldScalar16Map orographic_lift;
+    WorldScalar16Map rain_shadow;
+    WorldScalar16Map ocean_moisture;
+    WorldScalar16Map flow_accumulation;
+    WorldScalar16Map river_strength;
+    WorldScalar16Map lake_depth;
+    WorldScalar16Map river_influence;
+    WorldScalar16Map mountain_peak_distance;
+    WorldScalar16Map hydraulic_erosion_delta;
+    WorldScalar16Map thermal_erosion_delta;
+    WorldScalar16Map fluvial_terrain_delta;
+
+    // Exact categorical fields; do not colorize these before game/tool use.
+    WorldCategory8Map ocean_mask;
+    WorldCategory8Map biome_id;
+    WorldCategory8Map ecosystem_id;
+    WorldCategory8Map material_id;
+    WorldCategory8Map feature_flags;
+    WorldCategory8Map drainage_direction;
+    WorldCategory8Map stream_order;
+    WorldCategory8Map river_class;
+    WorldCategory8Map lake_mask;
+
+    // Basin identity may exceed 8 bits. Stored as row-major uint32 values.
+    WorldIdentifier32Map watershed_id;
+};
+
 // Hierarchical importance of a precipitation-fed river segment.
 enum class RiverClass : std::uint8_t {
     None = 0,
@@ -137,7 +193,8 @@ public:
         std::size_t width, std::size_t depth,
         const TerrainSettings& settings,
         WorldClimateDiagnosticImages* climate_diagnostics = nullptr,
-        WorldHydrologyDiagnosticImages* hydrology_diagnostics = nullptr) const;
+        WorldHydrologyDiagnosticImages* hydrology_diagnostics = nullptr,
+        WorldDataMapImages* data_maps = nullptr) const;
 
 private:
     [[nodiscard]] WorldSample sample_impl(
