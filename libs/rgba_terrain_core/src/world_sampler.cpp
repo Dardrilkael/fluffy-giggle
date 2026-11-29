@@ -305,37 +305,41 @@ TerrainField evaluate_terrain(const WorldPlan& plan, double x, double z,
         mountain_z / (province_scale * 0.105),
         plan.seed ^ 0x510E527FADE682D1ull, 3);
 
-    const double massif = smoothstep(-0.48, 0.34, massif_source);
+    const double massif = smoothstep(-0.55, 0.18, massif_source);
+    // A broad exponent thickens the major ridgelines; the finer peak signal
+    // is kept sharper so summits remain distinct from the surrounding range.
     const double major_ridge = std::pow(
-        std::max(0.0, 1.0 - std::abs(major_ridge_source)), 1.35);
+        std::max(0.0, 1.0 - std::abs(major_ridge_source)), 0.90);
     const double peak_detail = std::pow(
-        std::max(0.0, 1.0 - std::abs(peak_detail_source)), 1.55);
+        std::max(0.0, 1.0 - std::abs(peak_detail_source)), 1.20);
 
     const double mountain_region =
-        smoothstep(0.04, 0.54, province) *
-        smoothstep(-0.22, 0.46, continentalness);
+        smoothstep(-0.02, 0.48, province) *
+        smoothstep(-0.24, 0.44, continentalness);
     const double mountain_belt =
-        mountain_region * (0.38 + 0.62 * massif);
+        mountain_region * (0.50 + 0.50 * massif);
     const double mountain_strength = clamp01(
         mountain_belt *
-        (0.26 + 0.74 * major_ridge) *
-        (0.76 + 0.24 * peak_detail));
+        (0.35 + 0.65 * major_ridge) *
+        (0.82 + 0.18 * peak_detail));
 
     // Elevation is raised by the broad mountain body first, then by its
     // major ridge crest and local peaks. A separate lower-amplitude shoulder
     // creates foothills around the massif instead of an abrupt mountain wall.
     const double mountain_relief = mountain_belt *
-        (0.075 + 0.205 * major_ridge + 0.055 * peak_detail);
+        (0.11 + 0.34 * major_ridge + 0.10 * peak_detail);
     const double foothill_envelope =
-        mountain_region * smoothstep(-0.58, 0.02, massif_source) *
-        (1.0 - smoothstep(0.30, 0.82, massif_source));
+        mountain_region * smoothstep(-0.85, -0.25, massif_source) *
+        (1.0 - smoothstep(0.12, 0.65, massif_source));
     const double foothill_relief = foothill_envelope *
-        (0.025 + 0.025 * (0.5 + 0.5 * hills));
+        (0.04 + 0.035 * (0.5 + 0.5 * hills));
+    const double mountain_basin =
+        mountain_region * smoothstep(-0.90, -0.35, massif_source) * 0.055;
 
     const double elevation = clamp01(
         plan.sea_level_fraction + continentalness * 0.30 +
         province * 0.075 + hills * 0.035 + mountain_relief +
-        foothill_relief + regional_elevation_bias);
+        foothill_relief - mountain_basin + regional_elevation_bias);
 
     return {elevation, continentalness, mountain_strength};
 }
