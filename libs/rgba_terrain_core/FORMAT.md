@@ -17,3 +17,21 @@ defines 21 biome types and 15 surface materials.
 Logical feature flags restored into voxel metadata remain 0x08, 0x10, 0x20
 and 0x40. Ocean water is inferred from biome ID 0; inland water is inferred
 from river/lake flags. No extra image or spatial resampling is used.
+
+## Typed multi-map output
+
+The current `WorldSampler` can additionally produce a set of independent
+typed rasters alongside the compatible RGBA v2 terrain image:
+
+- Continuous quantities use normalized unsigned 16-bit grayscale PNGs.
+  Their physical decode ranges and transforms are stored in
+  `worlds/generated-world/maps/maps.json`.
+- Signed terrain-change maps use unsigned 16-bit storage with a midpoint
+  encoding: 0 elevation change is represented by 32768; the manifest supplies
+  the symmetric minimum and maximum used for decoding.
+- Categorical IDs and bit flags use raw unsigned 8-bit grayscale PNGs.
+- Watershed identifiers use a separate row-major uint32 little-endian binary
+  raster, preserving identifiers that exceed 255.
+
+These files are auxiliary data-map products. The voxel game continues to load
+only the RGBA v2 terrain PNG and its original sidecar.
