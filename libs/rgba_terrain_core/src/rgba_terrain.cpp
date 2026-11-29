@@ -434,7 +434,8 @@ VoxelVolume generate_voxel_volume(
             // surface: cold alpine peaks become snow, steep ridges bare rock,
             // and shoulders retain the biome's ordinary ground cover.
             if (mountain >= 0.58) {
-                const std::uint8_t biome = maps.biome_id.pixels[index];
+                // Reuses the column's biome ID from above; no second
+                // declaration, so the outer name is not shadowed.
                 if ((biome == 14u || biome == 24u) &&
                     continuous_height(index) >=
                         static_cast<double>(settings.min_height) +
