@@ -67,6 +67,7 @@ struct WorldDataMapImages {
     double temperature_min_c = 0.0;
     double temperature_max_c = 1.0;
     double flow_accumulation_max = 0.0;
+    bool flow_accumulation_log_encoded = true;
     double lake_depth_max_m = 0.0;
     double mountain_peak_distance_max_m = 0.0;
     double hydraulic_delta_max = 0.0;
