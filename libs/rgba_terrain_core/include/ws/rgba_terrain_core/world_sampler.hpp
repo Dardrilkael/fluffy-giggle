@@ -194,11 +194,12 @@ public:
     [[nodiscard]] WorldSample sample(
         std::int64_t world_x, std::int64_t world_z) const;
 
-    // Produces an RGBA8 v2 data-map region at its global world origin:
-    // R/G = 16-bit normalized elevation, B = material/feature nibbles,
-    // A = biome ID. The returned image can be passed through the existing
-    // PNG writer and voxel reconstruction path. The region must fit entirely
-    // inside the finite world. This is the production map-generation API.
+    // Produces an RGBA8 v2 terrain region plus optional visualization
+    // diagnostics and exact typed data-map rasters at the same global origin.
+    // Continuous typed maps are normalized uint16 fields, categorical maps
+    // retain exact uint8 IDs/flags, and watershed identifiers are uint32.
+    // The RGBA image remains the unchanged voxel-game import format. The
+    // region must fit entirely inside the finite world.
     [[nodiscard]] RgbaImage generate_rgba_region(
         std::int64_t origin_x, std::int64_t origin_z,
         std::size_t width, std::size_t depth,
