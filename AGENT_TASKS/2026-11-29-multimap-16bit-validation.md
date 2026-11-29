@@ -60,7 +60,8 @@ not colorized or normalized for display.
   world origin/axis convention, world-unit pixel scale, units, bit depth,
   encoding transform and physical decode ranges.
 
-Current game map is 256x256 at 1 metre per pixel. Larger resolutions,
+Current game map is 256x256 at one world-coordinate unit per pixel. A physical
+metres-per-unit conversion is not assigned yet. Larger resolutions,
 multi-resolution maps and tiled/streamed world loading are explicitly not part
 of this task.
 
