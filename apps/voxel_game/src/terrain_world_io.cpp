@@ -82,13 +82,14 @@ void write_watershed_ids(
     throw std::runtime_error("could not create watershed ID map: " + path.string());
   }
   // Explicit little-endian serialization; never depend on host byte order.
-  std::array<char, 4> bytes{};
+  std::array<std::uint8_t, 4> bytes{};
   for (const std::uint32_t value : map.pixels) {
-    bytes[0] = static_cast<char>(value & 0xFFu);
-    bytes[1] = static_cast<char>((value >> 8u) & 0xFFu);
-    bytes[2] = static_cast<char>((value >> 16u) & 0xFFu);
-    bytes[3] = static_cast<char>((value >> 24u) & 0xFFu);
-    output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    bytes[0] = static_cast<std::uint8_t>(value & 0xFFu);
+    bytes[1] = static_cast<std::uint8_t>((value >> 8u) & 0xFFu);
+    bytes[2] = static_cast<std::uint8_t>((value >> 16u) & 0xFFu);
+    bytes[3] = static_cast<std::uint8_t>((value >> 24u) & 0xFFu);
+    output.write(reinterpret_cast<const char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
   }
   output.flush();
   if (!output) {
@@ -130,7 +131,9 @@ void write_watershed_ids(
       {"orographic-lift.png", "orographic lift", "unitless", "linear_unorm16", 0.0, 1.0, 16},
       {"rain-shadow.png", "rain-shadow strength", "unitless", "linear_unorm16", 0.0, 1.0, 16},
       {"ocean-moisture.png", "ocean moisture contribution", "unitless", "linear_unorm16", 0.0, 1.0, 16},
-      {"flow-accumulation.png", "precipitation-derived flow accumulation", "routing-cell equivalents", "log1p_unorm16", 0.0, maps.flow_accumulation_max, 16},
+      {"flow-accumulation.png", "precipitation-derived flow accumulation", "routing-cell equivalents",
+       maps.flow_accumulation_log_encoded ? "log1p_unorm16" : "linear_unorm16",
+       0.0, maps.flow_accumulation_max, 16},
       {"river-strength.png", "river strength", "unitless", "linear_unorm16", 0.0, 1.0, 16},
       {"lake-depth.png", "lake depth", "m", "linear_unorm16", 0.0, maps.lake_depth_max_m, 16},
       {"river-influence.png", "river landform influence", "unitless", "linear_unorm16", 0.0, 1.0, 16},
