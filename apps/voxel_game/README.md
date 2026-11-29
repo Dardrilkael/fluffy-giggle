@@ -80,6 +80,32 @@ The PNG uses RGBA terrain v2: R/G are 16-bit height, B stores the surface
 material and feature flags, and A stores the full biome ID. The game rebuilds
 the voxel volume from those two files and imports it directly.
 
+
+The same generation pass also writes the typed, reusable data-map collection
+under `worlds/generated-world/maps/`. These maps are data products, not
+display-only diagnostics:
+
+- 16-bit grayscale PNGs: `elevation.png`, `temperature.png`,
+  `humidity.png`, `precipitation.png`, `orographic-lift.png`,
+  `rain-shadow.png`, `ocean-moisture.png`, `flow-accumulation.png`,
+  `river-strength.png`, `lake-depth.png`, `river-influence.png`,
+  `mountain-peak-distance.png`, `hydraulic-erosion-delta.png`,
+  `thermal-erosion-delta.png`, `fluvial-terrain-delta.png`.
+- 8-bit grayscale categorical PNGs: `ocean-mask.png`, `biome-id.png`,
+  `ecosystem-id.png`, `material-id.png`, `feature-flags.png`,
+  `drainage-direction.png`, `stream-order.png`, `river-class.png`,
+  `lake-mask.png`. Values are exact IDs/flags, not colorized previews.
+- `watershed-ids.u32le`: one unsigned 32-bit little-endian watershed ID per
+  pixel, row-major. This preserves basin identifiers beyond the 8-bit range.
+- `maps.json`: dimensions, coordinate origin/convention, 1 metre per pixel,
+  layer meaning, bit depth, units, encoding, and physical decode ranges.
+
+The original RGBA v2 `terrain.png` and `.rgba-terrain` sidecar remain the
+voxel import source. The additional maps do not change or participate in the
+game's terrain reconstruction. The current game profile remains 256x256 at
+1 metre per pixel; larger resolutions and multi-resolution regional tiling
+are future work, not part of this first export implementation.
+
 Each generated world also writes diagnostic preview PNGs under
 `worlds/generated-world/diagnostics/`. These are display-only outputs and do
 not participate in world loading:
