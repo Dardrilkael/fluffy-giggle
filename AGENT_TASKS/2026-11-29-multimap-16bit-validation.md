@@ -57,7 +57,7 @@ not colorized or normalized for display.
 
 - `watershed-ids.u32le`: row-major uint32 little-endian values.
 - `maps.json`: parses as JSON and describes all 25 outputs, image dimensions,
-  world origin/axis convention, horizontal pixel scale, units, bit depth,
+  world origin/axis convention, world-unit pixel scale, units, bit depth,
   encoding transform and physical decode ranges.
 
 Current game map is 256x256 at 1 metre per pixel. Larger resolutions,
