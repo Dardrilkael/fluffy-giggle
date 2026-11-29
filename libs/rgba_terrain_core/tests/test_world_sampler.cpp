@@ -1080,3 +1080,42 @@ TEST_CASE("typed world maps preserve terrain data and chunk alignment") {
     CHECK(west.width == 32u);
     CHECK(east.width == 64u);
 }
+
+
+TEST_CASE("typed world maps drive mountain surface materials and elevation") {
+    WorldDataMapImages maps;
+    constexpr std::size_t width = 3;
+    constexpr std::size_t depth = 3;
+    const auto init16 = [](WorldScalar16Map& map, std::uint16_t value) {
+        map.width = width;
+        map.height = depth;
+        map.pixels.assign(width * depth, value);
+    };
+    const auto init8 = [](WorldCategory8Map& map, std::uint8_t value) {
+        map.width = width;
+        map.height = depth;
+        map.pixels.assign(width * depth, value);
+    };
+    init16(maps.elevation, static_cast<std::uint16_t>(10.0 / 56.0 * 65535.0));
+    init16(maps.mountain_strength, 0u);
+    init8(maps.material_id, 1u);
+    init8(maps.biome_id, 8u);
+    init8(maps.feature_flags, 0u);
+    init8(maps.ocean_mask, 0u);
+
+    // A high, steep central peak uses exposed-rock material while its
+    // surrounding lowland keeps its biome surface material.
+    maps.elevation.pixels[4] =
+        static_cast<std::uint16_t>(30.0 / 56.0 * 65535.0);
+    maps.mountain_strength.pixels[4] = 65535u;
+    auto settings = TerrainSettings{};
+    settings.min_height = 0.0f;
+    settings.max_height = 56.0f;
+    settings.volume_height = 64u;
+    const auto volume = generate_voxel_volume(maps, settings);
+
+    CHECK(volume.at(1, 30, 1).kind == VoxelKind::Solid);
+    CHECK(volume.at(1, 30, 1).material_id == 14u);
+    CHECK(volume.at(1, 10, 1).kind == VoxelKind::Air);
+    CHECK(volume.at(0, 10, 0).material_id == 1u);
+}

@@ -344,6 +344,8 @@ VoxelVolume generate_voxel_volume(
     validate_map(maps.biome_id, "biome_id");
     validate_map(maps.feature_flags, "feature_flags");
     validate_map(maps.ocean_mask, "ocean_mask");
+    validate_map(maps.mountain_strength, "mountain_strength");
+    validate_map(maps.biome_id, "biome_id");
 
     const double height_span =
         static_cast<double>(settings.max_height) - settings.min_height;
@@ -360,12 +362,62 @@ VoxelVolume generate_voxel_volume(
     columns.width = width;
     columns.depth = depth;
     columns.columns.reserve(count);
+    const auto continuous_height = [&](std::size_t index) {
+        const double normalized =
+            static_cast<double>(maps.elevation.pixels[index]) / 65535.0;
+        return static_cast<double>(settings.min_height) +
+               normalized * height_span;
+    };
+    const auto local_slope = [&](std::size_t x, std::size_t z) {
+        const double center = continuous_height(z * width + x);
+        double maximum_delta = 0.0;
+        constexpr std::array<std::array<int, 2>, 4> neighbors{{
+            {{-1, 0}}, {{1, 0}}, {{0, -1}}, {{0, 1}},
+        }};
+        for (const auto& offset : neighbors) {
+            const auto nx = static_cast<std::int64_t>(x) + offset[0];
+            const auto nz = static_cast<std::int64_t>(z) + offset[1];
+            if (nx < 0 || nz < 0 ||
+                nx >= static_cast<std::int64_t>(width) ||
+                nz >= static_cast<std::int64_t>(depth)) {
+                continue;
+            }
+            const double neighbor = continuous_height(
+                static_cast<std::size_t>(nz) * width +
+                static_cast<std::size_t>(nx));
+            maximum_delta = std::max(maximum_delta,
+                                     std::abs(neighbor - center));
+        }
+        return maximum_delta;
+    };
     for (std::size_t z = 0; z < depth; ++z) {
         for (std::size_t x = 0; x < width; ++x) {
             const std::size_t index = z * width + x;
+            std::uint8_t material = maps.material_id.pixels[index];
+            const double mountain =
+                static_cast<double>(maps.mountain_strength.pixels[index]) /
+                65535.0;
+            const double slope = local_slope(x, z);
+
+            // The sampler already creates mountain massifs and ridge relief
+            // in elevation. Here the mountain field controls the exposed
+            // surface: cold alpine peaks become snow, steep ridges bare rock,
+            // and shoulders retain the biome's ordinary ground cover.
+            if (mountain >= 0.70) {
+                if (maps.biome_id.pixels[index] == 24u) {
+                    material = 8u;  // snowy mountain
+                } else if (slope >= 2.0) {
+                    material = 14u; // basalt on steep exposed faces
+                } else {
+                    material = 3u;  // stone on high rocky terrain
+                }
+            } else if (mountain >= 0.42 && slope >= 1.5) {
+                material = 3u;      // rocky lower mountain shoulders
+            }
+
             columns.columns.push_back(VoxelColumn{
                 x, z, decode_height(maps.elevation.pixels[index]),
-                maps.material_id.pixels[index],
+                material,
                 maps.biome_id.pixels[index],
                 maps.ocean_mask.pixels[index] != 0u ? 255u : 0u,
                 settings.solid_density,
