@@ -63,6 +63,16 @@ struct WorldIdentifier32Map {
 // diagnostics. Continuous fields are encoded as normalized 16-bit grayscale;
 // categorical IDs remain exact 8-bit values. Watershed IDs remain uint32.
 struct WorldDataMapImages {
+    // Per-world decoding parameters for normalized continuous maps.
+    double temperature_min_c = 0.0;
+    double temperature_max_c = 1.0;
+    double flow_accumulation_max = 0.0;
+    double lake_depth_max_m = 0.0;
+    double mountain_peak_distance_max_m = 0.0;
+    double hydraulic_delta_max = 0.0;
+    double thermal_delta_max = 0.0;
+    double fluvial_delta_max = 0.0;
+
     // Continuous 16-bit maps. Encodings and physical ranges are described by
     // the generated maps.json manifest.
     WorldScalar16Map elevation;
