@@ -33,5 +33,9 @@ typed rasters alongside the compatible RGBA v2 terrain image:
 - Watershed identifiers use a separate row-major uint32 little-endian binary
   raster, preserving identifiers that exceed 255.
 
-These files are auxiliary data-map products. The voxel game continues to load
-only the RGBA v2 terrain PNG and its original sidecar.
+The typed rasters are the authoritative input to new voxel-world builds.
+The game decodes elevation into voxel column heights, uses mountain strength
+and local slope for exposed rock/snow, carves inland channels and lake basins,
+places water up to the mapped surface, and selects characteristic biome
+surface materials. RGBA v2 remains a compatibility export and fallback for
+older worlds that do not contain maps.json.

@@ -1102,6 +1102,7 @@ TEST_CASE("typed world maps drive mountain surface materials and elevation") {
     init16(maps.lake_bed_elevation, static_cast<std::uint16_t>(10.0 / 56.0 * 65535.0));
     init16(maps.mountain_strength, 0u);
     init16(maps.river_strength, 0u);
+    init16(maps.river_influence, 0u);
     init8(maps.material_id, 1u);
     init8(maps.biome_id, 8u);
     init8(maps.feature_flags, 0u);
@@ -1146,6 +1147,7 @@ TEST_CASE("typed world maps carve inland river and lake beds and fill water") {
     init16(maps.lake_bed_elevation, encode(20.0));
     init16(maps.mountain_strength, 0u);
     init16(maps.river_strength, 0u);
+    init16(maps.river_influence, 0u);
     init8(maps.material_id, 1u);
     init8(maps.biome_id, 8u);
     init8(maps.feature_flags, 0u);
@@ -1191,6 +1193,7 @@ TEST_CASE("typed biome IDs select distinct ecological surface materials") {
     init16(maps.lake_bed_elevation, 0u);
     init16(maps.mountain_strength, 0u);
     init16(maps.river_strength, 0u);
+    init16(maps.river_influence, 0u);
     init8(maps.material_id, 1u);
     init8(maps.biome_id, 8u);
     init8(maps.feature_flags, 0u);

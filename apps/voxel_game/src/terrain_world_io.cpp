@@ -147,6 +147,7 @@ void write_watershed_ids(
   maps.ocean_mask = read_gray8_map(directory / "ocean-mask.png", width, depth);
   maps.lake_mask = read_gray8_map(directory / "lake-mask.png", width, depth);
   maps.river_strength = read_gray16_map(directory / "river-strength.png", width, depth);
+  maps.river_influence = read_gray16_map(directory / "river-influence.png", width, depth);
   maps.stream_order = read_gray8_map(directory / "stream-order.png", width, depth);
   return maps;
 }
@@ -240,8 +241,6 @@ void write_world_data_maps(
   std::filesystem::create_directories(directory);
 #define WS_WRITE_GRAY16(name, filename) write_gray16_map(directory / filename, maps.name)
   WS_WRITE_GRAY16(elevation, "elevation.png");
-  WS_WRITE_GRAY16(lake_bed_elevation, "lake-bed-elevation.png");
-  WS_WRITE_GRAY16(mountain_strength, "mountain-strength.png");
   WS_WRITE_GRAY16(lake_bed_elevation, "lake-bed-elevation.png");
   WS_WRITE_GRAY16(mountain_strength, "mountain-strength.png");
   WS_WRITE_GRAY16(temperature, "temperature.png");

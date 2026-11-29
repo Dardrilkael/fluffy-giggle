@@ -115,14 +115,23 @@ diagnostics.
   little-endian data because an 8-bit PNG cannot represent arbitrary basin IDs.
 - `maps.json` describes each layer's meaning, bit depth, units, encoding,
   physical decode range, raster dimensions and coordinate convention.
-- The existing RGBA v2 terrain PNG and game import contract remain unchanged.
+- The existing RGBA v2 terrain PNG remains a compatibility export. New worlds
+are reconstructed from typed maps; older worlds without maps.json continue to
+use the RGBA v2 importer.
 - The current voxel-game profile is still 256x256 at 1 metre per pixel
   (one sample per 1-metre voxel block).
   This does not yet implement larger multi-resolution worlds, resampling,
   regional tiles, or chunk streaming.
 
 The initial data-map output directory is
-`worlds/generated-world/maps/`. The local validation task is:
+`worlds/generated-world/maps/`. The voxel game consumes elevation, mountain
+strength, lake-bed elevation, biome/material IDs, ocean/lake masks, river
+strength, river influence and stream order. Elevation sets column height;
+mountain strength and slope choose exposed rock/snow; lake and river masks
+carve beds and fill inland water; biome IDs choose characteristic surface
+materials. Water now renders exposed vertical faces as well as its top.
+
+The local validation task is:
 `AGENT_TASKS/2026-11-29-multimap-16bit-validation.md`
 
 Acceptance requires verified 16-bit PNG IHDR bit depth/color type, exact

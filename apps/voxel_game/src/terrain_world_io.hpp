@@ -20,8 +20,9 @@ struct MapFiles {
 // On Android the app changes its working directory to internalDataPath.
 [[nodiscard]] MapFiles generated_map_files();
 
-// Generates the authoritative RGBA v2 PNG, sidecar, diagnostic previews,
-// and lossless typed world maps. The game currently uses native 256x256 X/Z
+// Generates the compatible RGBA v2 PNG, sidecar, diagnostic previews,
+// and lossless typed world maps. New voxel worlds use the typed maps. The game
+// currently uses native 256x256 X/Z
 // resolution; one map pixel corresponds to one horizontal metre (one block).
 void generate_png_map(const MapFiles& files, std::uint32_t seed);
 
@@ -33,7 +34,8 @@ void generate_channel_preview_png(const MapFiles& files);
 // unchanged as visible color channels; source PNG and alpha data are untouched.
 void generate_combined_rgb_preview_png(const MapFiles& files);
 
-// Reconstructs voxels from PNG + sidecar and imports them into the game.
+// Reconstructs voxels from typed maps when present (RGBA v2 fallback) and
+// imports them into the game.
 // The .rgba-voxels file is intentionally not required or written here.
 [[nodiscard]] TerrainImportReport import_png_map(
     World& world, const MapFiles& files);

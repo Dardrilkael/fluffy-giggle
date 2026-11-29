@@ -360,6 +360,7 @@ VoxelVolume generate_voxel_volume(
     validate_map(maps.lake_bed_elevation, "lake_bed_elevation");
     validate_map(maps.lake_mask, "lake_mask");
     validate_map(maps.river_strength, "river_strength");
+    validate_map(maps.river_influence, "river_influence");
     validate_map(maps.stream_order, "stream_order");
 
     const double height_span =
@@ -448,9 +449,14 @@ VoxelVolume generate_voxel_volume(
             const bool lake = maps.lake_mask.pixels[index] != 0u;
             const double river_strength =
                 static_cast<double>(maps.river_strength.pixels[index]) / 65535.0;
-            const std::uint8_t stream_order = maps.stream_order.pixels[index];
+            std::uint8_t stream_order = maps.stream_order.pixels[index];
+            const double river_influence =
+                static_cast<double>(maps.river_influence.pixels[index]) /
+                65535.0;
             const bool river = !ocean && !lake &&
-                stream_order > 0u && river_strength > 0.0;
+                (stream_order > 0u || river_influence >= 0.80) &&
+                (river_strength > 0.0 || river_influence >= 0.80);
+            if (river && stream_order == 0u) stream_order = 1u;
             const std::uint32_t surface_height =
                 decode_height(maps.elevation.pixels[index]);
             std::uint32_t bed_height = surface_height;
