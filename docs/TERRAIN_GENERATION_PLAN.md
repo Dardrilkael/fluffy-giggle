@@ -116,8 +116,8 @@ diagnostics. This work is deliberately independent of any AI system.
 - `maps.json` describes each layer's meaning, bit depth, units, encoding,
   physical decode range, raster dimensions and coordinate convention.
 - The existing RGBA v2 terrain PNG and game import contract remain unchanged.
-- The current voxel-game profile is still 256x256 at one world-coordinate unit
-  per pixel; the physical metres-per-unit conversion is not assigned yet.
+- The current voxel-game profile is still 256x256 at 1 metre per pixel
+  (one sample per 1-metre voxel block).
   This does not yet implement larger multi-resolution worlds, resampling,
   regional tiles, or chunk streaming.
 
