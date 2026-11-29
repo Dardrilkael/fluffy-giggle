@@ -1238,3 +1238,59 @@ TEST_CASE("river influence expands the carved channel beyond its centerline") {
     CHECK(volume.at(0, 20, 0).kind == VoxelKind::Water);
     CHECK(volume.at(1, 20, 0).kind == VoxelKind::Solid);
 }
+
+
+TEST_CASE("world sampler creates broad mountain systems with high relief") {
+    auto plan = make_default_world_plan(256, 256, 12345u);
+    plan.scales.continent_scale = 133.12;
+    plan.scales.province_scale = 58.88;
+    plan.scales.ecosystem_scale = 30.72;
+    plan.scales.sub_biome_scale = 11.52;
+    plan.scales.habitat_scale = 3.84;
+    plan.hydrology.routing_cell_scale = 8.0;
+    plan.hydrology.erosion_enabled = false;
+
+    const WorldSampler sampler(std::move(plan));
+    TerrainSettings settings;
+    settings.min_height = 0.0f;
+    settings.max_height = 56.0f;
+    settings.volume_height = 64u;
+    settings.sea_level = 12u;
+
+    WorldDataMapImages maps;
+    const auto image = sampler.generate_rgba_region(
+        0, 0, 256, 256, settings, nullptr, nullptr, &maps);
+    REQUIRE(image.width == 256u);
+    REQUIRE(maps.elevation.pixels.size() == 256u * 256u);
+
+    std::size_t strong_mountain_cells = 0;
+    std::uint16_t maximum_mountain_strength = 0;
+    std::uint16_t minimum_elevation = 65535u;
+    std::uint16_t maximum_elevation = 0u;
+    double mountain_elevation_sum = 0.0;
+    double lowland_elevation_sum = 0.0;
+    std::size_t lowland_cells = 0;
+
+    for (std::size_t i = 0; i < maps.elevation.pixels.size(); ++i) {
+        const auto elevation = maps.elevation.pixels[i];
+        const auto strength = maps.mountain_strength.pixels[i];
+        minimum_elevation = std::min(minimum_elevation, elevation);
+        maximum_elevation = std::max(maximum_elevation, elevation);
+        maximum_mountain_strength =
+            std::max(maximum_mountain_strength, strength);
+        if (strength >= static_cast<std::uint16_t>(0.35 * 65535.0)) {
+            ++strong_mountain_cells;
+            mountain_elevation_sum += elevation;
+        } else {
+            ++lowland_cells;
+            lowland_elevation_sum += elevation;
+        }
+    }
+
+    REQUIRE(strong_mountain_cells > 256u * 256u / 50u);
+    REQUIRE(lowland_cells > 0u);
+    CHECK(maximum_mountain_strength > 0.60 * 65535.0);
+    CHECK(maximum_elevation - minimum_elevation > 0.45 * 65535.0);
+    CHECK(mountain_elevation_sum / strong_mountain_cells >
+          lowland_elevation_sum / lowland_cells + 0.18 * 65535.0);
+}

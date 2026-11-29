@@ -15,7 +15,7 @@ Run from the repository root on the Windows development environment.
 - Confirm the two new continuous maps are 16-bit grayscale PNGs and preserve exact samples on read-back.
 - Confirm the game loads typed maps, not the RGBA fallback, when maps.json exists.
 - Confirm a world without maps.json still loads through the RGBA v2 path.
-- Inspect several seeds for elevation-to-height agreement, rocky/snowy mountain surfaces, river channels with water, lake basins with water, biome-specific materials, and exposed water sides.
+- Inspect several seeds for elevation-to-height agreement, broad connected mountain ranges, distinct peaks, foothills, lower basins and valleys, rocky/snowy mountain surfaces, river channels with water, lake basins with water, biome-specific materials, and exposed water sides. Compare the new 256x256 elevation and mountain-strength maps to a pre-change map: the large-scale silhouette must visibly change, not only the surface materials.
 - Confirm map coordinates remain X east, Z south and pixel (0,0) remains world (0,0); no resampling is introduced.
 - Confirm invalid/missing required typed maps fail clearly without partially replacing the active world.
 

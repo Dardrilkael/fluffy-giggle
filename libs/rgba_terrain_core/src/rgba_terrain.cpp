@@ -433,16 +433,21 @@ VoxelVolume generate_voxel_volume(
             // in elevation. Here the mountain field controls the exposed
             // surface: cold alpine peaks become snow, steep ridges bare rock,
             // and shoulders retain the biome's ordinary ground cover.
-            if (mountain >= 0.70) {
-                if (maps.biome_id.pixels[index] == 24u) {
-                    material = 8u;  // snowy mountain
-                } else if (slope >= 2.0) {
+            if (mountain >= 0.58) {
+                const std::uint8_t biome = maps.biome_id.pixels[index];
+                if ((biome == 14u || biome == 24u) &&
+                    continuous_height(index) >= 0.62 * settings.max_height) {
+                    material = 8u;  // snow on high tundra/alpine peaks
+                } else if (slope >= 1.5) {
                     material = 14u; // basalt on steep exposed faces
                 } else {
                     material = 3u;  // stone on high rocky terrain
                 }
-            } else if (mountain >= 0.42 && slope >= 1.5) {
+            } else if (mountain >= 0.32 && slope >= 1.0) {
                 material = 3u;      // rocky lower mountain shoulders
+            } else if (maps.biome_id.pixels[index] == 17u ||
+                       maps.biome_id.pixels[index] == 25u) {
+                material = 3u;      // alpine rock / rocky plateau
             }
 
             const bool ocean = maps.ocean_mask.pixels[index] != 0u;
