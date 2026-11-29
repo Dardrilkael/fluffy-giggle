@@ -350,7 +350,10 @@ VoxelVolume generate_voxel_volume(
     validate_map(maps.feature_flags, "feature_flags");
     validate_map(maps.ocean_mask, "ocean_mask");
     validate_map(maps.mountain_strength, "mountain_strength");
-    validate_map(maps.biome_id, "biome_id");
+    validate_map(maps.lake_bed_elevation, "lake_bed_elevation");
+    validate_map(maps.lake_mask, "lake_mask");
+    validate_map(maps.river_strength, "river_strength");
+    validate_map(maps.stream_order, "stream_order");
 
     const double height_span =
         static_cast<double>(settings.max_height) - settings.min_height;

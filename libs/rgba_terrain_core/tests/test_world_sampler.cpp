@@ -1097,11 +1097,15 @@ TEST_CASE("typed world maps drive mountain surface materials and elevation") {
         map.pixels.assign(width * depth, value);
     };
     init16(maps.elevation, static_cast<std::uint16_t>(10.0 / 56.0 * 65535.0));
+    init16(maps.lake_bed_elevation, static_cast<std::uint16_t>(10.0 / 56.0 * 65535.0));
     init16(maps.mountain_strength, 0u);
+    init16(maps.river_strength, 0u);
     init8(maps.material_id, 1u);
     init8(maps.biome_id, 8u);
     init8(maps.feature_flags, 0u);
     init8(maps.ocean_mask, 0u);
+    init8(maps.lake_mask, 0u);
+    init8(maps.stream_order, 0u);
 
     // A high, steep central peak uses exposed-rock material while its
     // surrounding lowland keeps its biome surface material.
