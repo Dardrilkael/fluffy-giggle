@@ -1171,3 +1171,39 @@ TEST_CASE("typed world maps carve inland river and lake beds and fill water") {
     CHECK(volume.at(2, 20, 0).kind == VoxelKind::Water);
     CHECK(volume.at(0, 20, 0).kind == VoxelKind::Solid);
 }
+
+
+TEST_CASE("typed biome IDs select distinct ecological surface materials") {
+    WorldDataMapImages maps;
+    constexpr std::size_t width = 4;
+    constexpr std::size_t depth = 1;
+    const auto init16 = [](WorldScalar16Map& map, std::uint16_t value) {
+        map.width = width; map.height = depth;
+        map.pixels.assign(width * depth, value);
+    };
+    const auto init8 = [](WorldCategory8Map& map, std::uint8_t value) {
+        map.width = width; map.height = depth;
+        map.pixels.assign(width * depth, value);
+    };
+    init16(maps.elevation, static_cast<std::uint16_t>(20.0 / 56.0 * 65535.0));
+    init16(maps.lake_bed_elevation, 0u);
+    init16(maps.mountain_strength, 0u);
+    init16(maps.river_strength, 0u);
+    init8(maps.material_id, 1u);
+    init8(maps.biome_id, 8u);
+    init8(maps.feature_flags, 0u);
+    init8(maps.ocean_mask, 0u);
+    init8(maps.lake_mask, 0u);
+    init8(maps.stream_order, 0u);
+    maps.biome_id.pixels = {12u, 19u, 23u, 27u};
+
+    TerrainSettings settings;
+    settings.min_height = 0.0f;
+    settings.max_height = 56.0f;
+    settings.volume_height = 64u;
+    const auto volume = generate_voxel_volume(maps, settings);
+    CHECK(volume.at(0, 20, 0).material_id == 4u);  // sand
+    CHECK(volume.at(1, 20, 0).material_id == 11u); // mud
+    CHECK(volume.at(2, 20, 0).material_id == 13u); // red sand
+    CHECK(volume.at(3, 20, 0).material_id == 15u); // peat
+}

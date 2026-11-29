@@ -402,6 +402,20 @@ VoxelVolume generate_voxel_volume(
         for (std::size_t x = 0; x < width; ++x) {
             const std::size_t index = z * width + x;
             std::uint8_t material = maps.material_id.pixels[index];
+            const std::uint8_t biome = maps.biome_id.pixels[index];
+            // The biome ID is semantic data, not a display color. Give
+            // characteristic ecosystems a stable surface material even
+            // when the biome's generic material is a broad fallback.
+            switch (biome) {
+                case 12u: material = 4u; break;  // hot desert: sand
+                case 14u: case 24u: material = 8u; break; // tundra / snow
+                case 17u: case 25u: material = 3u; break; // alpine rock
+                case 18u: case 27u: material = 15u; break; // wetlands / salt marsh
+                case 19u: material = 11u; break; // mangrove mud
+                case 22u: material = 6u; break;  // cold steppe gravel
+                case 23u: material = 13u; break; // badlands
+                default: break;
+            }
             const double mountain =
                 static_cast<double>(maps.mountain_strength.pixels[index]) /
                 65535.0;
