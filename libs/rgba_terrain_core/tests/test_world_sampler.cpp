@@ -1043,7 +1043,8 @@ TEST_CASE("typed world maps preserve terrain data and chunk alignment") {
     CHECK(full_maps.drainage_direction.pixels.size() == count);
     CHECK(full_maps.watershed_id.pixels.size() == count);
 
-    for (const std::size_t index : {0u, 17u, 95u, 96u, 1234u, count - 1u}) {
+    for (const std::size_t index : std::array<std::size_t, 6>{
+             0u, 17u, 95u, 96u, 1234u, count - 1u}) {
         const auto& pixel = full.pixels[index];
         const std::uint16_t packed_height = static_cast<std::uint16_t>(
             (static_cast<std::uint16_t>(pixel.r) << 8u) | pixel.g);
