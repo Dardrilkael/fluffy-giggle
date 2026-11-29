@@ -436,7 +436,10 @@ VoxelVolume generate_voxel_volume(
             if (mountain >= 0.58) {
                 const std::uint8_t biome = maps.biome_id.pixels[index];
                 if ((biome == 14u || biome == 24u) &&
-                    continuous_height(index) >= 0.62 * settings.max_height) {
+                    continuous_height(index) >=
+                        static_cast<double>(settings.min_height) +
+                        0.62 * (static_cast<double>(settings.max_height) -
+                                settings.min_height)) {
                     material = 8u;  // snow on high tundra/alpine peaks
                 } else if (slope >= 1.5) {
                     material = 14u; // basalt on steep exposed faces

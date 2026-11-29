@@ -132,7 +132,24 @@ carve beds and fill inland water; biome IDs choose characteristic surface
 materials. Water now renders exposed vertical faces as well as its top.
 
 The local validation task is:
-`AGENT_TASKS/2026-11-29-multimap-16bit-validation.md`
+`AGENT_TASKS/2026-11-29-typed-map-voxel-integration-validation.md`
+
+## Landscape silhouette redesign — implemented, visual validation pending
+
+The terrain evaluator now builds mountains at multiple spatial scales rather
+than relying on one narrow high-frequency ridge field. A warped massif field
+creates connected mountain bodies, a broader ridged field forms long crests,
+and a finer field creates summit detail. Separate foothill and basin terms
+shape the transitions around mountain systems. These changes feed the shared
+surface elevation evaluator, so generated elevation, temperature, precipitation,
+drainage, erosion, biomes and exported maps all use the same revised relief.
+
+The voxel material pass also uses lower mountain-strength thresholds so rocky
+shoulders, alpine rock and rocky plateaus become visible over more of the range.
+The 256x256 regression test checks that strong mountain cells are high relative
+to lowlands and that the generated world has a substantial elevation range.
+The visual acceptance check must compare a freshly regenerated world with a
+pre-change map; changing surface materials alone does not count as success.
 
 Acceptance requires verified 16-bit PNG IHDR bit depth/color type, exact
 grayscale16 read-back, categorical values, manifest JSON validity, watershed
