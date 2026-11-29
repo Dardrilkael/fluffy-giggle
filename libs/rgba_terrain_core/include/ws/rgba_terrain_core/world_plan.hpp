@@ -98,7 +98,7 @@ struct BiomeDefinition {
     std::uint8_t feature_flags = 0;
 };
 
-// A compact AI-authored regional influence. Elliptical regions can describe
+// A compact configured regional influence. Elliptical regions can describe
 // mountain provinces, wet basins, warm pockets, or an ecosystem preference.
 struct WorldRegion {
     std::uint32_t id = 0;
@@ -142,7 +142,7 @@ struct WorldPlan {
     void validate() const;
 };
 
-// A compact, useful starting plan. AI-authored plans can replace or extend
+// A compact, useful starting plan. Configured world plans can replace or extend
 // its definitions and regional influences without changing the sampler API.
 [[nodiscard]] WorldPlan make_default_world_plan(
     std::int64_t width, std::int64_t depth, std::uint64_t seed);
