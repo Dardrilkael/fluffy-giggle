@@ -109,9 +109,9 @@ void write_watershed_ids(
       << "  \"width\": " << width << ",\n"
       << "  \"height\": " << depth << ",\n"
       << "  \"origin_world\": [0, 0],\n"
-      << "  \"coordinate_convention\": \"X east, Z south; row-major; pixel (0,0) is the world origin\",\n"
-      << "  \"horizontal_scale_m_per_pixel\": 1.0,\n"
-      << "  \"world_extent_m\": [" << width << ", " << depth << "],\n"
+      << "  \"coordinate_convention\": \"X east, Z south; row-major; pixel (0,0) is world coordinate (0,0)\",\n"
+      << "  \"horizontal_scale_world_units_per_pixel\": 1.0,\n"
+      << "  \"world_extent_world_units\": [" << width << ", " << depth << "],\n"
       << "  \"maps\": [\n";
 
   struct Entry {
@@ -124,7 +124,7 @@ void write_watershed_ids(
     int bit_depth;
   };
   const std::array<Entry, 15> continuous{{
-      {"elevation.png", "surface elevation", "m", "linear_unorm16", settings.min_height, settings.max_height, 16},
+      {"elevation.png", "surface elevation", "world vertical units", "linear_unorm16", settings.min_height, settings.max_height, 16},
       {"temperature.png", "surface air temperature", "degC", "linear_unorm16", maps.temperature_min_c, maps.temperature_max_c, 16},
       {"humidity.png", "moisture availability index (not relative humidity)", "unitless", "linear_unorm16", 0.0, 1.0, 16},
       {"precipitation.png", "normalized precipitation", "unitless", "linear_unorm16", 0.0, 1.0, 16},
@@ -135,9 +135,9 @@ void write_watershed_ids(
        maps.flow_accumulation_log_encoded ? "log1p_unorm16" : "linear_unorm16",
        0.0, maps.flow_accumulation_max, 16},
       {"river-strength.png", "river strength", "unitless", "linear_unorm16", 0.0, 1.0, 16},
-      {"lake-depth.png", "lake depth", "m", "linear_unorm16", 0.0, maps.lake_depth_max_m, 16},
+      {"lake-depth.png", "lake depth", "world vertical units", "linear_unorm16", 0.0, maps.lake_depth_max_m, 16},
       {"river-influence.png", "river landform influence", "unitless", "linear_unorm16", 0.0, 1.0, 16},
-      {"mountain-peak-distance.png", "distance from mountain peak systems", "m", "linear_unorm16", 0.0, maps.mountain_peak_distance_max_m, 16},
+      {"mountain-peak-distance.png", "distance from mountain peak systems", "world horizontal units", "linear_unorm16", 0.0, maps.mountain_peak_distance_max_m, 16},
       {"hydraulic-erosion-delta.png", "hydraulic elevation change", "normalized elevation fraction", "signed_unorm16_midpoint_32768", -maps.hydraulic_delta_max, maps.hydraulic_delta_max, 16},
       {"thermal-erosion-delta.png", "thermal elevation change", "normalized elevation fraction", "signed_unorm16_midpoint_32768", -maps.thermal_delta_max, maps.thermal_delta_max, 16},
       {"fluvial-terrain-delta.png", "fluvial landform elevation change", "normalized elevation fraction", "signed_unorm16_midpoint_32768", -maps.fluvial_delta_max, maps.fluvial_delta_max, 16},
