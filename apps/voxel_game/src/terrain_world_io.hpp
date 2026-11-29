@@ -22,7 +22,7 @@ struct MapFiles {
 
 // Generates the authoritative RGBA v2 PNG, sidecar, diagnostic previews,
 // and lossless typed world maps. The game currently uses native 256x256 X/Z
-// resolution; one map pixel corresponds to one horizontal world block (1 m).
+// resolution; one map pixel corresponds to one horizontal world-coordinate unit.
 void generate_png_map(const MapFiles& files, std::uint32_t seed);
 
 // Writes a display-only 2x2 grayscale sheet of the PNG's exact R, G, B and A
