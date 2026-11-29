@@ -1,5 +1,7 @@
 #include <ws/image/image.hpp>
 
+#include <algorithm>
+
 #include <array>
 #include <fstream>
 #include <limits>
