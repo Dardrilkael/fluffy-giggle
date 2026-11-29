@@ -49,8 +49,8 @@ production hand-off between 2D world generation and voxel reconstruction.
 
 ### Stage 3 — Watersheds, river hierarchy and geomorphology
 
-Implementation is present on this branch; local build and visual validation
-are still pending.
+Implementation is present on this branch; the previous local build and
+geographical validation have completed.
 
 - Each land routing cell receives a watershed ID inherited from its terminal
   outlet.
@@ -116,6 +116,29 @@ Output directory:
 
 The core 256x256 test writes equivalent images below its
 `terrain_output/` directory.
+
+
+## Typed multi-map data export — implementation in progress
+
+The terrain pipeline now has a typed output set in addition to its visualization
+diagnostics. This work is deliberately independent of any AI system.
+
+- Continuous numerical fields are exported as native 16-bit grayscale PNGs.
+- Categorical fields are exported as exact 8-bit grayscale PNGs.
+- Watershed outlet identifiers are exported as row-major unsigned 32-bit
+  little-endian data because an 8-bit PNG cannot represent arbitrary basin IDs.
+- `maps.json` describes each layer's meaning, bit depth, units, encoding,
+  physical decode range, raster dimensions and coordinate convention.
+- The existing RGBA v2 terrain PNG and game import contract remain unchanged.
+- The current voxel-game profile is still 256x256 at 1 metre per map pixel.
+  This does not yet implement larger multi-resolution worlds, resampling,
+  regional tiles, or chunk streaming.
+
+The initial data-map output directory is
+`worlds/generated-world/maps/`. The validation task must verify 16-bit PNG
+IHDR bit depth/color type, exact grayscale16 read-back, categorical values,
+manifest JSON validity, watershed binary size/endianness, map alignment and
+the unchanged RGBA v2 import path before this work is accepted.
 
 ## Planned follow-up stages
 
