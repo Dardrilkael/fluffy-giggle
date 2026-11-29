@@ -107,7 +107,7 @@ The core 256x256 test writes equivalent images below its
 ## Typed multi-map data export — implemented, validation pending
 
 The terrain pipeline now has a typed output set in addition to its visualization
-diagnostics. This work is deliberately independent of any AI system.
+diagnostics.
 
 - Continuous numerical fields are exported as native 16-bit grayscale PNGs.
 - Categorical fields are exported as exact 8-bit grayscale PNGs.
