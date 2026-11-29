@@ -268,6 +268,12 @@ VoxelVolume generate_voxel_volume(const TerrainColumns& columns,
                 throw std::invalid_argument(
                     "terrain column height lies outside the voxel volume");
             }
+            if (column.has_inland_water &&
+                (column.water_surface_height >= volume.height ||
+                 column.water_surface_height <= column.height)) {
+                throw std::invalid_argument(
+                    "inland water surface must be above its bed and inside the voxel volume");
+            }
         }
     }
 
@@ -345,6 +351,7 @@ VoxelVolume generate_voxel_volume(
                 std::string("world data map dimensions mismatch: ") + name);
         }
     };
+    validate_map(maps.elevation, "elevation");
     validate_map(maps.material_id, "material_id");
     validate_map(maps.biome_id, "biome_id");
     validate_map(maps.feature_flags, "feature_flags");

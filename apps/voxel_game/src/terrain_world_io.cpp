@@ -242,6 +242,8 @@ void write_world_data_maps(
   WS_WRITE_GRAY16(elevation, "elevation.png");
   WS_WRITE_GRAY16(lake_bed_elevation, "lake-bed-elevation.png");
   WS_WRITE_GRAY16(mountain_strength, "mountain-strength.png");
+  WS_WRITE_GRAY16(lake_bed_elevation, "lake-bed-elevation.png");
+  WS_WRITE_GRAY16(mountain_strength, "mountain-strength.png");
   WS_WRITE_GRAY16(temperature, "temperature.png");
   WS_WRITE_GRAY16(humidity, "humidity.png");
   WS_WRITE_GRAY16(precipitation, "precipitation.png");

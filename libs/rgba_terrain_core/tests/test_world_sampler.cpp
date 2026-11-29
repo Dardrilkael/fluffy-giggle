@@ -1049,6 +1049,8 @@ TEST_CASE("typed world maps preserve terrain data and chunk alignment") {
         const std::uint16_t packed_height = static_cast<std::uint16_t>(
             (static_cast<std::uint16_t>(pixel.r) << 8u) | pixel.g);
         CHECK(full_maps.elevation.pixels[index] == packed_height);
+    CHECK(full_maps.lake_bed_elevation.pixels[index] <= 65535u);
+    CHECK(full_maps.mountain_strength.pixels[index] <= 65535u);
         CHECK(full_maps.biome_id.pixels[index] == pixel.a);
         CHECK(full_maps.material_id.pixels[index] == (pixel.b & 0x0Fu));
         CHECK(full_maps.humidity.pixels[index] <= 65535u);
