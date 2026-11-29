@@ -1915,6 +1915,7 @@ WorldSample WorldSampler::sample_impl(std::int64_t world_x,
     result.ocean_moisture = climate.ocean_moisture;
     result.is_ocean = is_ocean;
     result.is_mountain = !is_ocean && terrain.mountain_strength > 0.34;
+    result.mountain_strength = is_ocean ? 0.0 : terrain.mountain_strength;
     const HydrologyField hydrology = include_local_hydrology
         ? evaluate_hydrology(plan_, x, z, terrain.normalized_elevation, precipitation)
         : HydrologyField{};
@@ -2154,6 +2155,8 @@ RgbaImage WorldSampler::generate_rgba_region(
         data_maps->fluvial_delta_max = hydrology_grid.maximum_fluvial_offset;
 #define WS_INIT_MAP(name) initialize_data_map(data_maps->name, width, depth)
         WS_INIT_MAP(elevation);
+        WS_INIT_MAP(lake_bed_elevation);
+        WS_INIT_MAP(mountain_strength);
         WS_INIT_MAP(temperature);
         WS_INIT_MAP(humidity);
         WS_INIT_MAP(precipitation);
@@ -2497,6 +2500,10 @@ RgbaImage WorldSampler::generate_rgba_region(
 
                 data_maps->elevation.pixels[index] =
                     normalized_u16(surface_elevation);
+                data_maps->lake_bed_elevation.pixels[index] =
+                    normalized_u16(sample_at.normalized_elevation);
+                data_maps->mountain_strength.pixels[index] =
+                    normalized_u16(sample_at.mountain_strength);
                 data_maps->temperature.pixels[index] = normalized_u16(
                     (sample_at.temperature_c - temperature_min) /
                     (temperature_max - temperature_min));
@@ -2596,6 +2603,8 @@ RgbaImage WorldSampler::generate_rgba_region(
             throw std::logic_error("world data map dimensions do not match generated region"); \
         }
         WS_VALIDATE_MAP(elevation);
+        WS_VALIDATE_MAP(lake_bed_elevation);
+        WS_VALIDATE_MAP(mountain_strength);
         WS_VALIDATE_MAP(temperature);
         WS_VALIDATE_MAP(humidity);
         WS_VALIDATE_MAP(precipitation);

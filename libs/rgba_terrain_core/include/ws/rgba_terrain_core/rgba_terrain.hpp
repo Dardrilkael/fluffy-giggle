@@ -76,6 +76,8 @@ struct VoxelColumn {
     std::size_t x{}, z{};
     std::uint32_t height{};
     std::uint8_t material_id{}, biome_id{}, water_mask{}, density{}, feature_flags{};
+    // Optional inland water surface. Zero preserves legacy flag-based water.
+    std::uint32_t water_surface_height = 0;
 };
 
 struct TerrainColumns {

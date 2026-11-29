@@ -97,6 +97,57 @@ void write_watershed_ids(
   }
 }
 
+
+[[nodiscard]] ws::rgba_terrain_core::WorldScalar16Map read_gray16_map(
+    const std::filesystem::path& path, std::size_t expected_width,
+    std::size_t expected_height) {
+  const auto loaded = ws::image::load_gray16_png_file(path.string());
+  if (!loaded) {
+    throw std::runtime_error("could not load typed terrain map '" +
+                             path.string() + "': " + loaded.error().message);
+  }
+  const auto& source = *loaded;
+  if (source.width != expected_width || source.height != expected_height) {
+    throw std::runtime_error("typed terrain map has unexpected dimensions: " +
+                             path.string());
+  }
+  return {source.width, source.height, source.pixels};
+}
+
+[[nodiscard]] ws::rgba_terrain_core::WorldCategory8Map read_gray8_map(
+    const std::filesystem::path& path, std::size_t expected_width,
+    std::size_t expected_height) {
+  const auto loaded = ws::image::load_file(path.string());
+  if (!loaded) {
+    throw std::runtime_error("could not load categorical terrain map '" +
+                             path.string() + "': " + loaded.error().message);
+  }
+  const auto& source = *loaded;
+  if (!source.valid() || source.channels != 1u ||
+      source.width != expected_width || source.height != expected_height) {
+    throw std::runtime_error("categorical terrain map is not a matching 8-bit grayscale image: " +
+                             path.string());
+  }
+  return {source.width, source.height, source.pixels};
+}
+
+[[nodiscard]] ws::rgba_terrain_core::WorldDataMapImages load_game_world_maps(
+    const std::filesystem::path& directory,
+    std::size_t width, std::size_t depth) {
+  ws::rgba_terrain_core::WorldDataMapImages maps;
+  maps.elevation = read_gray16_map(directory / "elevation.png", width, depth);
+  maps.lake_bed_elevation =
+      read_gray16_map(directory / "lake-bed-elevation.png", width, depth);
+  maps.mountain_strength =
+      read_gray16_map(directory / "mountain-strength.png", width, depth);
+  maps.material_id = read_gray8_map(directory / "material-id.png", width, depth);
+  maps.biome_id = read_gray8_map(directory / "biome-id.png", width, depth);
+  maps.feature_flags =
+      read_gray8_map(directory / "feature-flags.png", width, depth);
+  maps.ocean_mask = read_gray8_map(directory / "ocean-mask.png", width, depth);
+  return maps;
+}
+
 [[nodiscard]] std::string maps_manifest_text(
     const ws::rgba_terrain_core::WorldDataMapImages& maps,
     std::size_t width, std::size_t depth,
@@ -123,8 +174,10 @@ void write_watershed_ids(
     double maximum;
     int bit_depth;
   };
-  const std::array<Entry, 15> continuous{{
+  const std::array<Entry, 17> continuous{{
       {"elevation.png", "surface elevation", "m", "linear_unorm16", settings.min_height, settings.max_height, 16},
+      {"lake-bed-elevation.png", "terrain elevation beneath inland lakes", "m", "linear_unorm16", settings.min_height, settings.max_height, 16},
+      {"mountain-strength.png", "normalized mountain-system strength", "unitless", "linear_unorm16", 0.0, 1.0, 16},
       {"temperature.png", "surface air temperature", "degC", "linear_unorm16", maps.temperature_min_c, maps.temperature_max_c, 16},
       {"humidity.png", "moisture availability index (not relative humidity)", "unitless", "linear_unorm16", 0.0, 1.0, 16},
       {"precipitation.png", "normalized precipitation", "unitless", "linear_unorm16", 0.0, 1.0, 16},
@@ -184,6 +237,8 @@ void write_world_data_maps(
   std::filesystem::create_directories(directory);
 #define WS_WRITE_GRAY16(name, filename) write_gray16_map(directory / filename, maps.name)
   WS_WRITE_GRAY16(elevation, "elevation.png");
+  WS_WRITE_GRAY16(lake_bed_elevation, "lake-bed-elevation.png");
+  WS_WRITE_GRAY16(mountain_strength, "mountain-strength.png");
   WS_WRITE_GRAY16(temperature, "temperature.png");
   WS_WRITE_GRAY16(humidity, "humidity.png");
   WS_WRITE_GRAY16(precipitation, "precipitation.png");
@@ -437,15 +492,29 @@ TerrainImportReport import_png_map(
     World& world, const MapFiles& files) {
   const auto metadata =
       ws::rgba_terrain_core::load_metadata(files.metadata.string());
-  const auto image =
-      ws::rgba_terrain_core::load_rgba_image(files.png.string());
-  if (image.width != static_cast<std::size_t>(kWorldSizeX) ||
-      image.height != static_cast<std::size_t>(kWorldSizeZ)) {
-    throw std::runtime_error(
-        "saved terrain PNG must be exactly 256x256 for this game build");
+  const auto width = static_cast<std::size_t>(kWorldSizeX);
+  const auto depth = static_cast<std::size_t>(kWorldSizeZ);
+
+  // New worlds are reconstructed from the typed environmental maps. The
+  // RGBA v2 PNG remains a compatibility fallback for older saved worlds.
+  ws::rgba_terrain_core::VoxelVolume volume;
+  const auto manifest = files.data_maps_directory / "maps.json";
+  if (!files.data_maps_directory.empty() &&
+      std::filesystem::exists(manifest)) {
+    const auto maps = load_game_world_maps(files.data_maps_directory,
+                                           width, depth);
+    volume = ws::rgba_terrain_core::generate_voxel_volume(
+        maps, metadata.settings);
+  } else {
+    const auto image =
+        ws::rgba_terrain_core::load_rgba_image(files.png.string());
+    if (image.width != width || image.height != depth) {
+      throw std::runtime_error(
+          "saved terrain PNG must be exactly 256x256 for this game build");
+    }
+    volume = ws::rgba_terrain_core::generate_voxel_volume(
+        image, metadata.layout, metadata.settings);
   }
-  const auto volume = ws::rgba_terrain_core::generate_voxel_volume(
-      image, metadata.layout, metadata.settings);
   const auto imported = import_terrain_volume(world, volume);
   if (!imported) {
     throw std::runtime_error(imported.error().message);

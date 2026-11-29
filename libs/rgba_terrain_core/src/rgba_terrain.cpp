@@ -1,4 +1,5 @@
 #include <ws/rgba_terrain_core/rgba_terrain.hpp>
+#include <ws/rgba_terrain_core/world_sampler.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -318,6 +319,60 @@ VoxelVolume generate_voxel_volume(const RgbaImage& image,
                                   const ChannelLayout& layout,
                                   const TerrainSettings& settings) {
     const TerrainColumns columns = generate_columns(image, layout, settings);
+    return generate_voxel_volume(columns, settings);
+}
+
+
+VoxelVolume generate_voxel_volume(
+    const WorldDataMapImages& maps, const TerrainSettings& settings) {
+    validate_volume_settings(settings);
+    const std::size_t width = maps.elevation.width;
+    const std::size_t depth = maps.elevation.height;
+    if (width == 0 || depth == 0 ||
+        width > std::numeric_limits<std::size_t>::max() / depth) {
+        throw std::invalid_argument("world data maps have invalid dimensions");
+    }
+    const std::size_t count = width * depth;
+    const auto validate_map = [&](const auto& map, const char* name) {
+        if (map.width != width || map.height != depth ||
+            map.pixels.size() != count) {
+            throw std::invalid_argument(
+                std::string("world data map dimensions mismatch: ") + name);
+        }
+    };
+    validate_map(maps.material_id, "material_id");
+    validate_map(maps.biome_id, "biome_id");
+    validate_map(maps.feature_flags, "feature_flags");
+    validate_map(maps.ocean_mask, "ocean_mask");
+
+    const double height_span =
+        static_cast<double>(settings.max_height) - settings.min_height;
+    const auto decode_height = [&](std::uint16_t sample) {
+        const double normalized = static_cast<double>(sample) / 65535.0;
+        const double world_height =
+            static_cast<double>(settings.min_height) + normalized * height_span;
+        return static_cast<std::uint32_t>(
+            std::clamp(std::floor(world_height + 0.5), 0.0,
+                       static_cast<double>(settings.volume_height - 1u)));
+    };
+
+    TerrainColumns columns;
+    columns.width = width;
+    columns.depth = depth;
+    columns.columns.reserve(count);
+    for (std::size_t z = 0; z < depth; ++z) {
+        for (std::size_t x = 0; x < width; ++x) {
+            const std::size_t index = z * width + x;
+            columns.columns.push_back(VoxelColumn{
+                x, z, decode_height(maps.elevation.pixels[index]),
+                maps.material_id.pixels[index],
+                maps.biome_id.pixels[index],
+                maps.ocean_mask.pixels[index] != 0u ? 255u : 0u,
+                settings.solid_density,
+                maps.feature_flags.pixels[index],
+            });
+        }
+    }
     return generate_voxel_volume(columns, settings);
 }
 

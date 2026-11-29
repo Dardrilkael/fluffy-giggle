@@ -77,6 +77,8 @@ struct WorldDataMapImages {
     // Continuous 16-bit maps. Encodings and physical ranges are described by
     // the generated maps.json manifest.
     WorldScalar16Map elevation;
+    WorldScalar16Map lake_bed_elevation;
+    WorldScalar16Map mountain_strength;
     WorldScalar16Map temperature;
     WorldScalar16Map humidity;
     WorldScalar16Map precipitation;
@@ -107,6 +109,11 @@ struct WorldDataMapImages {
     WorldIdentifier32Map watershed_id;
 };
 
+// Construct a voxel volume directly from typed world maps. This is the
+// production path for the voxel game; RGBA remains a compatibility export.
+[[nodiscard]] VoxelVolume generate_voxel_volume(
+    const WorldDataMapImages& maps, const TerrainSettings& settings);
+
 // Hierarchical importance of a precipitation-fed river segment.
 enum class RiverClass : std::uint8_t {
     None = 0,
@@ -130,6 +137,7 @@ enum class DrainageDirection : std::uint8_t {
 
 struct WorldSample {
     double normalized_elevation = 0.0;
+    double mountain_strength = 0.0;
     double elevation_m = 0.0;
     double continentalness = 0.0;
     double temperature_c = 0.0;
