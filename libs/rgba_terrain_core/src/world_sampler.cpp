@@ -2134,13 +2134,18 @@ RgbaImage WorldSampler::generate_rgba_region(
     if (data_maps != nullptr) {
         data_maps->temperature_min_c = temperature_min;
         data_maps->temperature_max_c = temperature_max;
-        data_maps->flow_accumulation_log_encoded = hydrology_grid.valid;
-        data_maps->flow_accumulation_max = hydrology_grid.valid
-            ? hydrology_grid.maximum_accumulation
-            : std::max(1.0, plan_.hydrology.river_accumulation_threshold * 8.0);
-        data_maps->lake_depth_max_m = hydrology_grid.valid
-            ? hydrology_grid.maximum_lake_depth_m
-            : std::max(1.0, plan_.hydrology.lake_minimum_depth_m * 4.0);
+        data_maps->flow_accumulation_log_encoded =
+            hydrology_grid.valid && hydrology_grid.maximum_accumulation > 0.0;
+        data_maps->flow_accumulation_max =
+            data_maps->flow_accumulation_log_encoded
+                ? hydrology_grid.maximum_accumulation
+                : std::max(1.0,
+                    plan_.hydrology.river_accumulation_threshold * 8.0);
+        data_maps->lake_depth_max_m =
+            hydrology_grid.valid && hydrology_grid.maximum_lake_depth_m > 0.0
+                ? hydrology_grid.maximum_lake_depth_m
+                : std::max(1.0,
+                    plan_.hydrology.lake_minimum_depth_m * 4.0);
         data_maps->mountain_peak_distance_max_m = std::max(
             plan_.hydrology.routing_cell_scale,
             plan_.scales.province_scale * 0.24) * 3.0;
