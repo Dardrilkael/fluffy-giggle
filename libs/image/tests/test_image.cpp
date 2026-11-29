@@ -95,3 +95,49 @@ TEST_CASE("RGBA8 PNG writer rejects mismatched or empty input") {
     CHECK_FALSE(ws::image::write_rgba8_png_file(
         "", 1, 1, empty).has_value());
 }
+
+TEST_CASE("grayscale16 PNG writer preserves all 16-bit samples") {
+    const auto path = std::filesystem::temp_directory_path() /
+                      "ws_image_gray16_roundtrip.png";
+    constexpr std::array<std::uint16_t, 6> pixels = {
+        0x0000u, 0x0001u, 0x1234u, 0x7FFFu, 0x8000u, 0xFFFFu
+    };
+
+    const auto written = ws::image::write_gray16_png_file(
+        path.string(), 3, 2, pixels);
+    REQUIRE(written.has_value());
+
+    const auto decoded = ws::image::load_gray16_png_file(path.string());
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+
+    REQUIRE(decoded.has_value());
+    CHECK(decoded->valid());
+    CHECK(decoded->width == 3);
+    CHECK(decoded->height == 2);
+    CHECK(decoded->pixels == std::vector<std::uint16_t>(
+        pixels.begin(), pixels.end()));
+}
+
+TEST_CASE("grayscale16 loader rejects 8-bit and color PNGs") {
+    const auto path = std::filesystem::temp_directory_path() /
+                      "ws_image_gray8_reject.png";
+    constexpr std::array<std::uint8_t, 4> pixels = {0u, 64u, 128u, 255u};
+    REQUIRE(ws::image::write_gray8_png_file(
+        path.string(), 2, 2, pixels).has_value());
+    const auto decoded = ws::image::load_gray16_png_file(path.string());
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    CHECK_FALSE(decoded.has_value());
+}
+
+TEST_CASE("grayscale PNG writers reject invalid dimensions and sample counts") {
+    constexpr std::array<std::uint16_t, 1> one16 = {42u};
+    constexpr std::array<std::uint8_t, 1> one8 = {42u};
+    CHECK_FALSE(ws::image::write_gray16_png_file(
+        "unused.png", 2, 1, one16).has_value());
+    CHECK_FALSE(ws::image::write_gray8_png_file(
+        "unused.png", 2, 1, one8).has_value());
+    CHECK_FALSE(ws::image::write_gray16_png_file(
+        "", 1, 1, one16).has_value());
+}
