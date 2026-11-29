@@ -1119,3 +1119,51 @@ TEST_CASE("typed world maps drive mountain surface materials and elevation") {
     CHECK(volume.at(1, 10, 1).kind == VoxelKind::Air);
     CHECK(volume.at(0, 10, 0).material_id == 1u);
 }
+
+
+TEST_CASE("typed world maps carve inland river and lake beds and fill water") {
+    WorldDataMapImages maps;
+    constexpr std::size_t width = 3;
+    constexpr std::size_t depth = 1;
+    const auto init16 = [](WorldScalar16Map& map, std::uint16_t value) {
+        map.width = width; map.height = depth;
+        map.pixels.assign(width * depth, value);
+    };
+    const auto init8 = [](WorldCategory8Map& map, std::uint8_t value) {
+        map.width = width; map.height = depth;
+        map.pixels.assign(width * depth, value);
+    };
+    const auto encode = [](double h) {
+        return static_cast<std::uint16_t>(h / 56.0 * 65535.0);
+    };
+    init16(maps.elevation, encode(20.0));
+    init16(maps.lake_bed_elevation, encode(20.0));
+    init16(maps.mountain_strength, 0u);
+    init16(maps.river_strength, 0u);
+    init8(maps.material_id, 1u);
+    init8(maps.biome_id, 8u);
+    init8(maps.feature_flags, 0u);
+    init8(maps.ocean_mask, 0u);
+    init8(maps.lake_mask, 0u);
+    init8(maps.stream_order, 0u);
+
+    // Column 1 is a first-order stream, column 2 is an inland lake.
+    maps.stream_order.pixels[1] = 1u;
+    maps.river_strength.pixels[1] = 65535u;
+    maps.lake_mask.pixels[2] = 1u;
+    maps.lake_bed_elevation.pixels[2] = encode(15.0);
+
+    TerrainSettings settings;
+    settings.min_height = 0.0f;
+    settings.max_height = 56.0f;
+    settings.volume_height = 64u;
+    const auto volume = generate_voxel_volume(maps, settings);
+
+    CHECK(volume.at(1, 19, 0).kind == VoxelKind::Solid);
+    CHECK(volume.at(1, 20, 0).kind == VoxelKind::Water);
+    CHECK(volume.at(1, 18, 0).kind == VoxelKind::Solid);
+    CHECK(volume.at(2, 15, 0).kind == VoxelKind::Solid);
+    CHECK(volume.at(2, 16, 0).kind == VoxelKind::Water);
+    CHECK(volume.at(2, 20, 0).kind == VoxelKind::Water);
+    CHECK(volume.at(0, 20, 0).kind == VoxelKind::Solid);
+}

@@ -145,6 +145,9 @@ void write_watershed_ids(
   maps.feature_flags =
       read_gray8_map(directory / "feature-flags.png", width, depth);
   maps.ocean_mask = read_gray8_map(directory / "ocean-mask.png", width, depth);
+  maps.lake_mask = read_gray8_map(directory / "lake-mask.png", width, depth);
+  maps.river_strength = read_gray16_map(directory / "river-strength.png", width, depth);
+  maps.stream_order = read_gray8_map(directory / "stream-order.png", width, depth);
   return maps;
 }
 
