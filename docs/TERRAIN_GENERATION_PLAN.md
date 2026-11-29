@@ -71,31 +71,17 @@ geographical validation have completed.
 - The game PNG pipeline now writes all new diagnostic layers under
   `worlds/generated-world/diagnostics/`.
 
-## Current next step — Validate geographical quality before tuning
+## Stage 3 validation result
 
-Do not tune parameters yet. First build and inspect the actual generated
-world. The validation instructions live in:
+The local validation agent completed the geography/hydrology audit. The report
+recorded 25 of 29 core test cases passing, with the four failing cases
+attributed to eight pre-existing assertions in the legacy synthetic-map path.
+The dedicated drainage, runoff, region-stitching, hydrology-diagnostic and
+voxel PNG import checks passed. See the validation commit history for the
+full command output and exact failure list.
 
-`AGENT_TASKS/2026-11-27-watershed-river-geomorphology-validation.md`
+Do not retune terrain or hydrology parameters as part of the multi-map work.
 
-The stage is accepted only when the local agent reports:
-
-- core build and focused regression results, separating new failures from
-  documented pre-existing failures;
-- land-cell watershed coverage and outlet reachability without cycles;
-- Strahler order obeying the equal-order confluence rule;
-- wet catchments contributing more runoff than comparable dry catchments;
-- tributaries converging into larger rivers where the rainfall supply supports
-  them;
-- channels concentrated near centerlines, with smooth banks and wider
-  floodplains only around sufficiently large/high-runoff rivers;
-- terraces and alluvial fans attached to the river network and mountain-system
-  exits rather than appearing as detached decorative blobs;
-- hydraulic, thermal and fluvial deltas independently visible and
-  deterministic;
-- all ocean cells protected from all three terrain-shaping passes;
-- all 14 hydrology diagnostic images matching across split-region generation;
-- RGBA v2 and voxel terrain import remaining intact.
 
 ### Diagnostic outputs
 
@@ -118,7 +104,7 @@ The core 256x256 test writes equivalent images below its
 `terrain_output/` directory.
 
 
-## Typed multi-map data export — implementation in progress
+## Typed multi-map data export — implemented, validation pending
 
 The terrain pipeline now has a typed output set in addition to its visualization
 diagnostics. This work is deliberately independent of any AI system.
@@ -136,10 +122,12 @@ diagnostics. This work is deliberately independent of any AI system.
   regional tiles, or chunk streaming.
 
 The initial data-map output directory is
-`worlds/generated-world/maps/`. The validation task must verify 16-bit PNG
-IHDR bit depth/color type, exact grayscale16 read-back, categorical values,
-manifest JSON validity, watershed binary size/endianness, map alignment and
-the unchanged RGBA v2 import path before this work is accepted.
+`worlds/generated-world/maps/`. The local validation task is:
+`AGENT_TASKS/2026-11-29-multimap-16bit-validation.md`
+
+Acceptance requires verified 16-bit PNG IHDR bit depth/color type, exact
+grayscale16 read-back, categorical values, manifest JSON validity, watershed
+binary size/endianness, map alignment and the unchanged RGBA v2 import path.
 
 ## Planned follow-up stages
 
