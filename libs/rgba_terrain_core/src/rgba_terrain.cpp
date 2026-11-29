@@ -292,6 +292,11 @@ VoxelVolume generate_voxel_volume(const TerrainColumns& columns,
                     } else {
                         voxel.material_id = settings.deep_material;
                     }
+                } else if (column.has_inland_water &&
+                           y <= column.water_surface_height) {
+                    voxel.kind = VoxelKind::Water;
+                    voxel.material_id = settings.water_material;
+                    voxel.density = 255;
                 } else if ((y <= settings.sea_level &&
                             (column.water_mask >= settings.water_threshold ||
                              ((column.feature_flags & 0x80u) != 0 &&
@@ -415,13 +420,44 @@ VoxelVolume generate_voxel_volume(
                 material = 3u;      // rocky lower mountain shoulders
             }
 
+            const bool ocean = maps.ocean_mask.pixels[index] != 0u;
+            const bool lake = maps.lake_mask.pixels[index] != 0u;
+            const double river_strength =
+                static_cast<double>(maps.river_strength.pixels[index]) / 65535.0;
+            const std::uint8_t stream_order = maps.stream_order.pixels[index];
+            const bool river = !ocean && !lake &&
+                stream_order > 0u && river_strength > 0.0;
+            const std::uint32_t surface_height =
+                decode_height(maps.elevation.pixels[index]);
+            std::uint32_t bed_height = surface_height;
+            std::uint32_t water_surface_height = 0u;
+            bool has_inland_water = false;
+
+            if (lake) {
+                bed_height = decode_height(
+                    maps.lake_bed_elevation.pixels[index]);
+                water_surface_height = surface_height;
+                has_inland_water = water_surface_height > bed_height;
+                material = 7u; // clay lake bed
+            } else if (river) {
+                const std::uint32_t incision =
+                    stream_order >= 5u ? 3u :
+                    stream_order >= 3u ? 2u : 1u;
+                bed_height = surface_height > incision
+                    ? surface_height - incision : 0u;
+                water_surface_height = surface_height;
+                has_inland_water = water_surface_height > bed_height;
+                material = stream_order >= 3u ? 6u : 4u; // gravel / sand
+            }
+
             columns.columns.push_back(VoxelColumn{
-                x, z, decode_height(maps.elevation.pixels[index]),
-                material,
+                x, z, bed_height, material,
                 maps.biome_id.pixels[index],
-                maps.ocean_mask.pixels[index] != 0u ? 255u : 0u,
+                ocean ? 255u : 0u,
                 settings.solid_density,
                 maps.feature_flags.pixels[index],
+                water_surface_height,
+                has_inland_water,
             });
         }
     }
