@@ -1828,6 +1828,26 @@ void initialize_diagnostic_image(RgbaImage& image,
     image.pixels.resize(width * depth);
 }
 
+template <typename Map>
+void initialize_data_map(Map& map, std::size_t width, std::size_t depth) {
+    map.width = width;
+    map.height = depth;
+    map.pixels.resize(width * depth);
+}
+
+std::uint16_t normalized_u16(double value) {
+    return static_cast<std::uint16_t>(std::clamp(
+        std::lround(clamp01(value) * 65535.0), 0l, 65535l));
+}
+
+std::uint16_t signed_u16(double value, double maximum_absolute) {
+    const double normalized = maximum_absolute > 0.0
+        ? std::clamp(value / maximum_absolute, -1.0, 1.0)
+        : 0.0;
+    return static_cast<std::uint16_t>(std::clamp(
+        std::lround((normalized * 0.5 + 0.5) * 65535.0), 0l, 65535l));
+}
+
 void validate_terrain_settings(const TerrainSettings& settings) {
     if (!std::isfinite(settings.min_height) ||
         !std::isfinite(settings.max_height) ||
@@ -2013,7 +2033,8 @@ RgbaImage WorldSampler::generate_rgba_region(
     std::size_t width, std::size_t depth,
     const TerrainSettings& settings,
     WorldClimateDiagnosticImages* climate_diagnostics,
-    WorldHydrologyDiagnosticImages* hydrology_diagnostics) const {
+    WorldHydrologyDiagnosticImages* hydrology_diagnostics,
+    WorldDataMapImages* data_maps) const {
     validate_terrain_settings(settings);
     if (origin_x < 0 || origin_z < 0 || width == 0 || depth == 0 ||
         width > std::numeric_limits<std::size_t>::max() / depth ||
@@ -2108,6 +2129,46 @@ RgbaImage WorldSampler::generate_rgba_region(
         regional_temperature_max;
     if (temperature_max <= temperature_min) {
         temperature_max = temperature_min + 1.0;
+    }
+
+    if (data_maps != nullptr) {
+        data_maps->temperature_min_c = temperature_min;
+        data_maps->temperature_max_c = temperature_max;
+        data_maps->flow_accumulation_max = hydrology_grid.maximum_accumulation;
+        data_maps->lake_depth_max_m = hydrology_grid.maximum_lake_depth_m;
+        data_maps->mountain_peak_distance_max_m = std::max(
+            plan_.hydrology.routing_cell_scale,
+            plan_.scales.province_scale * 0.24) * 3.0;
+        data_maps->hydraulic_delta_max = hydrology_grid.maximum_hydraulic_offset;
+        data_maps->thermal_delta_max = hydrology_grid.maximum_thermal_offset;
+        data_maps->fluvial_delta_max = hydrology_grid.maximum_fluvial_offset;
+#define WS_INIT_MAP(name) initialize_data_map(data_maps->name, width, depth)
+        WS_INIT_MAP(elevation);
+        WS_INIT_MAP(temperature);
+        WS_INIT_MAP(humidity);
+        WS_INIT_MAP(precipitation);
+        WS_INIT_MAP(orographic_lift);
+        WS_INIT_MAP(rain_shadow);
+        WS_INIT_MAP(ocean_moisture);
+        WS_INIT_MAP(flow_accumulation);
+        WS_INIT_MAP(river_strength);
+        WS_INIT_MAP(lake_depth);
+        WS_INIT_MAP(river_influence);
+        WS_INIT_MAP(mountain_peak_distance);
+        WS_INIT_MAP(hydraulic_erosion_delta);
+        WS_INIT_MAP(thermal_erosion_delta);
+        WS_INIT_MAP(fluvial_terrain_delta);
+        WS_INIT_MAP(ocean_mask);
+        WS_INIT_MAP(biome_id);
+        WS_INIT_MAP(ecosystem_id);
+        WS_INIT_MAP(material_id);
+        WS_INIT_MAP(feature_flags);
+        WS_INIT_MAP(drainage_direction);
+        WS_INIT_MAP(stream_order);
+        WS_INIT_MAP(river_class);
+        WS_INIT_MAP(lake_mask);
+        WS_INIT_MAP(watershed_id);
+#undef WS_INIT_MAP
     }
 
     if (climate_diagnostics != nullptr) {
@@ -2384,6 +2445,112 @@ RgbaImage WorldSampler::generate_rgba_region(
                 ? sample_at.lake_surface_elevation
                 : sample_at.normalized_elevation;
             const double channel_cut = 0.0;
+
+            if (data_maps != nullptr) {
+                const std::size_t index = z * width + x;
+                HydrologyField map_hydro;
+                if (hydrology_grid.valid && !sample_at.is_ocean) {
+                    map_hydro = hydrology_at(
+                        hydrology_grid, plan_, world_x, world_z);
+                } else if (!hydrology_grid.valid) {
+                    map_hydro.direction = sample_at.drainage_direction;
+                    map_hydro.accumulation = sample_at.watershed_accumulation;
+                    map_hydro.river_strength = sample_at.river_strength;
+                    map_hydro.watershed_id = sample_at.watershed_id;
+                    map_hydro.stream_order = sample_at.stream_order;
+                    map_hydro.river_class = sample_at.river_class;
+                    map_hydro.lake_depth_m = sample_at.lake_depth_m;
+                    map_hydro.river_influence = 0.0;
+                    map_hydro.river = sample_at.is_river;
+                    map_hydro.lake = sample_at.is_lake;
+                }
+
+                const double accumulation_normalized =
+                    hydrology_grid.valid &&
+                    hydrology_grid.maximum_accumulation > 0.0
+                    ? std::log1p(map_hydro.accumulation) /
+                      std::log1p(hydrology_grid.maximum_accumulation)
+                    : clamp01(map_hydro.accumulation /
+                        std::max(1.0, plan_.hydrology.river_accumulation_threshold * 8.0));
+                const double lake_depth_normalized =
+                    hydrology_grid.valid &&
+                    hydrology_grid.maximum_lake_depth_m > 0.0
+                    ? map_hydro.lake_depth_m / hydrology_grid.maximum_lake_depth_m
+                    : clamp01(map_hydro.lake_depth_m /
+                        std::max(1.0, plan_.hydrology.lake_minimum_depth_m * 4.0));
+                const double mountain_distance_normalized =
+                    hydrology_grid.valid &&
+                    std::isfinite(map_hydro.mountain_peak_distance_m)
+                    ? clamp01(map_hydro.mountain_peak_distance_m /
+                              data_maps->mountain_peak_distance_max_m)
+                    : 1.0;
+
+                data_maps->elevation.pixels[index] =
+                    normalized_u16(surface_elevation);
+                data_maps->temperature.pixels[index] = normalized_u16(
+                    (sample_at.temperature_c - temperature_min) /
+                    (temperature_max - temperature_min));
+                data_maps->humidity.pixels[index] = normalized_u16(sample_at.humidity);
+                data_maps->precipitation.pixels[index] =
+                    normalized_u16(sample_at.precipitation);
+                data_maps->orographic_lift.pixels[index] =
+                    normalized_u16(sample_at.orographic_lift);
+                data_maps->rain_shadow.pixels[index] =
+                    normalized_u16(sample_at.rain_shadow);
+                data_maps->ocean_moisture.pixels[index] =
+                    normalized_u16(sample_at.ocean_moisture);
+                data_maps->flow_accumulation.pixels[index] =
+                    normalized_u16(accumulation_normalized);
+                data_maps->river_strength.pixels[index] =
+                    normalized_u16(map_hydro.river_strength);
+                data_maps->lake_depth.pixels[index] =
+                    normalized_u16(lake_depth_normalized);
+                data_maps->river_influence.pixels[index] =
+                    normalized_u16(map_hydro.river_influence);
+                data_maps->mountain_peak_distance.pixels[index] =
+                    normalized_u16(mountain_distance_normalized);
+
+                data_maps->ocean_mask.pixels[index] = sample_at.is_ocean ? 1u : 0u;
+                data_maps->biome_id.pixels[index] = sample_at.biome_id;
+                data_maps->ecosystem_id.pixels[index] = sample_at.ecosystem_id;
+                data_maps->material_id.pixels[index] = sample_at.material_id;
+                data_maps->feature_flags.pixels[index] = sample_at.feature_flags;
+                data_maps->drainage_direction.pixels[index] =
+                    static_cast<std::uint8_t>(map_hydro.direction);
+                data_maps->stream_order.pixels[index] = map_hydro.stream_order;
+                data_maps->river_class.pixels[index] =
+                    static_cast<std::uint8_t>(map_hydro.river_class);
+                data_maps->lake_mask.pixels[index] = map_hydro.lake ? 1u : 0u;
+                data_maps->watershed_id.pixels[index] = map_hydro.watershed_id;
+
+                std::size_t routing_index = 0;
+                if (hydrology_grid.valid) {
+                    const std::size_t routing_x = std::min(
+                        hydrology_grid.width - 1,
+                        static_cast<std::size_t>(world_x /
+                            plan_.hydrology.routing_cell_scale));
+                    const std::size_t routing_z = std::min(
+                        hydrology_grid.height - 1,
+                        static_cast<std::size_t>(world_z /
+                            plan_.hydrology.routing_cell_scale));
+                    routing_index = routing_z * hydrology_grid.width + routing_x;
+                }
+                const bool has_landform = hydrology_grid.valid &&
+                                          !base_terrain_is_ocean;
+                const double hydraulic_delta = has_landform
+                    ? hydrology_grid.hydraulic_offsets[routing_index] : 0.0;
+                const double thermal_delta = has_landform
+                    ? hydrology_grid.thermal_offsets[routing_index] : 0.0;
+                const double fluvial_delta = has_landform
+                    ? hydrology_grid.fluvial_offsets[routing_index] : 0.0;
+                data_maps->hydraulic_erosion_delta.pixels[index] =
+                    signed_u16(hydraulic_delta, data_maps->hydraulic_delta_max);
+                data_maps->thermal_erosion_delta.pixels[index] =
+                    signed_u16(thermal_delta, data_maps->thermal_delta_max);
+                data_maps->fluvial_terrain_delta.pixels[index] =
+                    signed_u16(fluvial_delta, data_maps->fluvial_delta_max);
+            }
+
             const auto packed_height = static_cast<std::uint16_t>(
                 std::clamp(std::lround(
                     std::max(0.0, surface_elevation - channel_cut) *
@@ -2411,6 +2578,39 @@ RgbaImage WorldSampler::generate_rgba_region(
         climate_diagnostics->orographic_lift.validate();
         climate_diagnostics->rain_shadow.validate();
         climate_diagnostics->ocean_moisture.validate();
+    }
+    if (data_maps != nullptr) {
+#define WS_VALIDATE_MAP(name) \
+        if (data_maps->name.width != width || data_maps->name.height != depth || \
+            data_maps->name.pixels.size() != width * depth) { \
+            throw std::logic_error("world data map dimensions do not match generated region"); \
+        }
+        WS_VALIDATE_MAP(elevation);
+        WS_VALIDATE_MAP(temperature);
+        WS_VALIDATE_MAP(humidity);
+        WS_VALIDATE_MAP(precipitation);
+        WS_VALIDATE_MAP(orographic_lift);
+        WS_VALIDATE_MAP(rain_shadow);
+        WS_VALIDATE_MAP(ocean_moisture);
+        WS_VALIDATE_MAP(flow_accumulation);
+        WS_VALIDATE_MAP(river_strength);
+        WS_VALIDATE_MAP(lake_depth);
+        WS_VALIDATE_MAP(river_influence);
+        WS_VALIDATE_MAP(mountain_peak_distance);
+        WS_VALIDATE_MAP(hydraulic_erosion_delta);
+        WS_VALIDATE_MAP(thermal_erosion_delta);
+        WS_VALIDATE_MAP(fluvial_terrain_delta);
+        WS_VALIDATE_MAP(ocean_mask);
+        WS_VALIDATE_MAP(biome_id);
+        WS_VALIDATE_MAP(ecosystem_id);
+        WS_VALIDATE_MAP(material_id);
+        WS_VALIDATE_MAP(feature_flags);
+        WS_VALIDATE_MAP(drainage_direction);
+        WS_VALIDATE_MAP(stream_order);
+        WS_VALIDATE_MAP(river_class);
+        WS_VALIDATE_MAP(lake_mask);
+        WS_VALIDATE_MAP(watershed_id);
+#undef WS_VALIDATE_MAP
     }
     if (hydrology_diagnostics != nullptr) {
         hydrology_diagnostics->flow_accumulation.validate();
