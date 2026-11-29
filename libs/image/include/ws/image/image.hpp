@@ -42,6 +42,22 @@ struct Image {
     [[nodiscard]] bool valid() const noexcept;
 };
 
+// Single-channel data images. Gray16 pixels are native 16-bit samples, not
+// an 8-bit image promoted in memory. Values are stored row-major, top-to-bottom.
+struct Gray8Image {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<std::uint8_t> pixels;
+    [[nodiscard]] bool valid() const noexcept;
+};
+
+struct Gray16Image {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<std::uint16_t> pixels;
+    [[nodiscard]] bool valid() const noexcept;
+};
+
 struct LoadOptions {
     Channels output_channels = Channels::source;
 };
@@ -66,5 +82,17 @@ struct LoadOptions {
 [[nodiscard]] ws::core::Status write_rgba8_png_file(
     std::string_view path, std::uint32_t width, std::uint32_t height,
     std::span<const std::uint8_t> pixels);
+
+// Write single-channel grayscale PNG data without changing sample values.
+// The 16-bit writer emits PNG network-byte-order samples and preserves all
+// 65,536 possible values. The matching loader accepts only 16-bit grayscale.
+[[nodiscard]] ws::core::Status write_gray8_png_file(
+    std::string_view path, std::uint32_t width, std::uint32_t height,
+    std::span<const std::uint8_t> pixels);
+[[nodiscard]] ws::core::Status write_gray16_png_file(
+    std::string_view path, std::uint32_t width, std::uint32_t height,
+    std::span<const std::uint16_t> pixels);
+[[nodiscard]] ws::core::Result<Gray16Image> load_gray16_png_file(
+    std::string_view path);
 
 }  // namespace ws::image
