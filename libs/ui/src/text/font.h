@@ -131,6 +131,13 @@ inline constexpr std::uint32_t kIconCount = 17;  // chevron down/right,
 bool bake_icon_glyph(std::uint32_t codepoint, float pixel_height,
                      BakedGlyph& out);
 
+// The stock set's atlas sources, in codepoint order. Icons are drawn at
+// several sizes (the command toolbar is larger than the text), so their
+// analytic shapes bake at 4x the font's logical height instead of enlarging
+// a text-sized raster. The publisher keeps the logical glyph metrics; the
+// extra texels are purely source resolution for the mipmapped sprite draw.
+std::vector<BakedGlyph> bake_stock_icons(float pixel_height);
+
 // --- the face stack (the growing Font's fallback chain) ---------------------
 // A Font is one typeface at one size, but one font can STACK more typeface
 // files under its primary bake: every codepoint past the inline bake

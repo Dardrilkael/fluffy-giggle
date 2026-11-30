@@ -964,6 +964,16 @@ bool bake_icon_glyph(std::uint32_t codepoint, float pixel_height,
     return true;
 }
 
+std::vector<BakedGlyph> bake_stock_icons(float pixel_height) {
+    constexpr float kSourceScale = 4.0f;
+    std::vector<BakedGlyph> icons(kIconCount);
+    for (std::uint32_t i = 0; i < kIconCount; ++i) {
+        (void)bake_icon_glyph(kIconFirst + i, pixel_height * kSourceScale,
+                              icons[i]);
+    }
+    return icons;
+}
+
 // --- the face stack (the growing Font's fallback chain) --------------------
 
 bool FaceBake::carries(std::uint32_t codepoint) const {

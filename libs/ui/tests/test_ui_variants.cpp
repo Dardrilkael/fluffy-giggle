@@ -27,6 +27,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -149,6 +150,35 @@ TEST_CASE("the toolbar glyphs bake distinct shapes at a second size") {
         const std::size_t pixels = static_cast<std::size_t>(glyph.w) * glyph.h;
         CHECK(inked > pixels / 20);  // not empty
         CHECK(inked < pixels / 2);   // not a blob
+    }
+}
+
+TEST_CASE("the stock icon atlas sources supersample the toolbar's text-sized font") {
+    // The editor's stock row draws 22 px icons from a 16 px font. The
+    // publisher's source set must not be an 18 px bitmap enlarged to fit:
+    // every glyph arrives at 4x logical resolution, with real coverage at
+    // that resolution and the same stable codepoint order as the enum.
+    const std::vector<ws::ui::r2d::font::BakedGlyph> icons =
+        ws::ui::r2d::font::bake_stock_icons(16.0f);
+    REQUIRE(icons.size() == ws::ui::r2d::font::kIconCount);
+    for (std::size_t i = 0; i < icons.size(); ++i) {
+        const auto& glyph = icons[i];
+        CHECK(glyph.codepoint ==
+              ws::ui::r2d::font::kIconFirst + static_cast<std::uint32_t>(i));
+        CHECK(glyph.w == 66u);  // 4 * 16 px + the one-texel apron pair
+        CHECK(glyph.h == 66u);
+        CHECK(glyph.w > 2u * 22u);  // headroom past the stock toolbar draw
+        CHECK(glyph.advance == 0.0f);
+        std::uint32_t inked = 0;
+        for (std::size_t at = 3; at < glyph.rgba.size(); at += 4) {
+            if (glyph.rgba[at] != 0u) {
+                ++inked;
+            }
+        }
+        const std::size_t pixels =
+            static_cast<std::size_t>(glyph.w) * glyph.h;
+        CHECK(inked > pixels / 20);
+        CHECK(inked < pixels / 2);
     }
 }
 

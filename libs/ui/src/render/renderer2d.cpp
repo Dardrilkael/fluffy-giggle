@@ -1330,39 +1330,38 @@ Font Renderer2D::publish_baked_font(const font::BakedFont& baked,
         }
     }
 
-    // The built-in icons ride the same pack (P6): rasterized at the
-    // font's own pixel height, appended as sources, their sprites
-    // patched into side entries that land in the lazy table after the
-    // Font exists - every baked font carries the set, so the stock icon
-    // mapping is just the theme font's own glyphs. advance 0 and the
-    // sentinel-sprite degrade keep them out of the text flow: a missing
-    // icon draws no sprite, the pre-icon square instead.
+    // The built-in icons ride the same pack (P6). Their analytic shapes
+    // bake above text resolution: the command toolbar draws a 16 px font's
+    // icons at 22 px, and the old text-sized source made every edge an
+    // upscale. The sprites carry the extra texels; the Glyph metrics below
+    // stay logical so draw_text's direct-icon spelling keeps its old box.
+    // advance 0 and the sentinel-sprite degrade keep them out of text flow.
     std::vector<Font::Glyph> icon_glyphs(font::kIconCount);
     // The icons' bitmaps must OUTLIVE the pack below: sources borrow
     // rgba.data() raw pointers (the ASCII loop borrows baked.glyphs the
     // same way), so the BakedGlyphs live here for the whole function -
     // a per-iteration local would free its buffer at every loop's end
     // and the packer would blit freed memory into the icon cells.
-    std::vector<font::BakedGlyph> icon_bitmaps(font::kIconCount);
+    std::vector<font::BakedGlyph> icon_bitmaps =
+        font::bake_stock_icons(baked.pixel_height);
+    const float icon_logical_side = static_cast<float>(
+        static_cast<std::uint32_t>(baked.pixel_height) + 2u);
     for (std::uint32_t i = 0; i < font::kIconCount; ++i) {
-        if (!font::bake_icon_glyph(font::kIconFirst + i, baked.pixel_height,
-                                   icon_bitmaps[i])) {
+        const font::BakedGlyph& icon = icon_bitmaps[i];
+        if (icon.w == 0 || icon.h == 0) {
             continue;
         }
-        const font::BakedGlyph& icon = icon_bitmaps[i];
         Font::Glyph& out = icon_glyphs[i];
         out.advance = 0.0f;
         out.offset_x = 0.0f;
         out.offset_y = 0.0f;
-        out.width = static_cast<float>(icon.w);
-        out.height = static_cast<float>(icon.h);
-        if (icon.w > 0 && icon.h > 0) {
-            sources.push_back(
-                atlas::SourceImage{icon.rgba.data(), icon.w, icon.h});
-            // sources[i] -> icon_glyphs slot, encoded past the bake's
-            // own size and decoded after packing.
-            baked_index.push_back(baked.glyphs.size() + i);
-        }
+        out.width = icon_logical_side;
+        out.height = icon_logical_side;
+        sources.push_back(
+            atlas::SourceImage{icon.rgba.data(), icon.w, icon.h});
+        // sources[i] -> icon_glyphs slot, encoded past the bake's
+        // own size and decoded after packing.
+        baked_index.push_back(baked.glyphs.size() + i);
     }
 
     if (!sources.empty()) {
