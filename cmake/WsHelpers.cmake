@@ -41,6 +41,7 @@ endfunction()
 # core is implicit everywhere it's listed; spelling it keeps the table honest.
 _ws_declare_lib(core)
 _ws_declare_lib(math      DEPENDS core)
+_ws_declare_lib(ai_gen    DEPENDS core math)
 _ws_declare_lib(plotmath  DEPENDS core)
 _ws_declare_lib(input     DEPENDS core)
 _ws_declare_lib(gestures  DEPENDS core input)

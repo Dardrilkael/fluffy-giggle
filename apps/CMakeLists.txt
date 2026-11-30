@@ -42,6 +42,8 @@ ws_app_wants(_want bench_physics physics)
 set(ws_want_bench_physics ${_want})
 ws_app_wants(_want spice spice)
 set(ws_want_spice ${_want})
+ws_app_wants(_want ai_gen_trainer ai_gen settings)
+set(ws_want_ai_gen_trainer ${_want})
 ws_app_wants(_want circsim_cli circsim)
 set(ws_want_circsim_cli ${_want})
 ws_app_wants(_want circsim_editor ui circsim jobs platform app settings audio)
@@ -121,6 +123,10 @@ if(NOT ANDROID)
     # .meas to stdout. The smallest possible ws::spice C++ program. Built
     # wherever the spice lib is (so the spice subset preset gets it too).
     add_subdirectory(spice_example)
+  endif()
+  if(ws_want_ai_gen_trainer)
+    # ai_gen_trainer is the train/resume/info/predict CLI over ws::ai_gen.
+    add_subdirectory(ai_gen_trainer)
   endif()
   if(ws_want_circsim_cli)
     # circsim_cli is the ws::circsim front door: load a .csim, run an

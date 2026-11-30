@@ -43,7 +43,7 @@ jobs:
         run: |
           cmake --build --preset linux --target \
             chatter chatter_relay_smoke \
-            circsim_editor voxel_game test_core test_math test_physics test_ui_canvas \
+            circsim_editor voxel_game test_core test_math test_ai_gen ai_gen_trainer test_physics test_ui_canvas \
             test_ui_layout test_gameplay_inventory test_audio_reflections test_voxel_logic \
             test_circsim_editor_document test_circsim_editor_canvas \
             test_circsim_editor_canvas_cost test_circsim_editor_panel \
@@ -56,6 +56,8 @@ jobs:
           build/linux/bin/test_ui_canvas
           build/linux/bin/test_core
           build/linux/bin/test_math
+          build/linux/bin/test_ai_gen
+          python3 tools/smoke_ai_gen_trainer.py --trainer build/linux/bin/ai_gen_trainer
           build/linux/bin/test_ui_layout
           build/linux/bin/test_gameplay_inventory
           build/linux/bin/test_audio_reflections
@@ -105,7 +107,7 @@ jobs:
         run: |
           cmake --build --preset linux-asan --target \
             chatter chatter_relay_smoke \
-            circsim_editor voxel_game test_core test_math test_physics test_ui_canvas \
+            circsim_editor voxel_game test_core test_math test_ai_gen ai_gen_trainer test_physics test_ui_canvas \
             test_ui_layout test_gameplay_inventory test_audio_reflections test_voxel_logic \
             test_circsim_editor_document test_circsim_editor_canvas test_circsim_editor_canvas_cost test_circsim_editor_panel \
             test_circsim_editor_side_panels test_circsim_editor_waveform_prof
@@ -125,6 +127,8 @@ jobs:
           build/linux-asan/bin/test_ui_canvas
           build/linux-asan/bin/test_core
           build/linux-asan/bin/test_math
+          build/linux-asan/bin/test_ai_gen
+          python3 tools/smoke_ai_gen_trainer.py --trainer build/linux-asan/bin/ai_gen_trainer
           build/linux-asan/bin/test_ui_layout
           build/linux-asan/bin/test_gameplay_inventory
           build/linux-asan/bin/test_audio_reflections

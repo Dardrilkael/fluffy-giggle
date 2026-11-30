@@ -87,6 +87,17 @@ CMakeLists only wire ws libraries together.
   keeps clear of. No assets: the font is the system face resolved at the
   platform boundary (like playground's), so Windows and Android build it
   from one source unchanged.
+- `apps/ai_gen_trainer` - the ws::ai_gen desktop CLI: train dense, CNN, text
+  and parallel image+text models from strict JSON architectures and headerless
+  typed CSV; save WSAIGEN inference models plus exact WSAICKPT resume state;
+  stop after batches or gracefully on Ctrl+C/Ctrl+Break, inspect predictions,
+  and resume with all optimizer/RNG/cursor state. Dense `--layers` +
+  `--activations` remains compatible; `--architecture` selects multimodal JSON
+  (parsed through ws::settings only in this app), `resume` takes architecture
+  and optimizer settings from the checkpoint, and class predictions return IDs
+  or probabilities. See its README/examples for the schema, NCHW/token/class
+  column order, additional-epoch semantics and atomicity limits. No
+  world-generation behavior.
 - `apps/spice` - the ws::spice CLI (desktop console app): the thin
   parse -> simulate -> write shell over the public API (`run`/`check`
   subcommands, `-o -`, `--format raw`, `--keep-going`,
