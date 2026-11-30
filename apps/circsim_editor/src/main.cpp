@@ -25,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,6 +57,7 @@
 
 #include "canvas_panel.hpp"
 #include "editor.hpp"
+#include "export_flow.hpp"
 #include "sound.hpp"
 #include "results_panel.hpp"
 #include "side_panels.hpp"
@@ -356,6 +358,7 @@ class CircsimApp final : public ws::ui::App {
         dialogs_ = std::make_unique<ws::platform::UnavailableFileDialogs>();
         config.dialogs = dialogs_.get();
 #endif
+        dialogs_service_ = config.dialogs;
         config.jobs = &jobs_;
         shell_ = std::make_unique<shell::AppShell>(config, commands_,
                                                    resolver_, *settings_);
@@ -1280,19 +1283,7 @@ class CircsimApp final : public ws::ui::App {
         escape_cmd.label = "Cancel Tool";
         escape_cmd.category = "Place";
         escape_cmd.execute = [this](std::string_view) {
-            // The right click's staging: the in-flight box cancels
-            // first, then the draft, the tool disarms, the selection
-            // clears last.
-            if (editor_.box.active) {
-                editor_.box = editor::BoxSelect{};
-            } else if (editor_.wire_draft.active) {
-                editor_.wire_draft = editor::Editor::WireDraft{};
-            } else if (editor_.tool != editor::Tool::Select) {
-                editor_.tool = editor::Tool::Select;
-            } else {
-                editor_.sel.clear();
-                editor_.multi.clear();
-            }
+            editor::cancel_canvas_interaction(editor_);
         };
         add(std::move(escape_cmd));
 
@@ -1838,21 +1829,25 @@ class CircsimApp final : public ws::ui::App {
         const bool same_doc =
             editor_.doc != nullptr && editor_.doc->serial() == doc_serial;
         if (!result.has_value()) {
+            if (!same_doc) {
+                return;
+            }
             const ws::core::Error& err = result.error();
             if (std::string_view{err.category} == "jobs" &&
                 err.code == static_cast<std::int32_t>(
                                 ws::jobs::JobError::cancelled)) {
-                // The user's own Cancel is an answer, not a failure.
-                if (same_doc) {
-                    editor_.status("Simulation cancelled");
-                }
+                // Cancel leaves the last successful answer available;
+                // unlike a failed replacement, it does not claim the
+                // circuit failed to solve.
+                editor_.status("Simulation cancelled");
             } else {
+                editor_.invalidate_results();
                 // The job itself failed (the map never ran): the low
                 // buzz answers THIS, and the error toast's own ding
                 // rides toast() - two different failures, two
                 // different cues, never both for one moment.
-                if (same_doc && editor_.sound.enabled &&
-                    editor_.sound.run_failed() && editor_.play_sound) {
+                if (editor_.sound.enabled && editor_.sound.run_failed() &&
+                    editor_.play_sound) {
                     editor_.play_sound(
                         static_cast<int>(editor::SoundCue::run_failed));
                 }
@@ -1965,6 +1960,9 @@ class CircsimApp final : public ws::ui::App {
                                       : editor_.problems.header +
                                             " - F8 walks them");
         } else {
+            // Problems above belong to this failed attempt; the previous
+            // run's numbers and canvas overlay do not.
+            editor_.invalidate_results();
             editor_.toast("Simulation failed: " +
                               outcome.run.error().message,
                           gui::ToastSeverity::error);
@@ -1987,43 +1985,95 @@ class CircsimApp final : public ws::ui::App {
 
     // --- the export (the Results panel's buttons and the Circuit menu) ---
 
+    [[nodiscard]] editor::ExportContext export_context(bool results) const {
+        editor::ExportContext context;
+        if (editor_.doc == nullptr) {
+            return context;
+        }
+        context.document_serial = editor_.doc->serial();
+        context.results = results && editor_.results.has;
+        if (results) {
+            context.run_id = editor_.results.run_id;
+            context.table = editor_.results.table;
+        }
+        return context;
+    }
+
+    void deliver_export(ws::core::Result<editor::ExportDelivery> done,
+                        const std::string& success_label) {
+        if (!done.has_value()) {
+            editor_.toast("Export failed: " + done.error().message,
+                          gui::ToastSeverity::error);
+            return;
+        }
+        if (done->disposition == editor::ExportDisposition::written) {
+            editor_.toast(success_label + " exported to " + done->path,
+                          gui::ToastSeverity::info);
+        }
+        // A dismissed picker and a stale completion both answer silently:
+        // neither wrote anything, and neither is an export failure.
+    }
+
+    void start_export(editor::ExportRequest request) {
+        // UnavailableFileDialogs is the non-desktop "no service" answer, not
+        // a reason to remove the historical direct export on those hosts.
+        const bool no_dialogs =
+            dialogs_service_ == nullptr ||
+            dynamic_cast<ws::platform::UnavailableFileDialogs*>(
+                dialogs_service_) != nullptr;
+        if (no_dialogs) {
+            deliver_export(
+                editor::write_export_fallback(
+                    doc_fs(), request,
+                    export_context(request.context.results)),
+                request.success_label);
+            return;
+        }
+
+        // Only the blocking picker runs on the worker. The request owns the
+        // already-rendered bytes; its completion and the fs write land on the
+        // job system's drain thread, outside the gui frame.
+        ws::platform::FileDialogOptions options = request.dialog;
+        ws::platform::FileDialogs* const dialogs = dialogs_service_;
+        ws::jobs::JobCallbacks<std::optional<std::string>> callbacks;
+        callbacks.on_complete =
+            [this, request = std::move(request)](
+                ws::jobs::JobHandle<std::optional<std::string>> handle) {
+                deliver_export(
+                    editor::finish_export(
+                        doc_fs(), request,
+                        export_context(request.context.results), handle.take()),
+                    request.success_label);
+            };
+        (void)jobs_.submit<std::optional<std::string>>(
+            [dialogs, options = std::move(options)](ws::jobs::JobContext&)
+                -> ws::core::Result<std::optional<std::string>> {
+                return dialogs->save_file(options);
+            },
+            ws::jobs::Priority::normal, {}, std::move(callbacks));
+    }
+
     // The path policy: the document's stem with the new extension,
     // beside the schematic it came from; an untitled document exports
-    // to the working directory. The write rides the fs seam (atomic
-    // by contract), and the body is the writers ws::spice already
-    // owns - the same bytes the CLI's --format emits.
+    // to the working directory. That deterministic path seeds the picker
+    // and remains the fallback. The body is snapshotted before picking.
     void export_run(bool json) {
         if (!editor_.results.has || editor_.doc == nullptr) {
             return;
         }
-        std::string stem = editor_.doc->path();
-        if (stem.empty()) {
-            stem = "circsim-results";
-        } else {
-            const std::size_t slash = stem.find_last_of("/\\");
-            const std::size_t dot = stem.find_last_of('.');
-            if (dot != std::string::npos &&
-                (slash == std::string::npos || dot > slash)) {
-                stem.resize(dot);
-            }
-            if (stem.empty() ||
-                (slash != std::string::npos && dot == slash + 1u)) {
-                stem = "circsim-results";
-            }
-        }
+        const std::string extension = json ? "json" : "csv";
         const std::string path =
-            stem + (json ? ".json" : ".csv");
-        const std::string body =
+            editor::export_stem(editor_.doc->path(), "circsim-results") +
+            "." + extension;
+        std::string body =
             json ? ws::circsim::results_json(editor_.results.run)
                  : ws::spice::results_csv(editor_.results.run.results);
-        const ws::core::Status done = doc_fs().write(path, body);
-        if (done.has_value()) {
-            editor_.toast("Results exported to " + path,
-                          gui::ToastSeverity::info);
-        } else {
-            editor_.toast("Export failed: " + done.error().message,
-                          gui::ToastSeverity::error);
-        }
+        editor::ExportRequest request = editor::make_export_request(
+            export_context(true), std::move(body), path,
+            json ? "export results JSON" : "export results CSV",
+            json ? "JSON files" : "CSV files", extension, "Results");
+        request.context.table = editor::ExportContext::kWholeRun;
+        start_export(std::move(request));
     }
 
     // E3's scoped exports. The results' path stem is the same rule as
@@ -2031,21 +2081,7 @@ class CircsimApp final : public ws::ui::App {
     // an untitled one), so a table CSV and its run's CSV sit together
     // and never overwrite each other.
     [[nodiscard]] std::string results_stem() const {
-        std::string stem = editor_.doc->path();
-        if (stem.empty()) {
-            return "circsim-results";
-        }
-        const std::size_t slash = stem.find_last_of("/\\");
-        const std::size_t dot = stem.find_last_of('.');
-        if (dot != std::string::npos &&
-            (slash == std::string::npos || dot > slash)) {
-            stem.resize(dot);
-        }
-        if (stem.empty() ||
-            (slash != std::string::npos && dot == slash + 1u)) {
-            return "circsim-results";
-        }
-        return stem;
+        return editor::export_stem(editor_.doc->path(), "circsim-results");
     }
 
     // The SHOWN table only (the button beside the selector that picks
@@ -2062,16 +2098,11 @@ class CircsimApp final : public ws::ui::App {
         const std::string path =
             results_stem() + "-" +
             std::to_string(editor_.results.table + 1u) + ".csv";
-        const std::string body = ws::spice::table_csv(
+        std::string body = ws::spice::table_csv(
             res.tables[editor_.results.table]);
-        const ws::core::Status done = doc_fs().write(path, body);
-        if (done.has_value()) {
-            editor_.toast("Table exported to " + path,
-                          gui::ToastSeverity::info);
-        } else {
-            editor_.toast("Export failed: " + done.error().message,
-                          gui::ToastSeverity::error);
-        }
+        start_export(editor::make_export_request(
+            export_context(true), std::move(body), path, "export table CSV",
+            "CSV files", "csv", "Table"));
     }
 
     // The plot as a PNG (E3): the shown table's visible series through
@@ -2096,7 +2127,7 @@ class CircsimApp final : public ws::ui::App {
                     !t.sweep_names[x_index].empty()
                 ? t.sweep_names[x_index].c_str()
                 : "sample";
-        const std::string png = editor::render_plot_png(
+        std::string png = editor::render_plot_png(
             t,
             editor_.results.visible.size() == t.signals.size()
                 ? editor_.results.visible.data()
@@ -2106,52 +2137,27 @@ class CircsimApp final : public ws::ui::App {
         const std::string path =
             results_stem() + "-" +
             std::to_string(editor_.results.table + 1u) + ".png";
-        const ws::core::Status done = doc_fs().write(path, png);
-        if (done.has_value()) {
-            editor_.toast("Plot exported to " + path,
-                          gui::ToastSeverity::info);
-        } else {
-            editor_.toast("Export failed: " + done.error().message,
-                          gui::ToastSeverity::error);
-        }
+        start_export(editor::make_export_request(
+            export_context(true), std::move(png), path, "export plot PNG",
+            "PNG images", "png", "Plot"));
     }
 
     // The schematic as a PNG: the toolbar's Export PNG button and the
     // Circuit menu's row ride this. The same stem rule as the results
-    // exports (beside the document, the .csim's own name) with the
-    // CLI's default resolution (24 px per grid unit); the bytes go
-    // through doc_fs().write's binary-mode stream, and the toast
-    // answers the same pair.
+    // exports, rendered before the picker so edits made while it is open
+    // cannot change the bytes being written.
     void export_png() {
         if (editor_.schem() == nullptr || editor_.doc == nullptr) {
             return;
         }
-        std::string stem = editor_.doc->path();
-        if (stem.empty()) {
-            stem = "circsim-schematic";
-        } else {
-            const std::size_t slash = stem.find_last_of("/\\");
-            const std::size_t dot = stem.find_last_of('.');
-            if (dot != std::string::npos &&
-                (slash == std::string::npos || dot > slash)) {
-                stem.resize(dot);
-            }
-            if (stem.empty() ||
-                (slash != std::string::npos && dot == slash + 1u)) {
-                stem = "circsim-schematic";
-            }
-        }
-        const std::string path = stem + ".png";
-        const std::string png = ws::circsim::render_schematic_png(
+        const std::string path =
+            editor::export_stem(editor_.doc->path(), "circsim-schematic") +
+            ".png";
+        std::string png = ws::circsim::render_schematic_png(
             *editor_.schem(), &editor_.library, ws::circsim::PngOptions{});
-        const ws::core::Status done = doc_fs().write(path, png);
-        if (done.has_value()) {
-            editor_.toast("Schematic exported to " + path,
-                          gui::ToastSeverity::info);
-        } else {
-            editor_.toast("Export failed: " + done.error().message,
-                          gui::ToastSeverity::error);
-        }
+        start_export(editor::make_export_request(
+            export_context(false), std::move(png), path,
+            "export schematic PNG", "PNG images", "png", "Schematic"));
     }
 
     [[nodiscard]] std::vector<shell::AppShell::StatusJob> status_jobs() {
@@ -2353,8 +2359,12 @@ class CircsimApp final : public ws::ui::App {
 
     GuiContext gui_;
 
-    ws::jobs::JobSystem jobs_{2};
+    // The pool is declared after the dialog owner so it is destroyed first:
+    // its destructor joins every worker before an in-flight picker's service
+    // can be released. Marshal completions are dropped after that join.
     std::unique_ptr<ws::platform::FileDialogs> dialogs_;
+    ws::platform::FileDialogs* dialogs_service_ = nullptr;  // includes Android SAF
+    ws::jobs::JobSystem jobs_{2};
 
     float scale_ = 1.0f;
     ws::ui::r2d::Font font_;

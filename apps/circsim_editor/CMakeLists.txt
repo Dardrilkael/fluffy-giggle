@@ -256,6 +256,15 @@ ws_add_test(circsim_editor_adapter
   LINK ws::circsim
   DEPENDS ws::schematic)
 
+# The export picker's owner-thread contract: the deterministic suggestion,
+# scripted dismissal, document/run/table staleness and the no-dialog fallback.
+# FakeFileDialogs + a filesystem fake; no native modal and no app/window TU.
+ws_add_test(circsim_editor_export
+  SOURCES tests/test_export_flow.cpp
+          src/export_flow.cpp
+  LINK ws::platform
+  DEPENDS ws::platform ws::settings)
+
 # The visual identity's gate: both app chromes pass the library's WCAG
 # pair checks and every device ink stays legible on its canvas. Pure
 # data - only the gui archive's theme_color math is linked.

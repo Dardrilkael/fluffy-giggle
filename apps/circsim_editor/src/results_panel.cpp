@@ -171,6 +171,7 @@ void sync_view(ResultsCache& cache) {
     if (cache.view_for != cache.table) {
         cache.view = PlotView{};
         cache.view_for = cache.table;
+        cache.fit_visible_requested = false;
     }
     if (cache.markers_for != cache.table) {
         cache.markers.clear();
@@ -728,7 +729,9 @@ struct PlotFrame {
 // wherever the pointer goes once armed, and every drag rebases from
 // its press-time capture each frame so a cancel restores the view
 // exactly and a drag never drifts.
-void handle_plot_input(Editor& ed, gui::GuiContext& gui, PlotFrame& pf) {
+void handle_plot_input(Editor& ed, gui::GuiContext& gui, PlotFrame& pf,
+                       const ws::spice::Table& t,
+                       std::span<const double> xs, bool x_sorted) {
     using ws::circsim::clamp_view;
     using ws::circsim::pan_range;
     using ws::circsim::zoom_range;
@@ -965,8 +968,19 @@ void handle_plot_input(Editor& ed, gui::GuiContext& gui, PlotFrame& pf) {
             if (!was_band || committed) {
                 return;
             }
-            // A tiny band's release falls through so the second press
-            // of a double click still lands on the arming block below.
+            // A sub-threshold band is a click, not an empty zoom. Plant the
+            // same sample index the PNG exporter consumes; the second press
+            // of a double-click never arms a band, so reset still wins.
+            const std::size_t n = t.row_count();
+            const double release_x = pf.wx(in.mouse_x);
+            const int sample =
+                xs.empty()
+                    ? static_cast<int>(std::clamp<long long>(
+                          std::llround(release_x), 0,
+                          static_cast<long long>(n) - 1))
+                    : ws::plotmath::nearest_sample(xs, release_x, x_sorted, n);
+            (void)toggle_plot_marker(cache, sample);
+            return;
         } else {
             if (g.kind == PlotGesture::Kind::ZoomX) {
                 // Dragging right stretches the axis: zoom in.
@@ -1210,6 +1224,7 @@ void draw_plot(Editor& ed, gui::GuiContext& gui,
         y1_hi = 1.0;
     }
 
+    const bool x_sorted = ed.results.x_sorted;
     PlotFrame pf;
     pf.fx = fx;
     pf.fy = fy;
@@ -1220,7 +1235,22 @@ void draw_plot(Editor& ed, gui::GuiContext& gui,
     pf.xr = ws::circsim::expand_range(x_lo, x_hi);
     pf.yr = ws::circsim::expand_range(y_lo, y_hi);
     pf.yr1 = ws::circsim::expand_range(y1_lo, y1_hi);
-    handle_plot_input(ed, gui, pf);  // the hands; pf carries the effective view
+    handle_plot_input(ed, gui, pf, t, xs, x_sorted);
+    if (ed.results.fit_visible_requested) {
+        const PlotView effective{true, pf.vxr.lo, pf.vxr.hi,
+                                 pf.vyr.lo, pf.vyr.hi,
+                                 pf.vyr1.lo, pf.vyr1.hi};
+        ed.results.view = fit_visible_view(t, ed.results.visible,
+                                           ed.results.x_runs, effective,
+                                           pf.xr, pf.yr, pf.yr1);
+        pf.vxr = {ed.results.view.x_lo, ed.results.view.x_hi};
+        pf.vyr = {ed.results.view.y_lo, ed.results.view.y_hi};
+        pf.vyr1 = pf.has_right
+                      ? ws::circsim::PlotRange{ed.results.view.y1_lo,
+                                               ed.results.view.y1_hi}
+                      : pf.yr1;
+        ed.results.fit_visible_requested = false;
+    }
 
     // The mappings, in double: the series loop subtracts the frame origin
     // from these (frame-local points for the cached geometry) before the
@@ -1384,9 +1414,7 @@ void draw_plot(Editor& ed, gui::GuiContext& gui,
     const bool hovering = gui.claims_open() &&
                           in.mouse_x >= fx && in.mouse_x < fx + iw &&
                           in.mouse_y >= fy && in.mouse_y < fy + ih;
-    // The x axis's sortedness: the cached per-table answer (computed
-    // at the top of the draw, keyed like `visible`).
-    const bool x_sorted = ed.results.x_sorted;
+    // The hover uses the x sortedness computed beside the axis-run cache.
     if (hovering) {
         const double wx =
             pf.vxr.lo + (static_cast<double>(in.mouse_x) - fx) / iw *
@@ -1731,6 +1759,25 @@ void draw_plot(Editor& ed, gui::GuiContext& gui,
     rc.pop_clip();
     wave_prof_end_frame();
 
+    // Persistent sample markers use the same indices as render_plot_png.
+    // They stay fixed in data space through pan/zoom and simply leave the
+    // frame when their x does; the hover crosshair remains a separate layer.
+    Paint marker_paint;
+    marker_paint.width = 1.25f;
+    marker_paint.color = with_alpha(theme.control_on, 220);
+    for (int marker : ed.results.markers) {
+        if (marker < 0 || static_cast<std::size_t>(marker) >= n) {
+            continue;
+        }
+        const std::size_t k = static_cast<std::size_t>(marker);
+        const double mx = by_index ? static_cast<double>(k)
+                                   : (k < xs.size() ? xs[k] : 0.0);
+        if (std::isfinite(mx) && mx >= pf.vxr.lo && mx <= pf.vxr.hi) {
+            const float px = sx(mx);
+            rc.stroke_line({px, fy}, {px, fy + ih}, marker_paint);
+        }
+    }
+
     // --- the crosshair + per-series markers at the hover sample
     if (ed.results.hover >= 0) {
         const std::size_t k = static_cast<std::size_t>(ed.results.hover);
@@ -2033,6 +2080,99 @@ void draw_transport_row(Editor& ed, gui::GuiContext& gui,
 
 
 }  // namespace
+
+PlotView fit_visible_view(const ws::spice::Table& t,
+                          std::span<const std::uint8_t> visible,
+                          const ws::circsim::AxisRuns& x_runs,
+                          const PlotView& current,
+                          ws::circsim::PlotRange x_home,
+                          ws::circsim::PlotRange left_home,
+                          ws::circsim::PlotRange right_home) {
+    PlotView out = current;
+    if (!out.active) {
+        out = PlotView{true, x_home.lo, x_home.hi, left_home.lo,
+                       left_home.hi, right_home.lo, right_home.hi};
+    }
+    out.active = true;
+
+    const std::size_t x_index =
+        t.sweep_axes.empty()
+            ? 0u
+            : std::min(t.step_axes, t.sweep_axes.size() - 1u);
+    const std::span<const double> xs = t.axis(x_index);
+    const std::size_t rows = t.row_count();
+    double left_lo = std::numeric_limits<double>::infinity();
+    double left_hi = -std::numeric_limits<double>::infinity();
+    double right_lo = std::numeric_limits<double>::infinity();
+    double right_hi = -std::numeric_limits<double>::infinity();
+
+    // Iterate the cached runs, not a sorted-axis interval: each pass of a
+    // stepped table contributes only its samples inside the shared window.
+    // An axisless table has one pseudo-run over its sample indices.
+    const ws::circsim::AxisRun index_run{0u, rows, true};
+    const std::span<const ws::circsim::AxisRun> runs =
+        xs.empty() ? std::span<const ws::circsim::AxisRun>(&index_run, 1u)
+                   : std::span<const ws::circsim::AxisRun>(x_runs.runs);
+    for (std::size_t i = 0; i < t.signals.size(); ++i) {
+        if (i >= visible.size() || visible[i] == 0u) {
+            continue;
+        }
+        const ws::spice::Signal& signal = t.signals[i];
+        const bool right = ws::circsim::signal_y_axis(signal.name) ==
+                           ws::circsim::PlotYAxis::Right;
+        double& lo = right ? right_lo : left_lo;
+        double& hi = right ? right_hi : left_hi;
+        for (const ws::circsim::AxisRun& run : runs) {
+            const std::size_t end =
+                std::min({run.end, rows, signal.data.size(), xs.empty()
+                                                                 ? rows
+                                                                 : xs.size()});
+            for (std::size_t k = run.begin; k < end; ++k) {
+                const double x = xs.empty() ? static_cast<double>(k) : xs[k];
+                const double y = signal.data[k];
+                if (std::isfinite(x) && std::isfinite(y) &&
+                    x >= out.x_lo && x <= out.x_hi) {
+                    lo = std::min(lo, y);
+                    hi = std::max(hi, y);
+                }
+            }
+        }
+    }
+
+    // No finite sample in a spine's window is not a 0/1 fit: preserve that
+    // spine's effective range. A real fit is padded and clamped to its own
+    // full-data home, independently of the other spine.
+    if (left_lo <= left_hi) {
+        const ws::circsim::PlotRange fit = ws::circsim::clamp_view(
+            ws::circsim::expand_range(left_lo, left_hi), left_home);
+        out.y_lo = fit.lo;
+        out.y_hi = fit.hi;
+    }
+    if (right_lo <= right_hi) {
+        const ws::circsim::PlotRange fit = ws::circsim::clamp_view(
+            ws::circsim::expand_range(right_lo, right_hi), right_home);
+        out.y1_lo = fit.lo;
+        out.y1_hi = fit.hi;
+    }
+    return out;
+}
+
+bool toggle_plot_marker(ResultsCache& cache, int sample) {
+    if (sample < 0) {
+        return false;
+    }
+    const auto at = std::lower_bound(cache.markers.begin(), cache.markers.end(),
+                                     sample);
+    if (at != cache.markers.end() && *at == sample) {
+        cache.markers.erase(at);
+        return true;
+    }
+    if (cache.markers.size() >= ResultsCache::kMaxMarkers) {
+        return false;
+    }
+    cache.markers.insert(at, sample);
+    return true;
+}
 
 // E3's plot image: the SHOWN table's visible series rendered headless
 // through RasterCanvas - the frame, the engineering-notation grid and
@@ -2631,16 +2771,16 @@ void draw_results_panel(Editor& ed, gui::GuiContext& gui,
         // "Sho..."/"Hid..." stubs - the labels ARE the pair's purpose
         // (B2), and the row never shrinks a button below its own
         // whole label (B1).
-        static const char* const kLegendCells[] = {"Show all", "Hide all",
-                                                   "Fit view"};
-        // "Fit view" rides the same flowed row but draws DEAD until a
-        // gesture makes the view active (the double-click still resets
-        // directly) - the dead face reads "not applicable yet", the
-        // same lock Remove selected wears; Show/Hide stay alive.
+        static const char* const kLegendCells[] = {
+            "Show all", "Hide all", "Fit view", "Fit visible", "Clear marks"};
+        // Home fit is meaningful only after a manual gesture. Visible fit
+        // also handles the no-finite-sample case (it preserves that spine),
+        // and Clear marks is dead precisely when there is nothing to clear.
         const bool fit_dead = !ed.results.view.active;
-        const bool legend_dead[3] = {false, false, fit_dead};
+        const bool clear_dead = ed.results.markers.empty();
+        const bool legend_dead[5] = {false, false, fit_dead, false, clear_dead};
         const int legend_btn = gui::button_row_flow(
-            gui, layout, theme, "legend.tools", kLegendCells, 3, 72.0f,
+            gui, layout, theme, "legend.tools", kLegendCells, 5, 72.0f,
             legend_dead);
         if (legend_btn == 0) {
             ed.results.visible.assign(t.signals.size(), 1u);
@@ -2648,6 +2788,10 @@ void draw_results_panel(Editor& ed, gui::GuiContext& gui,
             ed.results.visible.assign(t.signals.size(), 0u);
         } else if (legend_btn == 2) {
             ed.results.view = PlotView{};  // dead never activates
+        } else if (legend_btn == 3) {
+            ed.results.fit_visible_requested = true;
+        } else if (legend_btn == 4) {
+            ed.results.markers.clear();
         }
         for (std::size_t i = 0; i < t.signals.size(); ++i) {
             const ws::spice::Signal& s = t.signals[i];
@@ -2722,6 +2866,32 @@ void draw_results_panel(Editor& ed, gui::GuiContext& gui,
         // appearing above the plot when the pointer crossed into it)
         // armed the band at one y and committed it at another, 36px
         // off.
+        for (std::size_t mi = 0; mi < ed.results.markers.size(); ++mi) {
+            const int marker = ed.results.markers[mi];
+            if (marker < 0 ||
+                static_cast<std::size_t>(marker) >= t.row_count()) {
+                continue;
+            }
+            const std::size_t k = static_cast<std::size_t>(marker);
+            const std::span<const double> mxs = t.axis(x_index);
+            const double mx = mxs.empty() ? static_cast<double>(k)
+                                          : (k < mxs.size() ? mxs[k] : 0.0);
+            std::string line = "M" + std::to_string(mi + 1u) + "  " +
+                               x_name + " = " +
+                               ws::circsim::format_eng(mx, 5) +
+                               "  (sample " + std::to_string(marker) + ")";
+            for (std::size_t si = 0; si < t.signals.size(); ++si) {
+                if (si < ed.results.visible.size() &&
+                    ed.results.visible[si] != 0u &&
+                    k < t.signals[si].data.size() &&
+                    std::isfinite(t.signals[si].data[k])) {
+                    line += "  |  " + t.signals[si].name + " = " +
+                            with_unit(t.signals[si].data[k],
+                                      unit_of(t.signals[si].name));
+                }
+            }
+            (void)gui::text_wrapped(layout, quiet, line.c_str());
+        }
         if (ed.results.hover >= 0) {
             const std::span<const double> hxs = t.axis(x_index);
             const std::size_t hk =
@@ -2735,8 +2905,8 @@ void draw_results_panel(Editor& ed, gui::GuiContext& gui,
             (void)gui::text_wrapped(layout, quiet, xline);
         }
         gui::text(layout, quiet,
-                  "wheel zoom | drag box | drag axis | space+drag pan | "
-                  "dbl-click fit | right-click cancel");
+                  "click marker | wheel zoom | drag box | drag axis | "
+                  "space+drag pan | dbl-click fit | right-click cancel");
     }
 
     // --- the measurements

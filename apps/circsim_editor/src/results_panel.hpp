@@ -22,6 +22,22 @@ void draw_results_panel(Editor& ed, gui::GuiContext& gui,
                         gui::LayoutCursor& layout,
                         const gui::ChromeTheme& theme);
 
+// Fits each visible signal's spine over the current x window, leaving x
+// untouched. `current` is the effective view (home-expanded when inactive);
+// the answer is always active so an empty window preserves that view rather
+// than manufacturing a 0/1 range. The axis runs keep stepped/repeating axes
+// on the same sample-index path as the live draw.
+[[nodiscard]] PlotView fit_visible_view(
+    const ws::spice::Table& t, std::span<const std::uint8_t> visible,
+    const ws::circsim::AxisRuns& x_runs, const PlotView& current,
+    ws::circsim::PlotRange x_home, ws::circsim::PlotRange left_home,
+    ws::circsim::PlotRange right_home);
+
+// Toggles one sample marker in sorted order. Invalid indices and inserts
+// beyond ResultsCache::kMaxMarkers leave the cache unchanged.
+// Returns true when the marker set changed.
+bool toggle_plot_marker(ResultsCache& cache, int sample);
+
 // E3's plot image: the SHOWN table's visible series rendered headless
 // through RasterCanvas - the frame, the engineering-notation grid and
 // tick labels, one polyline per visible signal per monotone pass of the
