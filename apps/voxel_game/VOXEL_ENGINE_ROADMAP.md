@@ -95,17 +95,26 @@ overwrite current geometry; queue memory is bounded.
 
 ### 3 — block definitions and tool capabilities
 
-- [ ] Compact `BlockDef` and `ToolDef` tables indexed by IDs.
-- [ ] Encode solidity, render class, occlusion, collision, mining group/level,
+- [x] Compact `BlockDef` and `ToolDef` tables indexed by IDs.
+- [x] Encode solidity, render class, occlusion, collision, mining group/level,
   hardness, drop, sound and emitted light.
-- [ ] Pure `get_dig_result(block, tool, wear)` calculation.
-- [ ] Held-button mining progress; cancel when target changes.
-- [ ] Crack-stage overlay, mining levels and material-specific speeds.
-- [ ] Exact durability/wear behavior and hand-mining fallback.
-- [ ] Tests for tool selection, level requirements, hardness, wear edge cases.
+- [x] Pure `get_dig_result(block, tool, wear)` calculation.
+- [x] Held-button mining progress; cancel when target changes.
+- [x] Crack-stage overlay, mining levels and material-specific speeds.
+- [x] Exact durability/wear behavior and hand-mining fallback.
+- [x] Tests for tool selection, level requirements, hardness, wear edge cases.
 
 No per-block heap objects, virtual dispatch, string comparisons or registry
 lookups in the mining loop.
+
+**Landed:** `be50c2c14` (ws::gameplay dig/wear rules), `131fe5c83` (app
+block/tool tables + tool-aware crafting), Phase C (held-LMB mining loop,
+crack overlay, durability bars, mining progress HUD, tool recipes).
+
+Content: 24 block rows, 10 tool capabilities (hand + 3 tiers x 3 groups),
+15 shapeless recipes. Tool tiers: wood/stone/iron (speed 2/4/6, level 1/2/3,
+wear 60/132/251). Stone/ores need a pickaxe; iron_ore needs stone tier+.
+Dirt/grass/wood/planks are hand-harvestable but faster with the right tool.
 
 ### 4 — staged procedural generation
 

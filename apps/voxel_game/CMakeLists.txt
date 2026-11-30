@@ -38,6 +38,16 @@ if(TARGET test_voxel_block_defs)
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
 endif()
 
+ws_add_test(voxel_mining
+  SOURCES src/world.cpp tests/test_mining.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay)
+if(TARGET test_voxel_mining)
+  target_include_directories(test_voxel_mining PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+endif()
+
 ws_add_test(voxel_terrain_import
   SOURCES src/world.cpp src/terrain_import.cpp tests/test_terrain_import.cpp
   LINK ws::ui

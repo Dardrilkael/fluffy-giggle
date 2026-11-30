@@ -77,6 +77,7 @@
 #include "renderer.hpp"
 #include "world.hpp"
 #include "block_defs.hpp"
+#include "crack_atlas.hpp"
 #include "tool_defs.hpp"
 #include "terrain_import.hpp"
 #include "terrain_world_io.hpp"
@@ -383,6 +384,17 @@ class VoxelApp final : public ws::ui::App {
       ws::core::warn("voxel: target outline mesh unavailable");
     }
 
+    // --- crack overlay mesh (a unit cube, scaled slightly larger) ----------
+    {
+      const auto cube = ws::ui::r3d::generate_cube(1.0f);
+      const auto crack = ws::ui::r3d::create_mesh(cube);
+      if (crack.has_value()) {
+        crack_mesh_ = *crack;
+      } else {
+        ws::core::warn("voxel: crack overlay mesh unavailable");
+      }
+    }
+
     // --- the HUD font -------------------------------------------------------
     font_ = r2d::load_default_font(16.0f,
                                    r2d::FontBakeOptions::dark_chrome());
@@ -404,6 +416,19 @@ class VoxelApp final : public ws::ui::App {
     for (int i = 0; i < voxel::atlas::kTileCount; ++i) {
       if (tile_textures_[i].id == 0) {
         ws::core::warn("voxel: tile {} fell back to white - flat tint", i);
+      }
+    }
+
+    // --- crack-stage textures (the embedded destroy-stage atlas) -----------
+    // Same pattern as the tile atlas: generated header's PNG bytes through
+    // the engine's memory decoder, no filesystem seam.
+    for (int i = 0; i < voxel::crack_atlas::kStageCount; ++i) {
+      std::size_t bytes = 0;
+      const auto* png = voxel::crack_atlas::stage_png(i, bytes);
+      crack_textures_[static_cast<std::size_t>(i)] =
+          r2d::load_texture_from_memory(png, bytes);
+      if (crack_textures_[static_cast<std::size_t>(i)].id == 0) {
+        ws::core::warn("voxel: crack stage {} fell back to white", i);
       }
     }
 
@@ -640,7 +665,10 @@ class VoxelApp final : public ws::ui::App {
 
     // --- target ray + hotbar selection --------------------------------------
     for (int i = 0; i < kHotbarSlots; ++i)
-      if (input.key_pressed[kKey1 + i]) hotbar_ = i;
+      if (input.key_pressed[kKey1 + i]) {
+        hotbar_ = i;
+        mining_.cancel();  // tool swap cancels any in-progress dig
+      }
 
     const Vec3 target_eye = player_.eye_position();
     const Vec3 target_look = player_.look_direction();
@@ -648,51 +676,92 @@ class VoxelApp final : public ws::ui::App {
     const float target_direction[3] = {
         target_look.x, target_look.y, target_look.z};
     target_hit_ = world_.raycast(target_origin, target_direction, 7.0f);
-    const bool wants_break =
-        (input.mouse_pressed[0] && !bench_.running()) ||
-        (bench_.running() && bench_.wants_edit() && bench_.edit_ready() &&
-         ((bench_frame_ & 15) == 8));  // one burst pair per ~1/4 s
+
+    // --- held-LMB mining (milestone 3) --------------------------------------
+    // The session owns the clock; the app owns the button, the raycast
+    // and the world edit. Cancel on: release, target change, lost reach,
+    // hotbar switch, or any modal UI.
+    const bool lmb_held = input.mouse_down[0] && !bench_.running();
+    const bool bench_break =
+        bench_.running() && bench_.wants_edit() && bench_.edit_ready() &&
+        ((bench_frame_ & 15) == 8);
     const bool wants_place =
         (input.mouse_pressed[1] && !bench_.running()) ||
         (bench_.running() && bench_.wants_edit() && bench_.edit_ready() &&
          ((bench_frame_ & 15) == 0));
-    const bool bench_break =
-        bench_.running() && bench_.wants_edit() && bench_.edit_ready() &&
-        ((bench_frame_ & 15) == 8);
-    const bool bench_place =
-        bench_.running() && bench_.wants_edit() && bench_.edit_ready() &&
-        ((bench_frame_ & 15) == 0);
-    const bool do_break = wants_break || bench_break;
-    const bool do_place = wants_place || bench_place;
-    if (do_break || do_place) {
+
+    // Pack the target cell into a single key for the session.
+    auto pack_cell = [](int x, int y, int z) -> std::uint64_t {
+      return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) |
+             (static_cast<std::uint64_t>(static_cast<std::uint32_t>(y)) << 16) |
+             static_cast<std::uint64_t>(static_cast<std::uint32_t>(z));
+    };
+    static constexpr std::uint64_t kNoCell = ~std::uint64_t{0};
+
+    if (lmb_held && target_hit_.hit) {
       const auto& hit = target_hit_;
-      if (do_break && hit.hit) {  // break
-        const voxel::Block broken = world_.block_at(hit.cell.x, hit.cell.y, hit.cell.z);
+      const auto block = world_.block_at(hit.cell.x, hit.cell.y, hit.cell.z);
+      const auto dig = voxel::dig_target(block);
+      const auto& held = inventory_.slot(static_cast<std::size_t>(hotbar_));
+      const auto& tool = voxel::capability_of(held.item);
+      const auto result = ws::gameplay::get_dig_result(dig, tool);
+      const auto key = pack_cell(hit.cell.x, hit.cell.y, hit.cell.z);
+
+      if (bench_break) {
+        // Benchmark: synthetic instant completion to preserve edit cadence.
+        mining_.cancel();
+        mining_.update(999.0f, key, result);
+      } else {
+        mining_.update(frame_dt, key, result);
+      }
+
+      if (mining_.take_completion()) {
+        // Break the block.
         if (world_.set_block(hit.cell.x, hit.cell.y, hit.cell.z,
                              voxel::Block::air)) {
-          (void)inventory_.add(block_drop(broken), 1);
+          // Credit drops only when the tool can harvest.
+          if (result.can_harvest) {
+            const auto& def = voxel::block_def(block);
+            if (def.drop_count > 0) {
+              (void)inventory_.add(def.drop, def.drop_count);
+            }
+          }
+          // Damage the held tool.
+          if (result.wear_cost > 0) {
+            auto& slot = inventory_.mutable_slot(
+                static_cast<std::size_t>(hotbar_));
+            if (voxel::damage_tool(slot, tool.max_wear, result.wear_cost)) {
+              // Tool broke - the slot is now empty.
+            }
+          }
           rebuild_around(hit.cell.x, hit.cell.z);
           play_sound(kSoundBreak, 0.9f,
                      Vec3{hit.cell.x + 0.5f, hit.cell.y + 0.5f,
                           hit.cell.z + 0.5f});
         }
-      } else if (do_place && hit.hit) {  // place
-        const int px = hit.cell.x + hit.normal.x;
-        const int py = hit.cell.y + hit.normal.y;
-        const int pz = hit.cell.z + hit.normal.z;
-        const auto& selected = inventory_.slot(static_cast<std::size_t>(hotbar_));
-        voxel::Block place{};
-        const bool placeable = !selected.empty() && item_to_block(selected.item, place);
-        // Place only into air, and never entomb the player (the AABB
-        // overlap rule - the classic voxel place guard).
-        if (placeable && world_.block_at(px, py, pz) == voxel::Block::air &&
-            !overlaps_player(px, py, pz)) {
-          if (world_.set_block(px, py, pz, place)) {
-            (void)inventory_.remove_from_slot(static_cast<std::size_t>(hotbar_), 1);
-            rebuild_around(px, pz);
-            play_sound(kSoundPlace, 0.8f,
-                       Vec3{px + 0.5f, py + 0.5f, pz + 0.5f});
-          }
+      }
+    } else {
+      mining_.cancel();
+    }
+
+    // Placement (RMB) - unchanged except tools place nothing.
+    if (wants_place && target_hit_.hit) {
+      const auto& hit = target_hit_;
+      const int px = hit.cell.x + hit.normal.x;
+      const int py = hit.cell.y + hit.normal.y;
+      const int pz = hit.cell.z + hit.normal.z;
+      const auto& selected = inventory_.slot(static_cast<std::size_t>(hotbar_));
+      voxel::Block place{};
+      const bool placeable = !selected.empty() &&
+                             !voxel::is_tool_item(selected.item) &&
+                             item_to_block(selected.item, place);
+      if (placeable && world_.block_at(px, py, pz) == voxel::Block::air &&
+          !overlaps_player(px, py, pz)) {
+        if (world_.set_block(px, py, pz, place)) {
+          (void)inventory_.remove_from_slot(static_cast<std::size_t>(hotbar_), 1);
+          rebuild_around(px, pz);
+          play_sound(kSoundPlace, 0.8f,
+                     Vec3{px + 0.5f, py + 0.5f, pz + 0.5f});
         }
       }
     }
@@ -713,6 +782,23 @@ class VoxelApp final : public ws::ui::App {
                        benchmark_shadow_flags_.cast,
                        benchmark_shadow_flags_.receive);
     voxel::draw_target_outline(target_outline_, target_hit_);
+    // Crack overlay: textured cube at the mining target, advancing through
+    // the destroy stages as the session progresses. Hidden when idle.
+    const int crack = mining_.crack_stage(10);
+    if (crack >= 0 && target_hit_.hit && crack_mesh_.id != 0 &&
+        crack_textures_[static_cast<std::size_t>(crack)].id != 0) {
+      ws::ui::r3d::Transform3D crack_xform{};
+      crack_xform.translation[0] = static_cast<float>(target_hit_.cell.x) + 0.5f;
+      crack_xform.translation[1] = -static_cast<float>(target_hit_.cell.y) - 0.5f;
+      crack_xform.translation[2] = -static_cast<float>(target_hit_.cell.z) - 0.5f;
+      crack_xform.scale = 1.004f;
+      ws::ui::r3d::MeshMaterial crack_mat;
+      crack_mat.texture = crack_textures_[static_cast<std::size_t>(crack)];
+      crack_mat.casts_shadow = false;
+      crack_mat.receives_shadow = false;
+      crack_mat.depth_write = false;
+      ws::ui::r3d::draw_mesh(crack_mesh_, crack_xform, crack_mat);
+    }
     const auto draw_t1 = std::chrono::steady_clock::now();
     r2d::end();
     timings.draw_ms = voxel::perf::ms_since(draw_t0, draw_t1);
@@ -1191,6 +1277,18 @@ class VoxelApp final : public ws::ui::App {
     r2d::draw_line(cx, cy - 7.0f, cx, cy + 7.0f, 2.0f,
                    r2d::rgba(255, 255, 255, 220));
 
+    // Mining progress: a thin bar under the crosshair.
+    if (mining_.active() && mining_.progress() > 0.0f) {
+      const float bar_w = 60.0f;
+      const float bar_h = 4.0f;
+      const float bar_x = cx - bar_w * 0.5f;
+      const float bar_y = cy + 14.0f;
+      r2d::draw_quad(bar_x, bar_y, bar_w, bar_h,
+                     r2d::rgba(0, 0, 0, 140));
+      r2d::draw_quad(bar_x, bar_y, bar_w * mining_.progress(), bar_h,
+                     r2d::rgba(255, 220, 80, 220));
+    }
+
     // Compact, texture-backed hotbar. Geometry and pointer hit testing
     // share hotbar.hpp, so the HUD and input cannot drift apart.
     const auto slots = voxel::hotbar::layout(frame.width, frame.height);
@@ -1216,15 +1314,47 @@ class VoxelApp final : public ws::ui::App {
                    : r2d::rgba(31,36,40,245));
       if (!stack.empty()) {
         draw_item_icon(stack.item, sx + 9, sy + 8, 32);
-        char amount[8];
-        std::snprintf(amount, sizeof(amount), "%u", stack.count);
-        (void)r2d::draw_text(sx + 34, sy + 34, amount, font_,
-                             r2d::rgba(255,255,255));
+        // Tools show a durability bar instead of a count.
+        if (voxel::is_tool_item(stack.item)) {
+          const auto max_wear = voxel::max_wear_of(stack.item);
+          if (max_wear > 0) {
+            const auto remaining = voxel::remaining_durability(stack, max_wear);
+            const float frac = static_cast<float>(remaining) /
+                               static_cast<float>(max_wear);
+            const float dur_x = sx + 6.0f;
+            const float dur_y = sy + slot_size - 8.0f;
+            const float dur_w = slot_size - 12.0f;
+            r2d::draw_quad(dur_x, dur_y, dur_w, 3.0f,
+                           r2d::rgba(0,0,0,160));
+            // Green -> yellow -> red as wear increases.
+            const auto dur_color = frac > 0.5f
+                ? r2d::rgba(80, 200, 60)
+                : frac > 0.25f
+                    ? r2d::rgba(220, 200, 50)
+                    : r2d::rgba(220, 60, 40);
+            r2d::draw_quad(dur_x, dur_y, dur_w * frac, 3.0f, dur_color);
+          }
+        } else {
+          char amount[8];
+          std::snprintf(amount, sizeof(amount), "%u", stack.count);
+          (void)r2d::draw_text(sx + 34, sy + 34, amount, font_,
+                               r2d::rgba(255,255,255));
+        }
       }
       char key[2] = {static_cast<char>('1' + i), '\0'};
       (void)r2d::draw_text(sx + 5, sy + 4, key, font_,
                            selected ? r2d::rgba(236,246,217)
                                     : r2d::rgba(170,180,174));
+    }
+
+    // Selected tool/item name, centered below the hotbar.
+    {
+      const auto& held = inventory_.slot(static_cast<std::size_t>(hotbar_));
+      if (!held.empty()) {
+        const char* name = item_name(held.item);
+        (void)r2d::draw_text(cx - 40.0f, by - 24.0f, name, font_,
+                             r2d::rgba(230, 230, 225, 200));
+      }
     }
 
     // The FPS window: one second, counted frames.
@@ -1272,8 +1402,8 @@ class VoxelApp final : public ws::ui::App {
     (void)r2d::draw_text(12.0f, 12.0f, stats, font_, r2d::rgba(235, 235, 240));
     (void)r2d::draw_text(
         12.0f, 64.0f,
-        "LMB break - RMB place - 1-9 select - WASD move - space jump - "
-        "shift sprint - E inventory - C crafting - P settings - F1-F6 craft - esc menu",
+        "Hold LMB to mine - RMB place - 1-9 select - WASD move - space jump - "
+        "shift sprint - E inventory - C crafting - P settings - F1-F12 craft - esc menu",
         font_, r2d::rgba(160, 164, 174));
   }
 
@@ -1641,7 +1771,10 @@ class VoxelApp final : public ws::ui::App {
   voxel::settings_menu::Settings settings_{};
   bool settings_open_ = false;
   ws::ui::r3d::Mesh target_outline_{};
+  ws::ui::r3d::Mesh crack_mesh_{};
+  std::array<ws::ui::r2d::Texture, 10> crack_textures_{};
   voxel::World::RayHit target_hit_{};
+  ws::gameplay::MiningSession mining_;
   int hotbar_ = 0;
   voxel::Inventory inventory_{};
   bool inventory_open_ = false;

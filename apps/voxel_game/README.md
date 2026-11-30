@@ -22,11 +22,11 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
   local bounds, with axis-separated wall sliding, overlap recovery,
   jump buffering and coyote time. Jolt remains available through
   `ws::physics3d::World3D` for ordinary dynamic objects.
-- **Block interaction**: left mouse breaks and collects drops; right mouse places the selected hotbar stack and consumes one item. The DDA raycast has a 7-block reach and placement cannot entomb the player.
+- **Block interaction**: hold left mouse to mine (progress bar under the crosshair, crack overlay on the target block); right mouse places the selected hotbar stack and consumes one item. The DDA raycast has a 7-block reach and placement cannot entomb the player. Mining speed depends on the held tool: pickaxes are fast on stone/ore, axes on wood, shovels on dirt/sand. Stone and ore require a pickaxe to drop anything; iron ore needs stone tier or better. Tools wear out (durability bar on the hotbar); the bare hand never breaks but is slow on hard blocks.
 - **Expanded blocks**: cobblestone, planks, bricks, glass, leaves, coal/iron ore, gravel, clay, snow, ice, sandstone, mud, mossy stone, red sand, basalt and peat. New variants reuse the closest matching resource-pack texture when an exact asset is absent. Leaves use a cut-out alpha pass; glass and ice share a resource-pack tile and are rendered in that same no-depth-write pass. Face culling preserves opaque neighbor faces behind cut-out materials.
-- **Inventory and crafting**: 27 stackable slots, a 9-slot hotbar, stack limit 64, item counts, and a starter recipe book. E opens inventory, C opens crafting, and F1-F6 craft the listed recipes when materials are available.
-- **HUD**: crosshair, a 9-slot item hotbar (keys 1–9), an FPS counter,
-  position/grounded readout, and the controls line.
+- **Inventory and crafting**: 27 stackable slots, a 9-slot hotbar, stack limit 64, item counts, and a 15-recipe book (6 material recipes + 9 tool recipes). Tools occupy individual slots and carry durability. E opens inventory, C opens crafting (two-column panel), F1-F12 craft the listed recipes when materials are available; all recipes are also clickable.
+- **Tools**: three tiers (wood/stone/iron) of pickaxes, axes and shovels. Each tier is faster and more durable than the last (speed 2/4/6, mining level 1/2/3, wear 60/132/251). Crafted from planks/cobblestone/iron ingots + sticks (shapeless).
+- **HUD**: crosshair with mining progress bar, a 9-slot item hotbar (keys 1–9) with durability bars on tools, selected item name, an FPS counter, position/grounded readout, and the controls line.
 - **Audio**: synthesized place/break "tock" one-shots (in-memory PCM
   through `ws::audio::SoundDesc` — no asset files).
 
