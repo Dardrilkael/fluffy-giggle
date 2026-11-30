@@ -15,9 +15,36 @@ template <class Item>
 struct ItemStack {
   Item item{};
   std::uint16_t count = 0;
+  // Damage taken by a tool. Ordinary items stay at 0; only stacks with
+  // equal wear merge, so a damaged tool never folds into a fresh stack.
+  std::uint16_t wear = 0;
 
   [[nodiscard]] constexpr bool empty() const noexcept { return count == 0; }
 };
+
+// Applies wear to a tool stack. Returns true when the tool broke: the slot
+// is then cleared (count 0, wear 0). max_wear == 0 means unbreakable - the
+// bare hand - and an empty slot is never damaged.
+template <class Item>
+constexpr bool damage_tool(ItemStack<Item>& stack, std::uint16_t max_wear,
+                           std::uint16_t amount = 1) noexcept {
+  if (stack.empty() || max_wear == 0) return false;
+  const auto total = static_cast<std::uint32_t>(stack.wear) + amount;
+  if (total >= max_wear) {
+    stack = {};
+    return true;
+  }
+  stack.wear = static_cast<std::uint16_t>(total);
+  return false;
+}
+
+// Uses left before the tool breaks; 0 for an empty slot or a broken tool.
+template <class Item>
+[[nodiscard]] constexpr std::uint16_t remaining_durability(
+    const ItemStack<Item>& stack, std::uint16_t max_wear) noexcept {
+  if (stack.empty() || stack.wear >= max_wear) return 0;
+  return static_cast<std::uint16_t>(max_wear - stack.wear);
+}
 
 template <class Item, std::size_t SlotCount, std::uint16_t MaxStack>
 class Inventory {
@@ -38,6 +65,14 @@ class Inventory {
     return slots_[index < SlotCount ? index : 0];
   }
 
+  // Mutable slot access for per-slot state beyond the count - tool wear.
+  // Bounds follow slot(); callers use damage_tool() rather than writing
+  // the fields directly.
+  [[nodiscard]] constexpr stack_type& mutable_slot(
+      std::size_t index) noexcept {
+    return slots_[index < SlotCount ? index : 0];
+  }
+
   [[nodiscard]] constexpr std::size_t size() const noexcept {
     return SlotCount;
   }
@@ -50,12 +85,15 @@ class Inventory {
   }
 
   // Adds as much as possible, merging matching stacks before using empty
-  // slots. The returned amount is the number accepted.
+  // slots. Only unworn stacks merge: the incoming amount carries no wear,
+  // so folding it into a damaged tool would destroy the damage record.
+  // Tools enter through add_unstackable() instead. The returned amount is
+  // the number accepted.
   [[nodiscard]] constexpr std::uint16_t add(
       Item item, std::uint16_t amount) noexcept {
     const std::uint16_t requested = amount;
     for (auto& stack : slots_) {
-      if (stack.count != 0 && stack.item == item &&
+      if (stack.count != 0 && stack.item == item && stack.wear == 0 &&
           stack.count < MaxStack) {
         const auto moved = static_cast<std::uint16_t>(
             amount < MaxStack - stack.count ? amount
@@ -75,6 +113,18 @@ class Inventory {
       }
     }
     return static_cast<std::uint16_t>(requested - amount);
+  }
+
+  // Places ONE unworn item into an empty slot: tools never share a slot,
+  // because wear is per stack. False when no slot is free.
+  [[nodiscard]] constexpr bool add_unstackable(Item item) noexcept {
+    for (auto& stack : slots_) {
+      if (stack.count == 0) {
+        stack = stack_type{item, 1, 0};
+        return true;
+      }
+    }
+    return false;
   }
 
   [[nodiscard]] constexpr std::uint16_t count(Item item) const noexcept {
@@ -190,6 +240,27 @@ template <class Item, std::size_t SlotCount, std::uint16_t MaxStack,
   if (after.add(recipe.output, recipe.output_count) != recipe.output_count) {
     return false;
   }
+  inventory = after;
+  return true;
+}
+
+// The single-tool variant of craft(): the output is one unworn item in its
+// own slot, so durability is never shared between two tools. Same
+// transaction rule - a full inventory leaves the ingredients untouched.
+template <class Item, std::size_t SlotCount, std::uint16_t MaxStack,
+          std::size_t MaxIngredients>
+[[nodiscard]] constexpr bool craft_unstackable(
+    Inventory<Item, SlotCount, MaxStack>& inventory,
+    const Recipe<Item, MaxIngredients>& recipe) noexcept {
+  if (recipe.output_count != 1 || !can_craft(inventory, recipe)) return false;
+  Inventory<Item, SlotCount, MaxStack> after = inventory;
+  for (std::size_t i = 0; i < recipe.ingredient_count; ++i) {
+    if (!after.remove(recipe.ingredients[i].item,
+                      recipe.ingredients[i].count)) {
+      return false;
+    }
+  }
+  if (!after.add_unstackable(recipe.output)) return false;
   inventory = after;
   return true;
 }
