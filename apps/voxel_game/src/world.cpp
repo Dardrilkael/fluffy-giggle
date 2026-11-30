@@ -7,6 +7,7 @@
 // and imported through terrain_world_io. This compatibility path remains
 // self-contained for existing headless tests and the opt-in benchmark.
 
+#include "block_defs.hpp"
 #include "texture_atlas.hpp"
 #include "world.hpp"
 
@@ -32,32 +33,8 @@ static_assert(sizeof(atlas::kTileFor) / sizeof(atlas::kTileFor[0]) ==
 
 namespace {
 
-constexpr std::uint32_t pack_rgba(std::uint8_t r, std::uint8_t g,
-                                   std::uint8_t b, std::uint8_t a) noexcept {
-  return (static_cast<std::uint32_t>(r) << 24) |
-         (static_cast<std::uint32_t>(g) << 16) |
-         (static_cast<std::uint32_t>(b) << 8) |
-         static_cast<std::uint32_t>(a);
-}
-const std::uint32_t kTints[static_cast<std::size_t>(Block::count_)] = {
-    0u, pack_rgba(106, 170, 64, 255), pack_rgba(134, 96, 67, 255),
-    pack_rgba(125, 125, 130, 255), pack_rgba(106, 82, 51, 255),
-    pack_rgba(218, 210, 158, 255), pack_rgba(50, 104, 170, 255),
-    pack_rgba(105, 105, 110, 255), pack_rgba(164, 126, 83, 255),
-    pack_rgba(174, 76, 61, 255), pack_rgba(160, 210, 220, 190),
-    pack_rgba(65, 125, 55, 255), pack_rgba(45, 45, 48, 255),
-    pack_rgba(170, 125, 95, 255),
-    pack_rgba(130, 125, 118, 255), // gravel
-    pack_rgba(150, 120, 92, 255),  // clay
-    pack_rgba(235, 240, 245, 255), // snow
-    pack_rgba(145, 190, 205, 255), // ice
-    pack_rgba(190, 150, 95, 255),  // sandstone
-    pack_rgba(85, 76, 65, 255),    // mud
-    pack_rgba(90, 120, 78, 255),   // mossy stone
-    pack_rgba(190, 105, 65, 255),  // red sand
-    pack_rgba(65, 66, 72, 255),    // basalt
-    pack_rgba(105, 85, 64, 255),  // peat
-};
+// The palette, occlusion and collision rules now live in block_defs.hpp's
+// per-block table; tint_of()/is_solid() below are thin readers over it.
 
 // --- deterministic terrain fields ------------------------------------------------
 
@@ -248,14 +225,14 @@ void emit_quad(CpuMeshData& out, int fi, int ox,
 // interface against any solid neighbor, but keep an opaque block's face
 // when the neighbor is cut-out so that face remains visible through holes.
 [[nodiscard]] bool is_cutout(Block block) noexcept {
-  return block == Block::leaves || block == Block::glass ||
-         block == Block::ice;
+  return block_def(block).render_class == RenderClass::cutout;
 }
 
 [[nodiscard]] bool hides_face(Block owner, Block neighbor) noexcept {
-  if (!is_solid(neighbor)) return false;
+  const BlockDef& neighbor_def = block_def(neighbor);
+  if (!neighbor_def.solid) return false;
   if (is_cutout(owner)) return true;
-  return !is_cutout(neighbor);
+  return neighbor_def.occludes;
 }
 
 // Cache the texture tile for every exposed face in one chunk traversal.
@@ -431,11 +408,11 @@ void greedy_faces(const FaceTileCache& face_tiles, int fi, int cx, int cz,
 // --- the API ----------------------------------------------------------------------
 
 std::uint32_t tint_of(Block block) {
-  return kTints[static_cast<std::size_t>(block)];
+  return block_def(block).tint;
 }
 
 bool is_solid(Block block) {
-  return block != Block::air && block != Block::water;
+  return block_def(block).solid;
 }
 
 void World::reset_empty() {
@@ -706,7 +683,9 @@ bool World::is_exposed(int x, int y, int z) const {
 bool World::solid_query(const void* context, int x, int y,
                          int z) noexcept {
   const auto* world = static_cast<const World*>(context);
-  return world != nullptr && is_solid(world->block_at(x, y, z));
+  // The collision/raycast occupancy is the table's collides flag (the same
+  // set as solid today, free to diverge for future non-colliding foliage).
+  return world != nullptr && block_def(world->block_at(x, y, z)).collides;
 }
 
 ws::physics3d::VoxelGrid3D World::collision_grid() const noexcept {

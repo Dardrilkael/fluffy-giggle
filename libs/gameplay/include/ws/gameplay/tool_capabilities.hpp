@@ -12,8 +12,12 @@
 //   speed       = tool.speed when the tool's group matches the target's
 //                 mining group, else 1.0 (bare hands and wrong tools are
 //                 equally slow; only the right tool is fast)
-//   can_harvest = the target needs no particular group, or the tool matches
-//                 the group AND meets its mining level
+//   can_harvest = !target.requires_tool, or the tool matches the group AND
+//                 meets its mining level
+// The mining group is the PREFERRED tool: it buys speed on anything.
+// requires_tool is the separate, stronger claim that drops are gated on
+// the right group and level - dirt has a preferred shovel but still drops
+// by hand, stone drops nothing without a pickaxe.
 // A completed dig always breaks the block; can_harvest decides whether it
 // drops anything. hardness < 0 means not mineable at all (air, liquids);
 // hardness == 0 breaks instantly. Any real tool (max_wear > 0) pays one
@@ -39,8 +43,9 @@ inline constexpr ToolCapability kHand{ToolGroup::hand, 0, 1.0f, 0};
 
 struct DigTarget {
   float hardness = 0.0f;  // < 0: not mineable; 0: instant
-  ToolGroup mining_group = ToolGroup::none;
+  ToolGroup mining_group = ToolGroup::none;  // the preferred (fast) tool
   std::uint8_t mining_level = 0;
+  bool requires_tool = false;  // drops gated on group + level
 };
 
 struct DigResult {
@@ -55,7 +60,7 @@ struct DigResult {
   if (target.hardness < 0.0f) return {};
   const bool group_matches = tool.group == target.mining_group;
   const bool can_harvest =
-      target.mining_group == ToolGroup::none ||
+      !target.requires_tool ||
       (group_matches && tool.level >= target.mining_level);
   const float speed =
       group_matches && tool.speed > 0.0f ? tool.speed : 1.0f;

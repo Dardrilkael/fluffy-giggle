@@ -28,6 +28,16 @@ if(TARGET test_voxel_logic)
   target_link_libraries(test_voxel_logic PRIVATE Threads::Threads)
 endif()
 
+ws_add_test(voxel_block_defs
+  SOURCES src/world.cpp tests/test_block_defs.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay)
+if(TARGET test_voxel_block_defs)
+  target_include_directories(test_voxel_block_defs PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+endif()
+
 ws_add_test(voxel_terrain_import
   SOURCES src/world.cpp src/terrain_import.cpp tests/test_terrain_import.cpp
   LINK ws::ui

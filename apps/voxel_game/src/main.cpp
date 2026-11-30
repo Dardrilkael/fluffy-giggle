@@ -76,6 +76,8 @@
 #include "player.hpp"
 #include "renderer.hpp"
 #include "world.hpp"
+#include "block_defs.hpp"
+#include "tool_defs.hpp"
 #include "terrain_import.hpp"
 #include "terrain_world_io.hpp"
 #include "voxel_audio.hpp"
@@ -101,9 +103,11 @@ constexpr int kKeyC = 67;
 constexpr int kKeyF1 = 290;
 
 [[nodiscard]] const char* item_name(voxel::Item item) {
+  if (voxel::is_tool_item(item)) return voxel::tool_name(voxel::tool_of(item));
   constexpr const char* names[] = {"grass","dirt","stone","wood","sand",
     "cobble","planks","sticks","bricks","glass","leaves","coal","iron ore","iron"};
-  return names[static_cast<std::size_t>(item)];
+  const auto index = static_cast<std::size_t>(item);
+  return index < sizeof(names) / sizeof(names[0]) ? names[index] : "item";
 }
 [[nodiscard]] std::uint32_t item_tint(voxel::Item item) {
   switch (item) {
@@ -121,7 +125,18 @@ constexpr int kKeyF1 = 290;
     case voxel::Item::iron_ore: return voxel::tint_of(voxel::Block::iron_ore);
     case voxel::Item::sticks: return r2d::rgba(180,140,90);
     case voxel::Item::iron_ingot: return r2d::rgba(205,210,220);
-    default: return r2d::rgba(255,255,255);
+    default: {
+      // Tools: tint by tier so the hotbar reads wood/stone/iron at a glance.
+      if (voxel::is_tool_item(item)) {
+        switch (voxel::capability_of(item).level) {
+          case 1: return r2d::rgba(164,126,83);    // wood
+          case 2: return r2d::rgba(150,150,155);   // stone
+          case 3: return r2d::rgba(205,210,220);   // iron
+          default: break;
+        }
+      }
+      return r2d::rgba(255,255,255);
+    }
   }
 }
 [[nodiscard]] bool item_to_block(voxel::Item item, voxel::Block& block) {
@@ -160,22 +175,25 @@ constexpr int kKeyF1 = 290;
 }
 
 [[nodiscard]] voxel::Item block_drop(voxel::Block block) {
-  switch (block) {
-    case voxel::Block::grass: return voxel::Item::grass;
-    case voxel::Block::dirt: return voxel::Item::dirt;
-    case voxel::Block::stone: return voxel::Item::cobblestone;
-    case voxel::Block::wood: return voxel::Item::wood;
-    case voxel::Block::sand: return voxel::Item::sand;
-    case voxel::Block::cobblestone: return voxel::Item::cobblestone;
-    case voxel::Block::planks: return voxel::Item::planks;
-    case voxel::Block::bricks: return voxel::Item::bricks;
-    case voxel::Block::glass: return voxel::Item::glass;
-    case voxel::Block::leaves: return voxel::Item::leaves;
-    case voxel::Block::coal_ore: return voxel::Item::coal;
-    case voxel::Block::iron_ore: return voxel::Item::iron_ore;
-    default: return voxel::Item::dirt;
-  }
+  return voxel::block_def(block).drop;
 }
+
+// Crafting panel geometry shared by draw + hit-test so they can never drift.
+// 15 recipes in two columns of 8 rows; F-key shortcuts only for the first 12.
+struct CraftPanel {
+  static constexpr float kWidth = 560.0f;
+  static constexpr float kHeight = 440.0f;
+  static constexpr int kRows = 8;
+  static constexpr int kMaxShortcuts = 12;
+  [[nodiscard]] static float row_x(std::size_t index) {
+    return 20.0f + static_cast<float>(index / kRows) * 268.0f;
+  }
+  [[nodiscard]] static float row_y(std::size_t index) {
+    return 100.0f + static_cast<float>(index % kRows) * 38.0f;
+  }
+  static constexpr float kRowW = 258.0f;
+  static constexpr float kRowH = 34.0f;
+};
 
 // --- sound: the break/place one-shots (bounce's synth pattern) -------------------
 constexpr std::uint32_t kRate = 44'100;
@@ -562,9 +580,14 @@ class VoxelApp final : public ws::ui::App {
     }
     if (inventory_open_ || crafting_open_) {
       if (crafting_open_) {
-        for (int i = 0; i < static_cast<int>(voxel::kRecipes.size()); ++i) {
+        // F-key shortcuts cover the first 12 recipes (F1-F12). The rest are
+        // click-only; the panel shows the hint only when a shortcut exists.
+        constexpr int kMaxShortcuts = 12;
+        const int count = std::min(static_cast<int>(voxel::kRecipes.size()),
+                                   kMaxShortcuts);
+        for (int i = 0; i < count; ++i) {
           if (input.key_pressed[kKeyF1 + i]) {
-            (void)voxel::craft(
+            (void)voxel::craft_recipe(
                 inventory_, voxel::kRecipes[static_cast<std::size_t>(i)]);
           }
         }
@@ -1298,13 +1321,14 @@ class VoxelApp final : public ws::ui::App {
         return;
       }
     } else if (crafting_open_) {
-      const float x = frame.width * 0.5f - 270.0f;
-      const float y = (frame.height - 430.0f) * 0.5f;
+      const float x = (frame.width - CraftPanel::kWidth) * 0.5f;
+      const float y = (frame.height - CraftPanel::kHeight) * 0.5f;
       for (std::size_t i = 0; i < voxel::kRecipes.size(); ++i) {
-        const float sy = y + 100.0f + static_cast<float>(i) * 48.0f;
-        if (mouse_x_ >= x + 24.0f && mouse_x_ <= x + 516.0f &&
-            mouse_y_ >= sy && mouse_y_ <= sy + 42.0f) {
-          (void)voxel::craft(inventory_, voxel::kRecipes[i]);
+        const float rx = x + CraftPanel::row_x(i);
+        const float ry = y + CraftPanel::row_y(i);
+        if (mouse_x_ >= rx && mouse_x_ <= rx + CraftPanel::kRowW &&
+            mouse_y_ >= ry && mouse_y_ <= ry + CraftPanel::kRowH) {
+          (void)voxel::craft_recipe(inventory_, voxel::kRecipes[i]);
           return;
         }
       }
@@ -1314,8 +1338,8 @@ class VoxelApp final : public ws::ui::App {
   void draw_inventory_panels(const r2d::FrameSize& frame) {
     if (font_.empty()) return;
     const bool inventory_view = inventory_open_;
-    const float panel_w = inventory_view ? 700.0f : 540.0f;
-    const float panel_h = inventory_view ? 370.0f : 430.0f;
+    const float panel_w = inventory_view ? 700.0f : CraftPanel::kWidth;
+    const float panel_h = inventory_view ? 370.0f : CraftPanel::kHeight;
     const float x = (frame.width - panel_w) * 0.5f;
     const float y = (frame.height - panel_h) * 0.5f;
 
@@ -1398,28 +1422,31 @@ class VoxelApp final : public ws::ui::App {
                            font_, r2d::rgba(177,187,174));
       for (std::size_t i = 0; i < voxel::kRecipes.size(); ++i) {
         const auto& recipe = voxel::kRecipes[i];
-        const bool ready = voxel::can_craft(inventory_, recipe);
-        const float sy = y + 100.0f + static_cast<float>(i) * 48.0f;
-        r2d::draw_rounded_quad(x + 20, sy, 500, 42, 6,
+        const bool ready = voxel::recipe_ready(inventory_, recipe);
+        const float rx = x + CraftPanel::row_x(i);
+        const float ry = y + CraftPanel::row_y(i);
+        r2d::draw_rounded_quad(rx, ry, CraftPanel::kRowW, CraftPanel::kRowH, 6,
             ready ? r2d::rgba(48,65,48,255) : r2d::rgba(39,44,49,255));
-        draw_item_icon(recipe.output, x + 30, sy + 6, 30);
+        draw_item_icon(recipe.output, rx + 5, ry + 5, 24);
         char output[48];
-        std::snprintf(output, sizeof(output), "%s  x%u",
+        std::snprintf(output, sizeof(output), "%s x%u",
                       item_name(recipe.output), recipe.output_count);
-        (void)r2d::draw_text(x + 72, sy + 7, output, font_,
+        (void)r2d::draw_text(rx + 36, ry + 3, output, font_,
                              r2d::rgba(242,241,229));
-        char key[16];
-        std::snprintf(key, sizeof(key), "F%u", static_cast<unsigned>(i + 1));
-        (void)r2d::draw_text(x + 452, sy + 7, key, font_,
-                             ready ? r2d::rgba(174,222,145)
-                                   : r2d::rgba(132,140,143));
-        (void)r2d::draw_text(x + 72, sy + 24,
-            ready ? "Ready to craft" : "Missing ingredients",
+        if (i < CraftPanel::kMaxShortcuts) {
+          char key[16];
+          std::snprintf(key, sizeof(key), "F%u", static_cast<unsigned>(i + 1));
+          (void)r2d::draw_text(rx + CraftPanel::kRowW - 28, ry + 3, key, font_,
+                               ready ? r2d::rgba(174,222,145)
+                                     : r2d::rgba(132,140,143));
+        }
+        (void)r2d::draw_text(rx + 36, ry + 18,
+            ready ? "Ready" : "Missing items",
             font_, ready ? r2d::rgba(165,211,143)
                          : r2d::rgba(145,151,153));
       }
       (void)r2d::draw_text(x + 24, y + panel_h - 30,
-          "Click a recipe or press F1-F6  |  C to close",
+          "Click a recipe or F1-F12  |  C to close",
           font_, r2d::rgba(164,174,164));
     }
   }

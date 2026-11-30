@@ -18,16 +18,31 @@ constexpr ToolCapability kWoodenPick{ToolGroup::pickaxe, 1, 2.0f, 60};
 constexpr ToolCapability kStonePick{ToolGroup::pickaxe, 2, 4.0f, 132};
 constexpr ToolCapability kIronPick{ToolGroup::pickaxe, 3, 6.0f, 251};
 constexpr ToolCapability kWoodenAxe{ToolGroup::axe, 1, 2.0f, 60};
-constexpr DigTarget kStone{7.5f, ToolGroup::pickaxe, 1};
-constexpr DigTarget kIronOre{15.0f, ToolGroup::pickaxe, 2};
-constexpr DigTarget kDirt{0.75f, ToolGroup::none, 0};
+constexpr ToolCapability kWoodenShovel{ToolGroup::shovel, 1, 2.0f, 60};
+constexpr DigTarget kStone{7.5f, ToolGroup::pickaxe, 1, true};
+constexpr DigTarget kIronOre{15.0f, ToolGroup::pickaxe, 2, true};
+// Loose soil: a shovel is the fast tool, but the hand still harvests.
+constexpr DigTarget kDirt{0.75f, ToolGroup::shovel, 0, false};
 
 static_assert(std::is_trivially_copyable_v<ToolCapability>);
 static_assert(std::is_trivially_copyable_v<DigResult>);
 static_assert(std::is_trivially_copyable_v<MiningSession>);
 }  // namespace
 
-TEST_CASE("dig: the hand is slow and harvests only group-less blocks") {
+TEST_CASE("dig: a preferred tool buys speed without gating the drop") {
+  const DigResult by_hand = get_dig_result(kDirt, kHand);
+  const DigResult by_shovel = get_dig_result(kDirt, kWoodenShovel);
+  CHECK(by_hand.can_harvest);
+  CHECK(by_shovel.can_harvest);
+  CHECK(by_shovel.dig_seconds == doctest::Approx(0.5625));  // 0.75*1.5/2
+  CHECK(by_shovel.dig_seconds < by_hand.dig_seconds);
+  // The wrong group neither speeds the dig nor costs the drop.
+  const DigResult by_pick = get_dig_result(kDirt, kIronPick);
+  CHECK(by_pick.can_harvest);
+  CHECK(by_pick.dig_seconds == doctest::Approx(by_hand.dig_seconds));
+}
+
+TEST_CASE("dig: a required tool gates the drop and slows the hand") {
   const DigResult stone = get_dig_result(kStone, kHand);
   CHECK(stone.mineable);
   CHECK_FALSE(stone.can_harvest);
