@@ -1423,9 +1423,9 @@ namespace {
 // The Palette's tile grid: a tile is ~52 px wide (the columns stretch
 // to fill the panel), 44 px tall - the symbol's picture fitted inside,
 // the name in a tooltip.
-constexpr float kTileTargetW = 52.0f;
-constexpr float kTileH = 44.0f;
-constexpr float kTilePad = 6.0f;
+constexpr float kTileTargetW = 56.0f;
+constexpr float kTileH = 48.0f;
+constexpr float kTilePad = 7.0f;
 // The armed tile's accent bar, px (the selected row's own mark).
 constexpr float kArmedBarPx = 2.0f;
 
@@ -1480,6 +1480,18 @@ void note_recent_symbol(Editor& ed, const std::string& key) {
     }
     rc.fill_rounded_rect(r.x, r.y, r.width, r.height, theme.control_radius(),
                          face);
+
+    // A restrained keyline gives each tool a stable edge without turning
+    // the palette into a wall of heavy cards. Hover and selection raise
+    // the edge contrast; the selected symbol also keeps its left accent.
+    canvas::Paint edge;
+    edge.width = 1.0f;
+    edge.color = armed ? gui::dim(theme.control_on, 0.78f)
+                       : ((res.hit.hovered || res.hit.pressed)
+                              ? theme.border_strong
+                              : theme.border);
+    rc.stroke_rounded_rect(r.x + 0.5f, r.y + 0.5f, r.width - 1.0f,
+                           r.height - 1.0f, theme.control_radius(), edge);
     if (armed) {
         // The armed tile's accent bar: a 2px bar on the tile's left
         // edge, the selected row's own mark, grown to fit a tile.
@@ -1489,8 +1501,8 @@ void note_recent_symbol(Editor& ed, const std::string& key) {
         canvas::Paint ring;
         ring.width = 1.0f;
         ring.color = gui::dim(theme.control_on, 0.7f);
-        rc.stroke_rounded_rect(r.x + 0.5f, r.y + 0.5f, r.width - 1.0f,
-                               r.height - 1.0f, theme.control_radius(), ring);
+        rc.stroke_rounded_rect(r.x + 1.5f, r.y + 1.5f, r.width - 3.0f,
+                               r.height - 3.0f, theme.control_radius(), ring);
     }
 
     // The picture: fitted to the tile and centered on the symbol's own
