@@ -1420,9 +1420,9 @@ std::string join_deck_lines(const std::vector<std::string>& lines) {
 
 namespace {
 
-// The Palette's tile grid: a tile is ~52 px wide (the columns stretch
-// to fill the panel), 44 px tall - the symbol's picture fitted inside,
-// the name in a tooltip.
+// The Palette's tile grid: a tile targets 56 px wide (columns stretch
+// to fill the panel) and is 48 px tall. The symbol's picture is fitted
+// inside; its name is shown in a tooltip.
 constexpr float kTileTargetW = 56.0f;
 constexpr float kTileH = 48.0f;
 constexpr float kTilePad = 7.0f;
@@ -1465,11 +1465,8 @@ void note_recent_symbol(Editor& ed, const std::string& key) {
 
     canvas::Canvas2D& rc = ed.palette_draw_canvas();
     rc.set_view_scale(1.0f);  // the transform below carries the scale
-    // The flat tile: the elevated surface, period. No card edge (the
-    // grid of hairline borders was the palette's loudest element -
-    // fifty boxes where the symbols were the message); the hover
-    // tints a step lighter, the armed tile alone carries the accent
-    // wash and bar so the placement state reads across the room.
+    // The tile uses a subtle surface and keyline; hover and press tint
+    // the surface, while the armed tile adds an accent wash and bar.
     std::uint32_t face = theme.control_bg;
     if (armed) {
         face = gui::dim(theme.control_on, 0.24f);
