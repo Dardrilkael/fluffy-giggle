@@ -21,6 +21,7 @@ ws_wants(ws_wants_core core)
 ws_wants(ws_wants_math math)
 ws_wants(ws_wants_ui ui)
 ws_wants(ws_wants_image image)
+ws_wants(ws_wants_assets assets)
 ws_wants(ws_wants_audio audio)
 ws_wants(ws_wants_net net)
 ws_wants(ws_wants_physics physics)
@@ -135,6 +136,21 @@ if(ws_wants_ui OR ws_wants_image)
   add_library(stb INTERFACE)
   add_library(stb::stb ALIAS stb)
   target_include_directories(stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
+endif()
+
+
+# cgltf is the private glTF 2.0 parser for ws::assets. The workspace owns
+# the public scene/data model; cgltf types and headers stop at gltf.cpp.
+if(ws_wants_assets)
+  FetchContent_Declare(cgltf
+    GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
+    GIT_TAG v1.15
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR _ws_no_cmake)
+  FetchContent_MakeAvailable(cgltf)
+  add_library(cgltf INTERFACE)
+  add_library(cgltf::cgltf ALIAS cgltf)
+  target_include_directories(cgltf SYSTEM INTERFACE "${cgltf_SOURCE_DIR}")
 endif()
 
 

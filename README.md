@@ -8,6 +8,7 @@ A C++20 monorepo for building native applications: a self-contained GUI framewor
 - **SPICE circuit simulator** (`ws::spice`) — netlist parser, MNA solver, `.op`/`.dc`/`.tran`/`.ac` analyses, diode/BJT/MOSFET device models
 - **Schematic editor** (`ws::circsim`) — `.csim` format, graph-based net building, ERC, symbol libraries, headless SVG render
 - **Physics engine** (`ws::physics`) — unified 2D/3D API over Box2D and Jolt (both private backends)
+- **3D asset pipeline** (`ws::assets`) — renderer-independent glTF 2.0/GLB scene, mesh, material, texture, skin and animation data
 - **Networking** (`ws::net`) — event loop, framed TCP, UDP, LAN discovery
 - **Cross-platform** — Windows (desktop), Linux (headless subset), Android (NDK, arm64/armeabi-v7a/x86/x86_64)
 - **Vulkan graphics layer** (`ws::gfx`) — device/queue selection, VMA allocator, swapchain, shader module helpers
@@ -30,9 +31,11 @@ libs/
   app       - command registry, shortcut resolver, undo stack
   spice     - SPICE simulator (parser, MNA, analyses, devices)
   circsim   - schematic data model, .csim format, ERC, symbol library
+  assets    - renderer-independent glTF 2.0 / GLB importer and scene model
 apps/
   circsim_editor  - schematic capture + simulation (desktop + Android)
   ui_gallery      - widget showcase (desktop + Android)
+  asset_viewer    - glTF / GLB preview app (desktop)
   spice           - SPICE CLI
   circsim_cli     - circsim CLI (run/erc/netlist/symbols)
   bounce          - physics + UI + audio demo (desktop + Android)
@@ -117,6 +120,26 @@ cmake --build --preset spice-debug
 | `circsim_cli` | Circsim CLI (`run`, `erc`, `netlist`, `symbols`) | Desktop |
 | `shell_example` | AppShell acceptance app (text + plot scratchpad) | Desktop |
 | `playground` | Shell smoke-test app | Desktop |
+
+## 3D assets
+
+`ws::assets` imports glTF 2.0 JSON (.gltf) and binary GLB into a renderer-independent
+scene model. It resolves relative resources, supports embedded buffers/images,
+and exposes mesh attributes, indices, morph targets, node transforms, PBR
+material inputs, samplers, skins, cameras, punctual lights and animation tracks.
+The importer uses bounded resource reads and reports failures through
+`ws::core::Result`; it does not create GPU resources or depend on `ws::ui`.
+
+The desktop `asset_viewer` app is a small consumer of the shared library:
+
+```text
+build/debug/bin/asset_viewer path/to/model.glb
+```
+
+The viewer currently previews static triangle meshes and base-color textures.
+The scene importer retains skin and animation data for future consumers; the
+viewer does not yet evaluate skeletal/morph animation or provide a full PBR
+material pipeline.
 
 ## Circsim Editor
 

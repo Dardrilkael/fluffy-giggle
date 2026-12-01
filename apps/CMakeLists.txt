@@ -50,6 +50,8 @@ ws_app_wants(_want schematic_test ui schematic jobs platform app settings)
 set(ws_want_schematic_test ${_want})
 ws_app_wants(_want glyph_probe ui)
 set(ws_want_glyph_probe ${_want})
+ws_app_wants(_want asset_viewer ui assets)
+set(ws_want_asset_viewer ${_want})
 unset(_want)
 
 if(ws_want_playground)
@@ -121,6 +123,11 @@ if(NOT ANDROID)
     # .meas to stdout. The smallest possible ws::spice C++ program. Built
     # wherever the spice lib is (so the spice subset preset gets it too).
     add_subdirectory(spice_example)
+  endif()
+  if(ws_want_asset_viewer)
+    # asset_viewer is a desktop preview app over the reusable ws::assets
+    # scene importer and ws::ui renderer; it has no dependency on voxel_game.
+    add_subdirectory(asset_viewer)
   endif()
   if(ws_want_circsim_cli)
     # circsim_cli is the ws::circsim front door: load a .csim, run an
