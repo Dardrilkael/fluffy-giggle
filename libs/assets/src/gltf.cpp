@@ -1179,45 +1179,63 @@ Vec3 transform_direction(const Mat4& matrix, Vec3 direction) noexcept {
 ws::core::Result<std::vector<Mat4>> world_transforms(const Model& model) {
     try {
         const std::size_t count = model.nodes.size();
+        if (count > static_cast<std::size_t>(kNoIndex)) {
+            return make_error(ErrorCode::resource_limit,
+                              "node count exceeds the supported index range");
+        }
+
         std::vector<Mat4> world(count);
         std::vector<std::uint8_t> state(count, 0);
-        std::string invalid_reason;
+        std::vector<std::uint32_t> path;
+        path.reserve(count);
 
-        std::function<bool(std::uint32_t)> resolve =
-            [&](std::uint32_t index) -> bool {
-                if (index >= count) {
-                    invalid_reason = "node index is outside the node array";
-                    return false;
+        // Resolve each parent chain iteratively. Besides avoiding call-stack
+        // growth for deeply nested scenes, this computes each node exactly
+        // once: state 2 is a completed world transform and state 1 marks the
+        // current chain, so revisiting it identifies a cycle.
+        for (std::size_t start = 0; start < count; ++start) {
+            if (state[start] == 2) continue;
+
+            path.clear();
+            std::uint32_t current = static_cast<std::uint32_t>(start);
+            while (current != kNoIndex) {
+                if (current >= count) {
+                    return make_error(
+                        ErrorCode::invalid_document,
+                        "invalid node hierarchy: parent index is outside the node array");
                 }
-                if (state[index] == 2) return true;
-                if (state[index] == 1) {
-                    invalid_reason = "node hierarchy contains a cycle";
-                    return false;
+                if (state[current] == 2) break;
+                if (state[current] == 1) {
+                    return make_error(ErrorCode::invalid_document,
+                                      "invalid node hierarchy: cycle detected");
                 }
-                state[index] = 1;
+
+                state[current] = 1;
+                path.push_back(current);
+                current = model.nodes[current].parent_index;
+            }
+
+            while (!path.empty()) {
+                const std::uint32_t index = path.back();
+                path.pop_back();
                 const Node& node = model.nodes[index];
+
                 if (node.parent_index == kNoIndex) {
                     world[index] = node.local_transform;
                 } else {
+                    // The parent is either the already-completed node that
+                    // stopped the upward walk, or the prior item popped from
+                    // this path.
                     if (node.parent_index >= count ||
-                        !resolve(node.parent_index)) {
-                        if (invalid_reason.empty()) {
-                            invalid_reason =
-                                "node parent index is outside the node array";
-                        }
-                        return false;
+                        state[node.parent_index] != 2) {
+                        return make_error(
+                            ErrorCode::invalid_document,
+                            "invalid node hierarchy: parent transform could not be resolved");
                     }
                     world[index] =
                         multiply(world[node.parent_index], node.local_transform);
                 }
                 state[index] = 2;
-                return true;
-            };
-
-        for (std::size_t i = 0; i < count; ++i) {
-            if (!resolve(static_cast<std::uint32_t>(i))) {
-                return make_error(ErrorCode::invalid_document,
-                                  "invalid node hierarchy: " + invalid_reason);
             }
         }
         return world;
@@ -1230,5 +1248,4 @@ ws::core::Result<std::vector<Mat4>> world_transforms(const Model& model) {
                           "could not compute node transforms");
     }
 }
-
 }  // namespace ws::assets
