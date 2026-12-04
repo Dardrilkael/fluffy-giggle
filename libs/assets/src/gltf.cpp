@@ -44,6 +44,27 @@ struct FileContext {
     std::string last_error;
 };
 
+[[nodiscard]] bool account_resource(FileContext& context,
+                                    std::size_t byte_count,
+                                    std::size_t per_resource_limit,
+                                    std::string_view description,
+                                    std::string& error) {
+    if (byte_count > per_resource_limit) {
+        error = std::string(description) +
+                " exceeds the configured per-resource size limit";
+        return false;
+    }
+    const std::size_t total_limit =
+        context.options->max_total_resource_bytes;
+    if (byte_count > total_limit -
+                         std::min(context.total_resource_bytes, total_limit)) {
+        error = "asset resources exceed the configured total size limit";
+        return false;
+    }
+    context.total_resource_bytes += byte_count;
+    return true;
+}
+
 [[nodiscard]] ws::core::Result<std::vector<std::uint8_t>> read_file_bytes(
     const std::string& path, std::size_t limit) {
     if (path.empty()) {
@@ -104,14 +125,11 @@ struct FileContext {
         return cgltf_result_io_error;
     }
 
-    if (loaded->size() >
-        context->options->max_total_resource_bytes -
-            std::min(context->total_resource_bytes,
-                     context->options->max_total_resource_bytes)) {
-        context->last_error = "asset resources exceed the configured total size limit";
+    if (!account_resource(*context, loaded->size(),
+                          context->options->max_resource_bytes,
+                          "external buffer", context->last_error)) {
         return cgltf_result_io_error;
     }
-    context->total_resource_bytes += loaded->size();
 
     void* allocation = std::malloc(loaded->size() == 0 ? 1 : loaded->size());
     if (allocation == nullptr) {
@@ -335,8 +353,10 @@ load_image_bytes(const cgltf_image& image, const std::string& source_path,
         }
         if (image.buffer_view->size > context.options->max_image_bytes) {
             return make_error(ErrorCode::resource_limit,
-                              "embedded image exceeds the configured size limit");
+                              "embedded image exceeds the configured image size limit");
         }
+        // The containing buffer has already been charged against the
+        // aggregate resource budget; do not count this view a second time.
         return std::vector<std::uint8_t>(
             bytes, bytes + image.buffer_view->size);
     }
@@ -359,9 +379,12 @@ load_image_bytes(const cgltf_image& image, const std::string& source_path,
             return make_error(ErrorCode::invalid_document,
                               "glTF image data URI contains invalid base64");
         }
-        if (bytes.size() > context.options->max_image_bytes) {
+        std::string limit_error;
+        if (!account_resource(context, bytes.size(),
+                              context.options->max_image_bytes,
+                              "data-URI image", limit_error)) {
             return make_error(ErrorCode::resource_limit,
-                              "data-URI image exceeds the configured size limit");
+                              std::move(limit_error));
         }
         return bytes;
     }
@@ -385,14 +408,12 @@ load_image_bytes(const cgltf_image& image, const std::string& source_path,
                                  context.options->max_image_bytes);
     if (!bytes) return ws::core::unexpected<ws::core::Error>(bytes.error());
 
-    if (bytes->size() >
-        context.options->max_total_resource_bytes -
-            std::min(context.total_resource_bytes,
-                     context.options->max_total_resource_bytes)) {
-        return make_error(ErrorCode::resource_limit,
-                          "asset resources exceed the configured total size limit");
+    std::string limit_error;
+    if (!account_resource(context, bytes->size(),
+                          context.options->max_image_bytes,
+                          "external image", limit_error)) {
+        return make_error(ErrorCode::resource_limit, std::move(limit_error));
     }
-    context.total_resource_bytes += bytes->size();
     return bytes;
 }
 
@@ -1087,6 +1108,24 @@ load_image_bytes(const cgltf_image& image, const std::string& source_path,
     if (buffer_result != cgltf_result_success) {
         return make_error(ErrorCode::io_error,
                           parser_error(buffer_result, context));
+    }
+
+    // cgltf's file callback charges external resources as they are read.
+    // Charge GLB BIN chunks and data-URI buffers here as well, so caller
+    // limits apply uniformly regardless of the glTF storage representation.
+    for (cgltf_size i = 0; i < parsed->buffers_count; ++i) {
+        const cgltf_buffer& buffer = parsed->buffers[i];
+        const bool embedded = buffer.uri == nullptr ||
+                              std::string_view(buffer.uri).rfind("data:", 0) == 0;
+        if (!embedded) continue;
+
+        std::string limit_error;
+        if (!account_resource(context, static_cast<std::size_t>(buffer.size),
+                              options.max_resource_bytes, "embedded buffer",
+                              limit_error)) {
+            return make_error(ErrorCode::resource_limit,
+                              std::move(limit_error));
+        }
     }
 
     const cgltf_result validation_result = cgltf_validate(parsed.get());
