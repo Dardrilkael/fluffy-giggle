@@ -325,7 +325,7 @@ struct Model {
 };
 
 struct LoadOptions {
-    // Limits apply to decoded resource payloads: buffers use
+    // Limits apply to input resource payloads: buffers use
     // max_resource_bytes, images use max_image_bytes, and all resources
     // share max_total_resource_bytes.
     std::size_t max_document_bytes = 128u * 1024u * 1024u;
