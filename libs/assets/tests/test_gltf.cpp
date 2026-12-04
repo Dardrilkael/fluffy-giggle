@@ -287,3 +287,23 @@ TEST_CASE("assets: rejects malformed documents and invalid node hierarchies") {
     bad_parent.nodes[0].parent_index = 4;
     CHECK_FALSE(ws::assets::world_transforms(bad_parent).has_value());
 }
+
+TEST_CASE("assets: resolves very deep node hierarchies without recursion") {
+    constexpr std::size_t node_count = 65536;
+    ws::assets::Model model;
+    model.nodes.resize(node_count);
+    for (std::size_t i = 0; i < node_count; ++i) {
+        auto& node = model.nodes[i];
+        node.parent_index =
+            i + 1 < node_count
+                ? static_cast<std::uint32_t>(i + 1)
+                : ws::assets::kNoIndex;
+        node.local_transform.values[12] = 1.0f;
+    }
+
+    const auto transforms = ws::assets::world_transforms(model);
+    REQUIRE(transforms.has_value());
+    CHECK((*transforms)[node_count - 1].values[12] == doctest::Approx(1.0f));
+    CHECK((*transforms)[0].values[12] ==
+          doctest::Approx(static_cast<float>(node_count)));
+}
