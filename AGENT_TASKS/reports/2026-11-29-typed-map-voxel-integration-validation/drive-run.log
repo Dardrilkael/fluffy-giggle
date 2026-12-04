@@ -1,0 +1,18 @@
+﻿hwnd=24773748 pid=14372
+framebuffer=1600x900
+panel=(240,130,1120,640) buttons gen=1050,380 load=1050,438 play=1050,496
+shot-1 (title)
+CLICK GENERATE WORLD: fb=(1050,380) screen=(1214,552) scale=1.000x1.000 client=1600x900
+shot-2 (generating)
+generation done=True
+shot-3 (preview)
+CLICK PLAY WORLD: fb=(1050,496) screen=(1214,668) scale=1.000x1.000 client=1600x900
+shot-4/5 (world)
+=== stderr tail ===
+[2026-11-29 17:36:14.382] [WARN ] ui: StyleColorsDark done
+[2026-11-29 17:36:14.383] [WARN ] ui: calling init_imgui_backend()
+[2026-11-29 17:36:14.385] [WARN ] ui: init_imgui_backend() succeeded
+[2026-11-29 17:36:14.386] [WARN ] ui: calling app.on_setup()
+[2026-11-29 17:36:14.460] [WARN ] ui: app.on_setup() returned
+[2026-11-29 17:36:14.461] [WARN ] ui: init_imgui(app) succeeded
+done
