@@ -396,17 +396,33 @@ load_image_bytes(const cgltf_image& image, const std::string& source_path,
             return make_error(ErrorCode::unsupported_feature,
                               "only base64 data URIs are supported for images");
         }
-        std::vector<std::uint8_t> bytes;
-        if (!decode_base64(std::string_view(uri).substr(comma + 1), bytes)) {
+        const std::string_view payload(uri.data() + comma + 1,
+                                            uri.size() - comma - 1);
+        if ((payload.size() & 3u) != 0u) {
             return make_error(ErrorCode::invalid_document,
                               "glTF image data URI contains invalid base64");
         }
+        std::size_t padding = 0;
+        if (!payload.empty() && payload.back() == '=') {
+            padding = 1;
+            if (payload.size() >= 2 && payload[payload.size() - 2] == '=') {
+                padding = 2;
+            }
+        }
+        const std::size_t decoded_size =
+            (payload.size() / 4u) * 3u - padding;
         std::string limit_error;
-        if (!account_resource(context, bytes.size(),
+        if (!account_resource(context, decoded_size,
                               context.options->max_image_bytes,
                               "data-URI image", limit_error)) {
             return make_error(ErrorCode::resource_limit,
                               std::move(limit_error));
+        }
+
+        std::vector<std::uint8_t> bytes;
+        if (!decode_base64(payload, bytes)) {
+            return make_error(ErrorCode::invalid_document,
+                              "glTF image data URI contains invalid base64");
         }
         return bytes;
     }
