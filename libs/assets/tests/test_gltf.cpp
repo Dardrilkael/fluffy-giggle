@@ -307,3 +307,15 @@ TEST_CASE("assets: resolves very deep node hierarchies without recursion") {
     CHECK((*transforms)[0].values[12] ==
           doctest::Approx(static_cast<float>(node_count)));
 }
+
+TEST_CASE("assets: applies resource limits to embedded buffers and data images") {
+    const std::vector<std::uint8_t> encoded = bytes(embedded_document());
+
+    ws::assets::LoadOptions per_resource;
+    per_resource.max_resource_bytes = 41;
+    CHECK_FALSE(ws::assets::load_memory(encoded, per_resource).has_value());
+
+    ws::assets::LoadOptions aggregate;
+    aggregate.max_total_resource_bytes = 100;
+    CHECK_FALSE(ws::assets::load_memory(encoded, aggregate).has_value());
+}
