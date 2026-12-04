@@ -302,6 +302,10 @@ void cgltf_release_file(const cgltf_memory_options*,
 
 [[nodiscard]] bool decode_base64(std::string_view encoded,
                                  std::vector<std::uint8_t>& output) {
+    output.clear();
+    if ((encoded.size() & 3u) != 0u) return false;
+    if (encoded.empty()) return true;
+
     std::array<std::int16_t, 256> table{};
     table.fill(-1);
     for (int i = 0; i < 26; ++i) {
@@ -317,20 +321,29 @@ void cgltf_release_file(const cgltf_memory_options*,
     table[static_cast<std::size_t>('+')] = 62;
     table[static_cast<std::size_t>('/')] = 63;
 
+    std::size_t padding = 0;
+    if (encoded.back() == '=') {
+        padding = 1;
+        if (encoded.size() >= 2 && encoded[encoded.size() - 2] == '=') {
+            padding = 2;
+        }
+    }
+    const std::size_t data_size = encoded.size() - padding;
+    if ((padding == 1 && data_size == 0) ||
+        (padding == 2 && data_size < 2)) {
+        return false;
+    }
+
     std::uint32_t accumulator = 0;
     int bits = 0;
-    bool padding_seen = false;
-    output.clear();
-    output.reserve((encoded.size() * 3) / 4);
+    output.reserve((encoded.size() / 4u) * 3u - padding);
+    for (std::size_t i = 0; i < data_size; ++i) {
+        const unsigned char ch = static_cast<unsigned char>(encoded[i]);
+        const std::int16_t value = table[ch];
+        if (value < 0) return false;
 
-    for (const unsigned char ch : encoded) {
-        if (ch == '=') {
-            padding_seen = true;
-            continue;
-        }
-        if (padding_seen || table[ch] < 0) return false;
         accumulator = (accumulator << 6) |
-                      static_cast<std::uint32_t>(table[ch]);
+                      static_cast<std::uint32_t>(value);
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
@@ -338,9 +351,18 @@ void cgltf_release_file(const cgltf_memory_options*,
                 (accumulator >> bits) & 0xFFu));
         }
     }
-    return bits < 6;
-}
 
+    // RFC 4648 requires the unused low bits in the final quantum to be zero;
+    // accepting non-canonical tail bits can make distinct strings decode to
+    // the same payload and hides malformed data URIs.
+    if ((padding == 1 && (table[static_cast<unsigned char>(encoded[data_size - 1])] & 0x03) != 0) ||
+        (padding == 2 && (table[static_cast<unsigned char>(encoded[data_size - 1])] & 0x0F) != 0)) {
+        output.clear();
+        return false;
+    }
+
+    return output.size() == (encoded.size() / 4u) * 3u - padding;
+}
 [[nodiscard]] ws::core::Result<std::vector<std::uint8_t>>
 load_image_bytes(const cgltf_image& image, const std::string& source_path,
                  FileContext& context) {
