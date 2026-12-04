@@ -370,12 +370,16 @@ private:
                     draw.material.tint = r2d::rgba(
                         factor_byte(factor.x), factor_byte(factor.y),
                         factor_byte(factor.z), factor_byte(factor.w));
-                    if (source_material->alpha_mode ==
-                        ws::assets::AlphaMode::blend) {
+                    if (source_material->alpha_mode !=
+                        ws::assets::AlphaMode::opaque) {
+                        // Alpha-mask and blend materials both contain
+                        // transparent texels. Do not let those texels write
+                        // depth and occlude opaque surfaces behind them.
                         draw.material.depth_write = false;
                     }
-                    if (source_material->base_color_texture.texture_index <
-                        model.textures.size()) {
+                    if (source_material->base_color_texture.texcoord == 0 &&
+                        source_material->base_color_texture.texture_index <
+                            model.textures.size()) {
                         const auto image_index =
                             model.textures[source_material->base_color_texture
                                                .texture_index]
