@@ -315,6 +315,10 @@ TEST_CASE("assets: applies resource limits to embedded buffers and data images")
     per_resource.max_resource_bytes = 41;
     CHECK_FALSE(ws::assets::load_memory(encoded, per_resource).has_value());
 
+    ws::assets::LoadOptions image_limit;
+    image_limit.max_image_bytes = 69;
+    CHECK_FALSE(ws::assets::load_memory(encoded, image_limit).has_value());
+
     ws::assets::LoadOptions aggregate;
     aggregate.max_total_resource_bytes = 100;
     CHECK_FALSE(ws::assets::load_memory(encoded, aggregate).has_value());
