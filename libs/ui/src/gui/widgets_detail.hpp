@@ -433,15 +433,36 @@ inline std::optional<std::uint32_t> list_face_of(const WidgetPaint& paint,
     return list_face(paint.state, theme);
 }
 
+// The selected-list face: live states keep the bare-list ladder, so a
+// hovered or pressed selection never loses its feedback. At rest the
+// selection fades into a quiet full-row face. A focused bare row takes
+// the same body to mask ring_draw's behind-body stroke.
+inline std::optional<std::uint32_t> selected_list_face_of(
+    const WidgetPaint& paint, float selection_t, const ChromeTheme& theme) {
+    if (const auto live = list_face_of(paint, theme)) {
+        return live;
+    }
+    const float amount = std::min(std::max(selection_t, 0.0f), 1.0f);
+    if (amount > 0.0f) {
+        return fade_alpha(theme.control_bg, amount);
+    }
+    if (paint.focused) {
+        return theme.control_bg;
+    }
+    return std::nullopt;
+}
+
 // One label draw for every row: the fitted text through the font's line
 // box, or (fontless) the v1 bar at the fitted advance - vertically
 // centered like label_top, at the caller's x (centered, left or right
 // of the row is the widget's choice). One fit serves both themes: the
 // font draws the returned text, the bar the returned advance; nothing
-// drawable draws nothing.
+// drawable draws nothing. The optional face override supplies the strong
+// hierarchy face without changing the shared fitting and snapping.
 inline void draw_label(float x, float row_top, float row_height,
                        const LabelFit& fit, std::uint32_t color,
-                       const ChromeTheme& theme) {
+                       const ChromeTheme& theme,
+                       const r2d::Font* font = nullptr) {
     if (fit.advance <= 0.0f) {
         return;
     }
@@ -449,9 +470,10 @@ inline void draw_label(float x, float row_top, float row_height,
     // smear every glyph over a pixel boundary - the box top snaps, in
     // whichever branch draws.
     x = snap_v(x);
-    if (theme.font != nullptr) {
-        r2d::draw_text(x, snap_v(label_top(row_top, row_height, theme)),
-                       fit.text, *theme.font, color);
+    const r2d::Font* face = font != nullptr ? font : theme.font;
+    if (face != nullptr) {
+        const float top = row_top + (row_height - face->line_height()) * 0.5f;
+        r2d::draw_text(x, snap_v(top), fit.text, *face, color);
     } else {
         const float bar_height = row_height * 0.5f;
         r2d::draw_quad(x, snap_v(row_top + (row_height - bar_height) * 0.5f),
@@ -504,11 +526,16 @@ inline WidgetPaint begin_widget_paint(GuiContext& gui, WidgetId id,
 
 // P4's face traveler, the composed widget's fold: the hover blend value
 // under the behavior's id, INSTANT (0 or 1 exactly) whenever the theme's
-// motion is off. A distinct side-table type per traveler, so a widget's
-// own state and its hover blend never collide under one id.
+// motion is off. It rides hover_toward, NOT animate_toward: the two fold
+// separate side-table types (HoverTravel vs Travel), so a citizen that
+// also folds a value of its own under the same id - selectable and
+// tree_node's selection face, toggle_switch's knob, the tab strip's
+// accent - gets two floats instead of one. Sharing one float made the
+// fold pair pull each other part-way and BOTH settle short of 1.0 (a
+// selected selectable rested its face at ~62% instead of full).
 inline void fold_hover_t(GuiContext& gui, WidgetId id, WidgetPaint& paint,
                          const ChromeTheme& theme) {
-    paint.hover_t = gui.animate_toward(
+    paint.hover_t = gui.hover_toward(
         id,
         paint.state == WidgetState::Hovered || paint.state == WidgetState::Pressed
             ? 1.0f
@@ -607,6 +634,26 @@ inline bool text_field_ime_commit(GuiContext& gui, EditBuffer& eb,
     return true;
 }
 
+// Editing arrows belong to the focused field, even at a document boundary
+// or while an active IME composition defers the ordinary edit cluster.
+// Spending both press and repeat edges keeps end_frame's spatial resolver
+// from applying the same key a second time. Vertical ownership is opt-in:
+// numeric fields and the command palette give Up/Down another meaning.
+inline void consume_text_arrows(GuiContext& gui, bool vertical) {
+    for (const int key : {ws::input::keys::kLeft, ws::input::keys::kRight}) {
+        if (gui.key_pressed_or_repeated(key)) {
+            gui.consume_key(key);
+        }
+    }
+    if (vertical) {
+        for (const int key : {ws::input::keys::kUp, ws::input::keys::kDown}) {
+            if (gui.key_pressed_or_repeated(key)) {
+                gui.consume_key(key);
+            }
+        }
+    }
+}
+
 // The keyboard itself. Call it inside the focused-and-live gate, with
 // the composition's own deferral already decided (the IME owns the
 // keyboard while a composition stands). Order matters and is the
@@ -663,6 +710,10 @@ inline TextFieldKeysResult text_field_keys(GuiContext& gui, EditBuffer& eb,
             move(eb.len);
         }
     }
+    // The caret has had first refusal; now spend every owned edge, even
+    // when the move clamped at a buffer/line boundary. The multiline
+    // editor consumes its separate vertical walk at its own call site.
+    consume_text_arrows(gui, !keys.multiline && keys.vertical_home_end);
     if (ctrl && in.key_pressed[static_cast<std::size_t>(keysns::kA)]) {
         eb.anchor = 0;  // select all: the anchor says it
         eb.caret = eb.len;

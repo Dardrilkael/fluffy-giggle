@@ -161,16 +161,16 @@ void end_popup(GuiContext& gui, LayoutCursor& layout) {
 }
 
 bool tooltip_delayed(GuiContext& gui, WidgetId id, const ChromeTheme& theme) {
-    // The hover clock: rest accumulates while the widget is hot, and
-    // the answer turns true the frame it passes the theme's delay.
-    // is_hot is the SETTLED hover, so the clock starts on the settled
-    // claim and a flickering hover - an overlapped row - never banks
-    // enough rest to fire.
+    // The hover clock: rest accumulates while the widget owns the mouse's
+    // live hot lane or its settled DISABLED explanation fallback. The
+    // fallback starts one frame after the rest begins and always yields to
+    // a live claimant; cancellation, clipping, pointer exit and a modal
+    // veil all stop banking through hover_only_settled's current checks.
     struct RestState {
-        float rest = 0.0f;  // seconds of settled hover, zeroed off-hover
+        float rest = 0.0f;  // seconds of eligible hover, zeroed off-hover
     };
     RestState& state = gui.persistent_state<RestState>(id);
-    if (!gui.is_hot(id)) {
+    if (!gui.is_hot(id) && !gui.hover_only_settled(id)) {
         state.rest = 0.0f;
         return false;
     }

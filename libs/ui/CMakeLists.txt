@@ -307,6 +307,19 @@ if(TARGET test_ui_motion)
   target_include_directories(test_ui_motion PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
+# The hierarchy/selection visual suite: geometry, typography, painter parity
+# and the small expansion keyboard contract, all over the headless r2d stub.
+ws_add_test(ui_tree
+  SOURCES tests/test_ui_tree.cpp
+          tests/ui_gui_r2d_stub.cpp
+          src/text/font.cpp
+          src/text/stb_impl.cpp
+  LINK ws::ui_gui
+  DEPENDS stb)
+if(TARGET test_ui_tree)
+  target_include_directories(test_ui_tree PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
 # The P5 primitives suite (the ui-skin plan): the layered outline/shadow
 # pair and the stock adoption - the gui archive + the r2d stub, like
 # test_ui_gui. widget_detail.hpp's helpers (shadow_bounds, the pill

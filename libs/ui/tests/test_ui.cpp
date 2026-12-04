@@ -3335,6 +3335,241 @@ TEST_CASE("focus: nav_next/nav_previous queue moves resolved at end_frame") {
     CHECK(gui.is_focused(b));
 }
 
+TEST_CASE("focus: arrows choose strict spatial neighbors in all four directions") {
+    using namespace ws::ui::gui;
+    GuiContext gui;
+    const WidgetId origin = IdStack{}.id("origin");
+    const WidgetId right = IdStack{}.id("right");
+    const WidgetId down = IdStack{}.id("down");
+    const WidgetId left = IdStack{}.id("left");
+    const WidgetId up = IdStack{}.id("up");
+    const WidgetId ids[] = {origin, right, down, left, up};
+    const Rect rects[] = {{0.0f, 0.0f, 20.0f, 20.0f},
+                          {50.0f, 0.0f, 20.0f, 20.0f},
+                          {0.0f, 50.0f, 20.0f, 20.0f},
+                          {-50.0f, 0.0f, 20.0f, 20.0f},
+                          {0.0f, -50.0f, 20.0f, 20.0f}};
+
+    const auto frame = [&](int key, bool repeated = false) {
+        ws::input::InputFrame input = snap(500.0f, 500.0f);
+        if (repeated) {
+            input.key_repeated[static_cast<std::size_t>(key)] = true;
+        } else {
+            input.key_pressed[static_cast<std::size_t>(key)] = true;
+        }
+        gui.begin_frame(input);
+        gui.set_focus(origin);
+        for (int i = 0; i < 5; ++i) {
+            gui.register_focusable(ids[i]);
+            (void)gui.state(ids[i], rects[i]);
+        }
+        gui.end_frame();
+    };
+
+    frame(ws::input::keys::kRight);
+    CHECK(gui.is_focused(right));
+    frame(ws::input::keys::kDown);
+    CHECK(gui.is_focused(down));
+    frame(ws::input::keys::kLeft);
+    CHECK(gui.is_focused(left));
+    frame(ws::input::keys::kUp);
+    CHECK(gui.is_focused(up));
+
+    // OS repeats ride the same resolver; a consumed edge does not.
+    frame(ws::input::keys::kDown, true);
+    CHECK(gui.is_focused(down));
+    ws::input::InputFrame consumed = snap(500.0f, 500.0f);
+    consumed.key_pressed[ws::input::keys::kRight] = true;
+    gui.begin_frame(consumed);
+    gui.set_focus(origin);
+    for (int i = 0; i < 5; ++i) {
+        gui.register_focusable(ids[i]);
+        (void)gui.state(ids[i], rects[i]);
+    }
+    gui.consume_key(ws::input::keys::kRight);
+    gui.end_frame();
+    CHECK(gui.is_focused(origin));
+}
+
+TEST_CASE("focus: spatial scoring, ties and simultaneous keys are deterministic") {
+    using namespace ws::ui::gui;
+    GuiContext gui;
+    const WidgetId origin = IdStack{}.id("origin");
+    const WidgetId diagonal = IdStack{}.id("diagonal");
+    const WidgetId aligned = IdStack{}.id("aligned");
+    const WidgetId first_tie = IdStack{}.id("first_tie");
+    const WidgetId second_tie = IdStack{}.id("second_tie");
+
+    const auto scored_frame = [&](bool include_aligned) {
+        ws::input::InputFrame input = snap(500.0f, 500.0f);
+        input.key_pressed[ws::input::keys::kRight] = true;
+        gui.begin_frame(input);
+        gui.set_focus(origin);
+        gui.register_focusable(origin);
+        (void)gui.state(origin, {0.0f, 0.0f, 20.0f, 20.0f});
+        gui.register_focusable(diagonal);
+        (void)gui.state(diagonal, {10.0f, 40.0f, 20.0f, 20.0f});
+        if (include_aligned) {
+            gui.register_focusable(aligned);
+            (void)gui.state(aligned, {60.0f, 0.0f, 20.0f, 20.0f});
+        }
+        gui.end_frame();
+    };
+    scored_frame(true);
+    CHECK(gui.is_focused(aligned));  // 60^2 beats 10^2 + 4*40^2
+
+    const auto tie_frame = [&] {
+        ws::input::InputFrame input = snap(500.0f, 500.0f);
+        input.key_pressed[ws::input::keys::kRight] = true;
+        gui.begin_frame(input);
+        gui.set_focus(origin);
+        gui.register_focusable(origin);
+        (void)gui.state(origin, {0.0f, 0.0f, 20.0f, 20.0f});
+        gui.register_focusable(first_tie);
+        (void)gui.state(first_tie, {50.0f, 10.0f, 20.0f, 20.0f});
+        gui.register_focusable(second_tie);
+        (void)gui.state(second_tie, {50.0f, -10.0f, 20.0f, 20.0f});
+        gui.end_frame();
+    };
+    tie_frame();
+    CHECK(gui.is_focused(first_tie));  // exact score: registration order
+
+    // Up outranks Right when both arrive, and only one move resolves.
+    ws::input::InputFrame both = snap(500.0f, 500.0f);
+    both.key_pressed[ws::input::keys::kUp] = true;
+    both.key_pressed[ws::input::keys::kRight] = true;
+    gui.begin_frame(both);
+    gui.set_focus(origin);
+    gui.register_focusable(origin);
+    (void)gui.state(origin, {0.0f, 0.0f, 20.0f, 20.0f});
+    gui.register_focusable(first_tie);
+    (void)gui.state(first_tie, {50.0f, 0.0f, 20.0f, 20.0f});
+    gui.register_focusable(second_tie);
+    (void)gui.state(second_tie, {0.0f, -50.0f, 20.0f, 20.0f});
+    gui.end_frame();
+    CHECK(gui.is_focused(second_tie));
+}
+
+TEST_CASE("focus: spatial edges do not wrap; registration-only controls step") {
+    using namespace ws::ui::gui;
+    GuiContext gui;
+    const WidgetId a = IdStack{}.id("a");
+    const WidgetId b = IdStack{}.id("b");
+    const WidgetId c = IdStack{}.id("c");
+    const auto key_frame = [&](int key, bool geometry) {
+        ws::input::InputFrame input = snap(500.0f, 500.0f);
+        input.key_pressed[static_cast<std::size_t>(key)] = true;
+        gui.begin_frame(input);
+        gui.register_focusable(a);
+        gui.register_focusable(b);
+        gui.register_focusable(c);
+        if (geometry) {
+            (void)gui.state(a, {0.0f, 0.0f, 20.0f, 20.0f});
+            (void)gui.state(b, {50.0f, 0.0f, 20.0f, 20.0f});
+            (void)gui.state(c, {100.0f, 0.0f, 20.0f, 20.0f});
+        }
+        gui.end_frame();
+    };
+
+    // With no registered origin, forward enters first and backward last.
+    key_frame(ws::input::keys::kRight, true);
+    CHECK(gui.is_focused(a));
+    key_frame(ws::input::keys::kLeft, true);
+    CHECK(gui.is_focused(a));  // geometric edge: no wrap to c
+    gui.begin_frame(snap(500.0f, 500.0f));
+    gui.set_focus(kInvalidWidgetId);
+    gui.end_frame();
+    key_frame(ws::input::keys::kUp, true);
+    CHECK(gui.is_focused(c));
+    key_frame(ws::input::keys::kRight, true);
+    CHECK(gui.is_focused(c));
+
+    // A registration with no state() bounds retains linear reachability.
+    gui.begin_frame(snap(500.0f, 500.0f));
+    gui.set_focus(b);
+    gui.end_frame();
+    key_frame(ws::input::keys::kRight, false);
+    CHECK(gui.is_focused(c));
+    key_frame(ws::input::keys::kRight, false);
+    CHECK(gui.is_focused(a));  // the unknown-bounds fallback DOES wrap
+    key_frame(ws::input::keys::kLeft, false);
+    CHECK(gui.is_focused(c));
+
+    // A valid focus outside this frame's registrations is not empty focus:
+    // its virtualized owner must be able to pause until it walks again.
+    gui.begin_frame(snap(500.0f, 500.0f));
+    gui.set_focus(b);
+    gui.end_frame();
+    ws::input::InputFrame down = snap(500.0f, 500.0f);
+    down.key_pressed[ws::input::keys::kDown] = true;
+    gui.begin_frame(down);
+    gui.register_focusable(a);
+    (void)gui.state(a, {0.0f, 0.0f, 20.0f, 20.0f});
+    gui.register_focusable(c);
+    (void)gui.state(c, {100.0f, 0.0f, 20.0f, 20.0f});
+    gui.end_frame();
+    CHECK(gui.is_focused(b));
+}
+
+TEST_CASE("focus: spatial navigation skips disabled and veiled controls") {
+    using namespace ws::ui::gui;
+    GuiContext gui;
+    const WidgetId a = IdStack{}.id("a");
+    const WidgetId disabled = IdStack{}.id("disabled");
+    const WidgetId c = IdStack{}.id("c");
+    const Rect ra{0.0f, 0.0f, 20.0f, 20.0f};
+    const Rect rb{50.0f, 0.0f, 20.0f, 20.0f};
+    const Rect rc{100.0f, 0.0f, 20.0f, 20.0f};
+
+    ws::input::InputFrame right = snap(500.0f, 500.0f);
+    right.key_pressed[ws::input::keys::kRight] = true;
+    gui.begin_frame(right);
+    gui.set_focus(a);
+    gui.register_focusable(a);
+    (void)gui.state(a, ra);
+    (void)gui.state(disabled, rb, true);  // no focus registration
+    gui.register_focusable(c);
+    (void)gui.state(c, rc);
+    gui.end_frame();
+    CHECK(gui.is_focused(c));
+
+    // A modal rise stashes the current focus and refuses every base
+    // registration. On a loud closing frame, a surviving directional
+    // request wins over the quiet veil-lift restoration. With no origin,
+    // Left enters at the LAST registration, making a restore to `a` visible.
+    gui.begin_frame(snap(500.0f, 500.0f));
+    gui.set_focus(a);
+    gui.register_focusable(a);
+    (void)gui.state(a, ra);
+    gui.register_focusable(c);
+    (void)gui.state(c, rc);
+    gui.end_frame();
+
+    const WidgetId dialog = IdStack{}.id("dialog");
+    gui.begin_frame(snap(500.0f, 500.0f));
+    gui.begin_layer(Layer::modal);
+    gui.register_focusable(dialog);
+    (void)gui.state(dialog, {200.0f, 100.0f, 20.0f, 20.0f});
+    gui.end_layer();
+    gui.register_focusable(a);  // refused beneath the veil
+    (void)gui.state(a, ra);
+    gui.register_focusable(c);
+    (void)gui.state(c, rc);
+    gui.end_frame();
+    CHECK(!gui.is_focused(a));
+
+    ws::input::InputFrame left = snap(500.0f, 500.0f);
+    left.key_pressed[ws::input::keys::kLeft] = true;
+    gui.begin_frame(left);
+    gui.register_focusable(a);
+    (void)gui.state(a, ra);
+    gui.register_focusable(c);
+    (void)gui.state(c, rc);
+    gui.end_frame();
+    CHECK(gui.is_focused(c));
+    CHECK(!gui.is_focused(a));  // the stash did not overwrite the arrow
+}
+
 TEST_CASE("focus: registration past the cap degrades loudly, never crashes") {
     using namespace ws::ui::gui;
     GuiContext gui;
@@ -5923,6 +6158,87 @@ TEST_CASE("scroll: Tab lands the focus in view") {
     pass(snap(400.0f, 400.0f), clicked);
     pass(snap(60.0f, 48.0f, false, true, true), clicked);
     CHECK(clicked == 8);
+}
+
+TEST_CASE("scroll: direct focus reveals now; directional focus reveals next") {
+    using namespace ws::ui::gui;
+    GuiContext gui;
+    LayoutCursor layout;
+    bool values[11] = {};
+    bool pending_at_entry = false;
+    bool pending_after_set = false;
+    float offset = 0.0f;
+
+    const auto row_id = [](int row) {
+        IdStack ids;
+        ids.push("direct-list");
+        ids.push(row);
+        return ids.id("row");
+    };
+    IdStack scroll_ids;
+    scroll_ids.push("direct-list");
+    const WidgetId scroll_id = scroll_ids.internal_id("scroll");
+
+    const auto pass = [&](ws::input::InputFrame frame, bool set_focus,
+                          WidgetId target = kInvalidWidgetId) {
+        gui.begin_frame(frame);
+        pending_at_entry = gui.focus_into_view_pending();
+        (void)begin_scroll_panel(gui, layout, kDefaultChrome, "direct-list",
+                                 {0.0f, 0.0f, 200.0f, 100.0f});
+        if (set_focus) {
+            gui.set_focus(target);
+        }
+        pending_after_set = gui.focus_into_view_pending();
+        for (int i = 0; i < 11; ++i) {
+            gui.ids().push(i);
+            (void)checkbox(gui, layout, kDefaultChrome, "row",
+                           values[static_cast<std::size_t>(i)]);
+            gui.ids().pop();
+        }
+        end_scroll_panel(gui, layout, kDefaultChrome);
+        offset = gui.persistent_state<ScrollState>(scroll_id).offset;
+        gui.end_frame();
+    };
+
+    // set_focus before the row runs has no stale rectangle to use. The
+    // destination latches its own bounds later in this SAME frame, and
+    // the panel clamps the resulting reveal to its measured maximum.
+    pass(snap(400.0f, 400.0f), true, row_id(10));
+    CHECK(gui.is_focused(row_id(10)));
+    CHECK(pending_after_set);
+    const float max_offset =
+        gui.persistent_state<ScrollState>(scroll_id).max_offset;
+    CHECK(max_offset > 0.0f);
+    CHECK(offset == doctest::Approx(max_offset));
+
+    // Reselecting the same id and clearing focus request no reveal.
+    pass(snap(400.0f, 400.0f), true, row_id(10));
+    CHECK(!pending_at_entry);
+    CHECK(!pending_after_set);
+    CHECK(offset == doctest::Approx(max_offset));
+    pass(snap(400.0f, 400.0f), true);
+    CHECK(!pending_after_set);
+    CHECK(!gui.is_focused(row_id(10)));
+
+    // Start from the top so row 8 is BELOW the viewport: its direct
+    // reveal bottom-aligns it rather than taking the upward-reveal path.
+    gui.persistent_state<ScrollState>(scroll_id).offset = 0.0f;
+    pass(snap(400.0f, 400.0f), true, row_id(8));
+    CHECK(pending_after_set);
+    CHECK(offset > 0.0f);
+    CHECK(offset < max_offset);
+
+    // Down resolves after the rows have run and queues, rather than
+    // immediately spending, the reveal. The following idle frame sees
+    // the request and pulls the previously offscreen row 9 into view.
+    ws::input::InputFrame down = snap(400.0f, 400.0f);
+    down.key_pressed[ws::input::keys::kDown] = true;
+    pass(down, false);
+    CHECK(gui.is_focused(row_id(9)));
+    const float landing_offset = offset;
+    pass(snap(400.0f, 400.0f), false);
+    CHECK(pending_at_entry);
+    CHECK(offset > landing_offset);
 }
 
 TEST_CASE("scroll: a bounds-too-small viewport is empty and inert") {
@@ -11836,7 +12152,10 @@ TEST_CASE("the basic-row pairs record the widgets' output byte for byte") {
         const auto split = record([&](GuiContext& gui, LayoutCursor& layout) {
             const WidgetId id = gui.ids().id("row");
             const Rect rect = layout.next(300.0f, theme.control_height);
-            const SelectableResult result = selectable_behavior(gui, id, rect);
+            SelectableResult result = selectable_behavior(gui, id, rect);
+            fold_hover_t(gui, id, result, theme);
+            result.selection_t = gui.animate_toward(
+                id, true ? 1.0f : 0.0f, motion_duration(theme));
             selectable_draw(rect, result, theme, "row", true);
             split_picked = result.clicked;
         }, quiet);
@@ -11855,13 +12174,35 @@ TEST_CASE("the basic-row pairs record the widgets' output byte for byte") {
         const auto split = record([&](GuiContext& gui, LayoutCursor& layout) {
             const WidgetId id = gui.ids().id("row");
             const Rect rect = layout.next(300.0f, theme.control_height);
-            const SelectableResult result = selectable_behavior(gui, id, rect);
+            SelectableResult result = selectable_behavior(gui, id, rect);
+            fold_hover_t(gui, id, result, theme);
+            result.selection_t = gui.animate_toward(
+                id, true ? 1.0f : 0.0f, motion_duration(theme));
             selectable_draw(rect, result, theme, "row", true);
             split_picked = result.clicked;
         }, tap);
         identical(stock, split);
         CHECK(stock_picked);
         CHECK(split_picked);
+    }
+
+    // tree_node, the quiet frame with the leaf SELECTED: the full-row face
+    // and the accent edge ride both draws, sharing the selection traveler.
+    {
+        const auto stock = record([&](GuiContext& gui, LayoutCursor& layout) {
+            (void)tree_node(gui, layout, theme, "leaf", 1, true);
+        }, quiet);
+        const auto split = record([&](GuiContext& gui, LayoutCursor& layout) {
+            const WidgetId id = gui.ids().id("leaf");
+            const Rect rect = layout.next(300.0f, theme.control_height);
+            TreeNodeResult result =
+                tree_node_behavior(gui, id, rect, 1, true);
+            fold_hover_t(gui, id, result, theme);
+            result.selection_t = gui.animate_toward(
+                id, true ? 1.0f : 0.0f, motion_duration(theme));
+            tree_node_draw(rect, result, theme, "leaf");
+        }, quiet);
+        identical(stock, split);
     }
 
     // spinner on a busy frame: the clock is the behavior's, the dots

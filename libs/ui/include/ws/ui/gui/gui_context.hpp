@@ -159,9 +159,12 @@ public:
     // the claim it just took. Each pointer's resolved hot
     // becomes hot_prev: the settled hover next frame's hit tests report.
     // Tab moves queued this frame resolve here, against the frame's full
-    // registration list; and a veil that lifts this frame hands the focus
-    // back to what it displaced - but only on a quiet frame: a press or
-    // a Tab move keeps the focus it earned.
+    // registration list; unconsumed arrows then resolve spatially over the
+    // same registrations (including OS repeat, so held arrows keep walking).
+    // A veil that lifts this frame hands the focus back to what it displaced
+    // only on a quiet frame: a press or keyboard navigation keeps the focus
+    // it earned. Disabled hover-only claims also settle here for next frame,
+    // yielding to every live hot claim and never becoming press or focus.
     void end_frame();
 
     // --- motion: the one helper, the one want (P4) -------------------------
@@ -176,6 +179,19 @@ public:
     // persistent side tables - swept like any other state, bounded by
     // the same rules. The first call ever starts from 0.0f.
     float animate_toward(WidgetId id, float target, float duration);
+    // The hover fold's own traveler: the same settle as animate_toward,
+    // but keyed to a DIFFERENT side-table type. fold_hover_t is its only
+    // caller. The type split is load-bearing, not cosmetic: a citizen
+    // that folds hover AND a second value of its own (a selected row's
+    // selection face, the toggle's knob position, a tab's accent) needs
+    // two floats under one id, and one float per (Travel, id) would make
+    // the two folds trade the same slot every frame - each pulling the
+    // float toward its own target, so BOTH settle part-way and neither
+    // ever reaches 1.0. (Measured: a selected selectable rested at ~62%
+    // of its face, not the full control_bg, because hover pulled toward
+    // 0 while selection pulled toward 1.) Distinct types give each its
+    // own float, exactly as the comment above Travel spells out.
+    float hover_toward(WidgetId id, float target, float duration);
     // Zeroes the animate_toward traveler under `id` - the overlay
     // scopes' fresh-open fade restart, spelled as the ONE entry it
     // touches. clear_persistent_state(id) used to do this job, but it
@@ -368,9 +384,10 @@ public:
     // blocks them exactly as it blocks hit_test's claims.
     bool claims_open() const;
 
-    // Tab's scroll-into-view: end_frame's Tab resolution (and the
-    // veil-lift focus restore, and set_focus) raise this for exactly
-    // the frame the newly focused widget runs in, and the scroll panel
+    // Keyboard scroll-into-view: end_frame's Tab/directional resolution
+    // (and the veil-lift focus restore) queue this for the next frame;
+    // set_focus raises the live request directly. It lasts exactly the
+    // frame the newly focused widget runs in, and the scroll panel
     // whose column contains the widget shifts its offset to pull it
     // into the viewport (end_scroll_panel's rule). The observability
     // spelling, for apps and tests.
@@ -418,12 +435,15 @@ public:
     // state() is the focus-and-face half over hit_test: it runs exactly
     // ONE hit_test (never a second path) and hands back its answer plus
     // the WidgetState derived off it. `disabled` short-circuits BEFORE
-    // hit_test: a disabled widget claims nothing - no hover, no hot, no
-    // press, so another widget under the same pointer may claim it - and
-    // a focused widget that goes disabled drops the focus (it cannot
-    // hold what it cannot use). The ambient begin_disabled scope joins
-    // the parameter - either locks the widget - and either way the id
-    // skips the frame's duplicate census (it never reaches hit_test).
+    // hit_test: a disabled widget claims no hot, press or focus, so
+    // another widget under the same pointer may claim it - and a focused
+    // widget that goes disabled drops the focus. Its clipped visual rect
+    // instead joins the separate hover-only explanation lane: after one
+    // settle frame, and only while no live widget owns the pointer,
+    // result.hit.hovered can report that fallback while result.state stays
+    // Disabled. The ambient begin_disabled scope joins the parameter -
+    // either locks the widget - and either way the id skips the frame's
+    // duplicate census (it never reaches hit_test).
     //
     // Focus is the keyboard's hot - a third concept beside hot (under
     // the pointer) and active (being pressed): focused means RECEIVES
@@ -448,7 +468,9 @@ public:
     // --- keyboard focus ---
     // Registers `id` as focusable THIS frame, in call order - the frame's
     // Tab order. Widgets call it during the frame, BEFORE their state()
-    // (a press's focus claim reads the registration). Three refusals:
+    // (a press's focus claim reads the registration, and state() supplies
+    // the plain layout bounds used by directional navigation). An entry
+    // whose state() never runs stays Tab-only. Three refusals:
     // kInvalidWidgetId (the sentinel is never focusable) and ids past
     // the registration cap drop with one warn per process; the other two
     // are silent because they are routine - a widget inside a
@@ -463,12 +485,22 @@ public:
     bool is_focused(WidgetId id) const;
     // Moves the keyboard focus to `id` - kInvalidWidgetId clears it. No
     // registration check: focus is just the id; the next press-elsewhere
-    // or Tab move applies the rules.
+    // or Tab move applies the rules. A changed, valid id requests reveal
+    // in THIS frame; clearing or reselecting the same id does not. Bounds
+    // from a target that already ran are reused, otherwise its state()
+    // latches them later in the frame.
     void set_focus(WidgetId id);
     // Queue a focus move to the next / previous focusable in this
     // frame's registration order (wrapping). Resolved at end_frame
     // against the full registration list - Tab and Shift+Tab queue the
-    // same moves. Calls accumulate within a frame.
+    // same moves. Calls accumulate within a frame. Unconsumed arrow
+    // presses/repeats then choose a spatial neighbor by center direction
+    // and weighted primary/orthogonal distance, with registration order
+    // breaking exact ties. Arrows do not wrap at geometric edges; from empty
+    // focus, Down/Right enters first and Up/Left enters last. A valid focused
+    // id absent from the current registrations stays put (a virtualized owner
+    // may still be holding it); a registered origin without bounds falls back
+    // to a wrapping registration-order step.
     void nav_next();
     void nav_previous();
 
@@ -607,6 +639,13 @@ public:
     // returns that very sentinel when nothing is hot; an unknown pointer
     // answers false the same way.
     bool is_hot(WidgetId id, ws::input::PointerId pointer = ws::input::kMousePointerId) const;
+    // The mouse's settled DISABLED-widget explanation hover. This is a
+    // fallback lane, never hot/active/focus: it must have won last frame,
+    // still be inside a current clipped registration, and have no live hot
+    // claimant or cancellation. The stored stratum is also modal-gated, so
+    // a veil kills a stale settle immediately. Touch never answers through
+    // this mouse-spelled query. Used by tooltip_delayed alongside is_hot.
+    bool hover_only_settled(WidgetId id) const;
     bool is_active(WidgetId id, ws::input::PointerId pointer = ws::input::kMousePointerId) const;
     // The pointer owning a press on `id` right now, ws::input::kNoPointer when none.
     // Lowest slot wins - deterministic, and the mouse outranks touches, so
@@ -719,6 +758,10 @@ private:
         WidgetId hot_prev = kInvalidWidgetId;  // last frame's FINAL hot: the
                                                 // settled hover this frame
                                                 // reports
+        // Last frame's disabled explanation winner and its stratum. This
+        // fallback never feeds the hot/active/focus lanes above.
+        WidgetId hover_only_prev = kInvalidWidgetId;
+        std::uint32_t hover_only_layer = 0;
         WidgetId active = kInvalidWidgetId;   // the press owner (carries)
         std::uint32_t active_layer = 0;       // the stratum that claimed it
         bool active_fresh = false;  // claimed THIS frame: a strictly higher
@@ -758,13 +801,31 @@ private:
     // the Tab edges end_frame reads itself), resolved as one net move
     // against the frame's registrations at end_frame.
     int pending_nav_ = 0;
-    // The frame's focusables in registration order - the Tab order.
-    // Fixed like the hit-test census: registration is a handful of
-    // pushes per frame, and the cap degrades loudly (a warn per process)
-    // rather than allocating mid-frame.
+    // The frame's focusables in registration order - the Tab order. state()
+    // fills the plain, unpadded and unclipped layout bounds after the
+    // matching registration; unknown-bounds entries remain Tab-only in
+    // spatial navigation. Fixed like the hit-test census: the cap degrades
+    // loudly (a warn per process) rather than allocating mid-frame.
+    struct FocusableEntry {
+        WidgetId id = kInvalidWidgetId;
+        Rect bounds{};
+        bool bounds_known = false;
+    };
     static constexpr int kMaxFocusables = 128;
-    std::array<WidgetId, kMaxFocusables> focusables_{};
+    std::array<FocusableEntry, kMaxFocusables> focusables_{};
     int focusable_count_ = 0;
+
+    // Disabled widgets' per-frame explanation claims. They never enter the
+    // hit census or pointer hot/active lanes. end_frame arbitrates them per
+    // pointer into PointerTrack::hover_only_prev for next-frame reporting.
+    struct HoverOnlyClaim {
+        WidgetId id = kInvalidWidgetId;
+        Rect bounds{};  // plain visual bounds intersected with the hit clip
+        std::uint32_t layer = 0;
+    };
+    static constexpr int kMaxHoverOnly = 128;
+    std::array<HoverOnlyClaim, kMaxHoverOnly> hover_only_claims_{};
+    int hover_only_count_ = 0;
     // The focus the modal veil displaced, stashed at the veil's GENUINE
     // rise - the frame it first appears; a continuing modal re-opens
     // its scope every frame and must not re-stash what the dialog's own

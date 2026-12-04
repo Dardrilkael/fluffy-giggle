@@ -82,7 +82,9 @@ struct WidgetPaint {
     // animation spoke" - the look snaps to the state's own face, the
     // exact pre-P4 behavior; hand-built results and
     // animation-disabled themes both land there. The behavior folds it
-    // from animate_toward; a custom painter reads it to blend its own.
+    // from hover_toward (its own side-table type, so it never collides
+    // with a widget's own traveler under the same id); a custom painter
+    // reads it to blend its own.
     float hover_t = -1.0f;
 };
 
@@ -307,12 +309,13 @@ void collapsing_header_draw(const Rect& rect,
 // is the CALLER'S to keep (`selected` is display state the row reads
 // and never writes, so a click on the already-selected row still
 // reports true, unlike a radio - multi-select lists build on exactly
-// that). The selected row wears a 3-px accent bar down its left edge
-// (the v1 look, a hardcoded pixel like the separator's 2); an idle
-// unselected row draws NO face at all - the bare list look - while
-// hover, press and the disabled scope take the usual faces. The label
-// draws left-aligned past the bar's room, so selected and unselected
-// rows align. A negative `width` fills the rest of the line (the
+// that). The selected row wears a rounded control_bg face and a 3-px
+// accent bar down its left edge; the composed widget fades both with
+// the theme's motion settings. An idle unselected row draws NO face at
+// all - the bare list look - while hover, press and the disabled scope
+// take the usual faces, including over a selection. The label draws
+// left-aligned past the bar's room, so selected and unselected rows
+// align. A negative `width` fills the rest of the line (the
 // default - list rows want their container's width). The trailing
 // `disabled` parameter is the begin_disabled lock on this one row: the
 // dead face, no claim, no focus - Tab walks past it.
@@ -324,6 +327,7 @@ bool selectable(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
 // the selection stays the caller's to write; the draw reads it.
 struct SelectableResult : WidgetPaint {
     bool clicked = false;  // a full click or Enter/Space this frame
+    float selection_t = -1.0f;  // negative snaps to `selected`
 };
 
 SelectableResult selectable_behavior(GuiContext& gui, WidgetId id,
@@ -333,12 +337,40 @@ void selectable_draw(const Rect& rect, const SelectableResult& result,
                      const ChromeTheme& theme, const char* label,
                      bool selected);
 
+// A flat visible-row tree primitive. The caller emits rows in preorder,
+// owns selection and expansion, and gates descendants on each branch's
+// `open`. `depth` is zero-based; null `open` is a leaf. True reports a
+// full click or Enter/Space, which also toggles a branch. Focused
+// branches open/close on Right/Left; Up/Down use normal focus navigation.
+bool tree_node(GuiContext& gui, LayoutCursor& layout,
+               const ChromeTheme& theme, const char* label, int depth,
+               bool selected, bool* open = nullptr, float width = -1.0f,
+               bool disabled = false);
+
+struct TreeNodeResult : WidgetPaint {
+    bool clicked = false;       // pointer or Enter/Space activation
+    bool toggled = false;       // branch expansion changed this frame
+    int depth = 0;              // paint-ready, clamped at zero
+    bool branch = false;        // false leaves reserve the marker slot
+    bool open = false;
+    bool selected = false;
+    float selection_t = -1.0f;  // negative snaps to `selected`
+};
+
+TreeNodeResult tree_node_behavior(GuiContext& gui, WidgetId id,
+                                  const Rect& rect, int depth, bool selected,
+                                  bool* open = nullptr, bool disabled = false,
+                                  const HitShape& hit_shape = {});
+void tree_node_draw(const Rect& rect, const TreeNodeResult& result,
+                    const ChromeTheme& theme, const char* label);
+
 // A horizontal slider, click-to-set AND drag: a press inside the track
 // jumps the value to the pointer and tracks it while held; the value
-// clamps to [min, max]. True on the frame the value moved. The track is
-// control_height tall (rail, min-to-handle fill, handle; rail and fill
-// rounded by theme.corner_radius); the label bar draws right-aligned over
-// it. Sliders take the keyboard too: the row registers focusable, the
+// clamps to [min, max]. True on the frame the value moved. A thin,
+// centered pill rail carries the min-to-handle fill and a rounded grip;
+// the grip responds to hover/press and the focus ring follows the rail.
+// The label bar draws right-aligned over it. Sliders take the keyboard
+// too: the row registers focusable, the
 // focused row wears the ring, and the arrows step the focused slider -
 // 1% of the range per press (slider_int: 1), clamped to [min, max],
 // reported as changed only on a real move. Inside a begin_disabled
@@ -874,14 +906,16 @@ bool begin_tooltip(GuiContext& gui, LayoutCursor& layout,
 // Closes the tooltip scope. Drop-safe through the layer, like end_popup.
 void end_tooltip(GuiContext& gui, LayoutCursor& layout);
 
-// The tooltip delay: true once the pointer has rested on the widget
-// whose id this is - the hovered widget's own id, is_hot's spelling -
-// for theme.tooltip_delay seconds; false again the frame it leaves.
-// The accumulated rest lives in the persistent state under the id, so
-// a re-hover starts from zero and a flickering hover (an overlapped
-// row) never reaches the threshold. Gate a begin_tooltip scope with
-// it; under a raised modal veil the widget beneath cannot be hot at
-// all, so the delay needs no gate of its own.
+// The tooltip delay: true once the mouse has rested on the widget whose
+// id this is for theme.tooltip_delay seconds; false again the frame it
+// leaves. Enabled widgets bank from the live hot lane. Disabled widgets
+// use the separate hover-only fallback: it settles one frame later, only
+// where no enabled widget claims the pointer, and never enables focus,
+// presses or clicks. Touch does not bank hover time. The accumulated rest
+// lives in the persistent state under the id, so a re-hover starts from
+// zero and a flickering hover (an overlapped row) never reaches the
+// threshold. Gate a begin_tooltip scope with it; clipping, cancellation
+// and a raised modal veil stop the fallback immediately.
 bool tooltip_delayed(GuiContext& gui, WidgetId id, const ChromeTheme& theme);
 
 // The one-line tooltip: the whole hover-to-hint pattern folded into
@@ -1018,10 +1052,13 @@ void combo_draw(const Rect& rect, const ComboResult& result,
 // inert - nothing to edit, nothing to place. `width` lays the row
 // like a button's (negative = fill the line). The trailing `disabled`
 // parameter locks the field - the dead face, no caret, no focus, no
-// keys - the begin_disabled lock without the scope.
+// keys - the begin_disabled lock without the scope. `vertical_keys` keeps
+// the single-line Up/Down -> Home/End mapping by default; pass false when
+// the surrounding control owns vertical navigation (the command palette).
 bool text_input(GuiContext& gui, LayoutCursor& layout,
                 const ChromeTheme& theme, const char* label, char* buf,
-                int capacity, float width = -1.0f, bool disabled = false);
+                int capacity, float width = -1.0f, bool disabled = false,
+                bool vertical_keys = true);
 
 // --- the text field's split halves -------------------------------------------
 // The field's behavior/draw seam, public for the custom text field:

@@ -327,6 +327,12 @@ TextEditorResult text_editor_behavior(GuiContext& gui, WidgetId id,
             state.goal_x = -1.0f;  // a horizontal move or edit re-derives
         }
     }
+    // The shared cluster owns horizontal arrows; the editor's own vertical
+    // walk owns Up/Down. Spend all four here as well so active composition
+    // and document boundaries cannot leak an edge into spatial navigation.
+    if (can_edit) {
+        consume_text_arrows(gui, true);
+    }
 
     // The app's submit chord: Ctrl+Enter passes through untouched (the
     // editor's Enter breaks lines; an app that wants send-on-a-chord

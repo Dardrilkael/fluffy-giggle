@@ -102,60 +102,82 @@ SliderResult slider_behavior(GuiContext& gui, WidgetId id, const Rect& rect,
             result.changed = true;
         }
     }
+    // A clamped step still owns the key: adjustment and global focus
+    // navigation must never consume the same press or repeat.
+    if (result.focused) {
+        gui.consume_key(ws::input::keys::kLeft);
+        gui.consume_key(ws::input::keys::kRight);
+    }
     return result;
 }
 
 void slider_draw(const Rect& rect, const SliderResult& result,
                  const ChromeTheme& theme, const char* label, float value,
                  float min, float max) {
-    // The rail: a half-height strip down the middle of the row, wearing
-    // the same faces a button wears, ends rounded by the theme.
+    // A quiet, centered pill rail: the track is visual chrome, not a
+    // second full-height button. Static rail geometry snaps to pixels;
+    // the value-driven handle and fill stay continuous.
     const std::uint32_t face = control_face_of(result, theme);
-    const float rail_height = rect.height * 0.5f;
+    const float rail_height = std::max(3.0f, theme.control_height * 0.20f);
     const float rail_y = rect.y + (rect.height - rail_height) * 0.5f;
+    const Rect rail = snap_rect({rect.x, rail_y, rect.width, rail_height});
 
     // The focus ring: the on-accent as a 1px outline behind the RAIL -
     // the body the slider paints - not the row, whose area above and
     // below the rail is exposed: the ring draw is solid, masked to an
     // outline by the body, and a row-sized ring would read as the whole
     // slider going green the moment a click lands focus on it.
-    ring_draw(result.focused, {rect.x, rail_y, rect.width, rail_height},
-              theme);
+    ring_draw(result.focused, rail, theme, rail.height * 0.5f);
 
     // The disabled look: the dead face for the rail, the fill, the
     // handle and the label dimmed through the one helper - 1.0 is the
     // identity for the live states.
     const float dim_by = dim_factor(result.state, theme);
 
-    r2d::draw_rounded_quad(rect.x, rail_y, rect.width, rail_height,
-                           theme.corner_radius, face);
+    r2d::draw_rounded_quad(rail.x, rail.y, rail.width, rail.height,
+                           rail.height * 0.5f, face);
 
     // The handle position reflects the VALUE (the state), not the pointer:
     // an out-of-range caller value just parks the handle at its edge.
     // span <= 0 parks it at the left rather than dividing by zero.
     const float span = max - min;
     const float t = span > 0.0f ? (value - min) / span : 0.0f;
-    const float handle_width = theme.slider_handle_width;
+    const float handle_width =
+        std::min(rect.width, std::max(0.0f, theme.slider_handle_width));
     const float travel = std::max(0.0f, rect.width - handle_width);
     const float handle_x =
         rect.x + std::min(std::max(t, 0.0f), 1.0f) * travel;
+    const float handle_height =
+        std::min(rect.height,
+                 std::max(handle_width + 2.0f, theme.control_height * 0.62f));
+    const float handle_y =
+        snap_v(rect.y + (rect.height - handle_height) * 0.5f);
+    const float handle_center = handle_x + handle_width * 0.5f;
 
-    // The fill: rail left edge to the handle, in the on-accent - rounded
-    // to match the rail's left end. Its exposed sides inset a hard 1 px
-    // (a literal like the focus ring's 1): the SDF shades a half-pixel
-    // antialiasing ramp past the ideal edge, and a fill flush with the
-    // rail paints that ramp on the rail's own outline - the accent
-    // reading as escaped from the track. The right end keeps the flush
-    // edge; it hides under the handle, which is full height and opaque.
-    const float fill_w = handle_x - rect.x - 1.0f;
-    if (fill_w > 0.0f) {
-        r2d::draw_rounded_quad(rect.x + 1.0f, rail_y + 1.0f, fill_w,
-                               rail_height - 2.0f, theme.corner_radius,
+    // The accent reaches the handle's visual center, so the filled and
+    // empty portions meet under the grip rather than at its left edge.
+    const float inset = std::min(1.0f, rail.height * 0.2f);
+    const float fill_x = rail.x + inset;
+    const float fill_w = std::min(std::max(handle_center - fill_x, 0.0f),
+                                  std::max(0.0f, rail.x + rail.width - fill_x));
+    if (fill_w > 0.0f && rail.height > 2.0f * inset) {
+        r2d::draw_rounded_quad(fill_x, rail.y + inset, fill_w,
+                               rail.height - 2.0f * inset,
+                               (rail.height - 2.0f * inset) * 0.5f,
                                dim(theme.control_on, dim_by));
     }
-    // The handle itself: full control height, over rail and fill.
-    r2d::draw_quad(handle_x, rect.y, handle_width, rect.height,
-                   dim(theme.text, dim_by));
+
+    std::uint32_t handle_color = theme.text;
+    if (result.state == WidgetState::Pressed) {
+        handle_color = theme.control_pressed;
+    } else if (result.state == WidgetState::Hovered) {
+        handle_color = theme.accent_hover;
+    }
+    if (handle_width > 0.0f && handle_height > 0.0f) {
+        r2d::draw_rounded_quad(handle_x, handle_y, handle_width, handle_height,
+                               std::min(handle_width, handle_height) * 0.5f,
+                               dim(handle_color, dim_by));
+    }
 
     // The label, right-aligned over the rail: fitted to the width minus
     // two insets (one each side of the label). A "##" suffix never
@@ -248,6 +270,10 @@ DragFloatResult drag_float_behavior(GuiContext& gui, WidgetId id,
             value = next;
             result.changed = true;
         }
+    }
+    if (result.focused) {
+        gui.consume_key(ws::input::keys::kLeft);
+        gui.consume_key(ws::input::keys::kRight);
     }
     return result;
 }

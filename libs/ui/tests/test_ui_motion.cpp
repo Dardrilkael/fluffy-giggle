@@ -359,3 +359,129 @@ TEST_CASE("a tooltip's fresh-open fade reset never eats the hover clock") {
     CHECK(fired_on[0] == 3);
     CHECK(fired_on.back() == 6);
 }
+
+TEST_CASE("selection fades on the frame clock and snaps with motion off") {
+    GuiContext gui;
+    LayoutCursor layout;
+    const auto row = [&](const ws::ui::gui::ChromeTheme& theme, float dt) {
+        ws::ui::gui_test::stub.reset();
+        gui.begin_frame(snap(-100.0f, -100.0f, dt));
+        (void)ws::ui::gui::begin_panel(gui, layout, theme, "board",
+                                       {0.0f, 0.0f, 200.0f, 100.0f});
+        (void)ws::ui::gui::selectable(gui, layout, theme, "picked", true);
+        ws::ui::gui::end_panel(gui, layout);
+        gui.end_frame();
+    };
+
+    // With motion enabled but a frozen clock, selection begins transparent
+    // and owes another frame. Only the panel's two outline quads are round.
+    row(kDefaultChrome, 0.0f);
+    CHECK(ws::ui::gui_test::stub.rounded == 2);
+    CHECK(gui.wants_redraw());
+
+    // The same widget under reduced motion is at its exact selected face
+    // immediately: panel outline pair + one selected body, no redraw owed.
+    ws::ui::gui::ChromeTheme still = kDefaultChrome;
+    still.anim_enabled = false;
+    gui.clear_persistent_state();
+    row(still, 0.0f);
+    CHECK(ws::ui::gui_test::stub.rounded == 3);
+    CHECK(ws::ui::gui_test::stub.last_rounded_color == still.control_bg);
+    CHECK(!gui.wants_redraw());
+
+    // Tree rows ride the identical selection traveler.
+    gui.clear_persistent_state();
+    ws::ui::gui_test::stub.reset();
+    gui.begin_frame(snap(-100.0f, -100.0f, 0.0f));
+    (void)ws::ui::gui::begin_panel(gui, layout, kDefaultChrome, "board",
+                                   {0.0f, 0.0f, 200.0f, 100.0f});
+    (void)ws::ui::gui::tree_node(gui, layout, kDefaultChrome, "leaf", 0, true);
+    ws::ui::gui::end_panel(gui, layout);
+    gui.end_frame();
+    CHECK(ws::ui::gui_test::stub.rounded == 2);
+    CHECK(gui.wants_redraw());
+}
+
+// The regression the two tests above CANNOT see: both drive dt = 0, where
+// every traveler freezes at 0.0 and the collision below is invisible. Only
+// a live clock pulls the two folds apart - and only then did the shared
+// slot show. A selected selectable once rested its face at ~62% of
+// control_bg instead of the full face, because fold_hover_t pulled the
+// ONE float toward 0 (the pointer was far away) while the selection fold
+// pulled the same float toward 1; the per-frame map settles at 1/(2-s)
+// per unit step, so both stopped short. The face traveler now keys its own
+// side-table type (HoverTravel), so the two floats never meet.
+TEST_CASE("a selected selectable reaches its FULL selected face on a live clock") {
+    GuiContext gui;
+    LayoutCursor layout;
+    const auto row = [&](float dt) {
+        ws::ui::gui_test::stub.reset();
+        gui.begin_frame(snap(-100.0f, -100.0f, dt));
+        (void)ws::ui::gui::begin_panel(gui, layout, kDefaultChrome, "board",
+                                       {0.0f, 0.0f, 200.0f, 100.0f});
+        (void)ws::ui::gui::selectable(gui, layout, kDefaultChrome, "picked",
+                                      true);
+        ws::ui::gui::end_panel(gui, layout);
+        gui.end_frame();
+    };
+
+    // Sixty frames at 16.7ms with the pointer far away: hover pulls
+    // toward 0, selection toward 1, each on its own float.
+    for (int frame = 0; frame < 60; ++frame) {
+        row(1.0f / 60.0f);
+    }
+    // The selection landed EXACTLY: the panel outline pair plus one
+    // selected body whose color is byte-exact control_bg (an alpha of
+    // ~0.62 - the old shared-slot settle - would be a different byte).
+    CHECK(ws::ui::gui_test::stub.rounded == 3);
+    CHECK(ws::ui::gui_test::stub.last_rounded_color == kDefaultChrome.control_bg);
+    CHECK(!gui.wants_redraw());
+
+    // Tree rows ride the identical pair.
+    gui.clear_persistent_state();
+    for (int frame = 0; frame < 60; ++frame) {
+        ws::ui::gui_test::stub.reset();
+        gui.begin_frame(snap(-100.0f, -100.0f, 1.0f / 60.0f));
+        (void)ws::ui::gui::begin_panel(gui, layout, kDefaultChrome, "board",
+                                       {0.0f, 0.0f, 200.0f, 100.0f});
+        (void)ws::ui::gui::tree_node(gui, layout, kDefaultChrome, "leaf", 0,
+                                     true);
+        ws::ui::gui::end_panel(gui, layout);
+        gui.end_frame();
+    }
+    CHECK(ws::ui::gui_test::stub.rounded == 3);
+    CHECK(ws::ui::gui_test::stub.last_rounded_color == kDefaultChrome.control_bg);
+    CHECK(!gui.wants_redraw());
+}
+
+// The direct proof at the context seam: one id, two travelers, two
+// floats. This is the smallest reproduction of the defect.
+TEST_CASE("hover_toward and animate_toward are separate floats under one id") {
+    GuiContext gui;
+    const WidgetId id = id_of("twin");
+    const float dt = 1.0f / 60.0f;
+    const float duration = kDefaultChrome.anim_duration;
+
+    float hover = -1.0f;
+    float selection = -1.0f;
+    for (int frame = 0; frame < 60; ++frame) {
+        gui.begin_frame(snap(-100.0f, -100.0f, dt));
+        hover = gui.hover_toward(id, 0.0f, duration);
+        selection = gui.animate_toward(id, 1.0f, duration);
+        gui.end_frame();
+        if (hover == 0.0f && selection == 1.0f) {
+            break;
+        }
+    }
+    CHECK(hover == 0.0f);        // the hover fold settled at its own target
+    CHECK(selection == 1.0f);    // ...and the widget's own at 1.0, not 0.62
+    CHECK(!gui.wants_redraw());  // both settled: nothing owed
+
+    // Hover's slot is its own: a second animate_toward under the same id
+    // still travels independently of the hover float.
+    gui.clear_persistent_state();
+    gui.begin_frame(snap(-100.0f, -100.0f, dt));
+    CHECK(gui.hover_toward(id, 1.0f, 0.0f) == 1.0f);  // INSTANT
+    CHECK(gui.animate_toward(id, 1.0f, duration) < 1.0f);  // still moving
+    gui.end_frame();
+}

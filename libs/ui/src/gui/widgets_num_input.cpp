@@ -382,6 +382,12 @@ NumInputResult input_num_behavior(GuiContext& gui, WidgetId id,
             }
         }
     }
+    // Up/Down are the stepper's cluster, including at a clamp or when a
+    // negative step refuses adjustment. Left/Right remain the caret's.
+    if (focused) {
+        gui.consume_key(ws::input::keys::kUp);
+        gui.consume_key(ws::input::keys::kDown);
+    }
     return out;
 }
 

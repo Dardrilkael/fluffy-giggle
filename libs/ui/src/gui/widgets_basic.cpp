@@ -190,31 +190,28 @@ void collapsing_header_draw(const Rect& rect,
     // label dimmed through the one helper.
     const float dim_by = dim_factor(result.state, theme);
 
-    // The row: the faces a button wears, rounded by the theme - the
-    // snapped rect (P6).
+    // The row: the faces a button wears, using the control-radius role.
     const std::uint32_t face = control_face(result.state, theme);
     const Rect snapped = snap_rect(rect);
     r2d::draw_rounded_quad(snapped.x, snapped.y, snapped.width,
-                           snapped.height, theme.corner_radius, face);
+                           snapped.height, theme.control_radius(), face);
 
-    // The marker (P6): the built-in chevrons through the icon mapping -
-    // right closed, down open, the accent open and the faint border
-    // closed exactly like the square's colors. The sentinel sprite
-    // (no font, no set) keeps the pre-icon square: today's look.
+    // Center the marker in the row rather than assuming the rect is one
+    // control high. The sentinel keeps the pre-icon square fallback.
     const float box = theme.control_height;
-    const float inset = std::max(theme.check_inset, theme.corner_radius);
+    const float inset = std::max(theme.check_inset, theme.control_radius());
     const float marker = box - 2.0f * inset;
     if (marker > 0.0f) {
         const std::uint32_t mark_color =
             open ? dim(theme.control_on, dim_by) : dim(theme.border, dim_by);
         const r2d::Sprite mark = icon_sprite_of(
             theme, open ? Icon::chevron_down : Icon::chevron_right);
+        const float marker_y = snap_v(rect.y + (rect.height - marker) * 0.5f);
         if (mark.page != 0) {
-            draw_icon(snapped.x + inset, snapped.y + inset, marker, mark,
-                      mark_color);
+            draw_icon(snapped.x + inset, marker_y, marker, mark, mark_color);
         } else {
-            r2d::draw_quad(snapped.x + inset, snapped.y + inset, marker,
-                           marker, mark_color);
+            r2d::draw_quad(snapped.x + inset, marker_y, marker, marker,
+                           mark_color);
         }
     }
 
@@ -228,7 +225,7 @@ void collapsing_header_draw(const Rect& rect,
                                           2.0f * theme.label_inset),
                  theme, scratch, sizeof(scratch));
     draw_label(rect.x + box + gap, rect.y, rect.height, fit,
-               dim(theme.text, dim_by), theme);
+               dim(theme.text, dim_by), theme, theme.font_strong);
 }
 
 bool selectable(GuiContext& gui, LayoutCursor& layout,
@@ -239,6 +236,9 @@ bool selectable(GuiContext& gui, LayoutCursor& layout,
     SelectableResult result =
         selectable_behavior(gui, row.id, row.rect, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    result.selection_t =
+        gui.animate_toward(row.id, selected ? 1.0f : 0.0f,
+                           motion_duration(theme));
     paint(theme, &WidgetPainters::selectable, &selectable_draw,
           row.rect, result, theme, label, selected);
     return result.clicked;
@@ -261,23 +261,29 @@ void selectable_draw(const Rect& rect, const SelectableResult& result,
                      bool selected) {
     // The focus ring: the on-accent as a 1px outline behind the row.
     // Skipped for degenerate rows.
-    ring_draw(result.focused, rect, theme);
+    ring_draw(result.focused, rect, theme, theme.control_radius());
 
     const float dim_by = dim_factor(result.state, theme);
+    const float selection_t = result.selection_t < 0.0f
+                                  ? (selected ? 1.0f : 0.0f)
+                                  : result.selection_t;
 
-    // The bare-list face: an unselected, unhovered row draws nothing at
-    // all - hover, press and the disabled scope take the usual faces.
-    if (const auto face = list_face_of(result, theme)) {
-        r2d::draw_rounded_quad(rect.x, rect.y, rect.width, rect.height,
-                               theme.corner_radius, *face);
+    // Selection is a quiet full-row face as well as the accent edge;
+    // hover, press and disabled still own their stronger live faces.
+    if (const auto face = selected_list_face_of(result, selection_t, theme)) {
+        const Rect snapped = snap_rect(rect);
+        r2d::draw_rounded_quad(snapped.x, snapped.y, snapped.width,
+                               snapped.height, theme.control_radius(), *face);
     }
 
-    // The selection marker: a 3-px accent bar down the row's left edge -
-    // the v1 look, a hardcoded pixel like the separator's 2. It rides
-    // every face (or the bare row), dimmed under the disabled scope.
-    if (selected && rect.width > 0.0f && rect.height > 0.0f) {
-        r2d::draw_quad(rect.x, rect.y, kSelectionBarWidth, rect.height,
-                       dim(theme.control_on, dim_by));
+    // The selection edge follows the same traveler, so toggling selection
+    // never leaves the face and its accent marker at different strengths.
+    const float amount = std::min(std::max(selection_t, 0.0f), 1.0f);
+    if (amount > 0.0f && rect.width > 0.0f && rect.height > 0.0f) {
+        const Rect snapped = snap_rect(rect);
+        r2d::draw_quad(snapped.x, snapped.y, kSelectionBarWidth,
+                       snapped.height,
+                       fade_alpha(dim(theme.control_on, dim_by), amount));
     }
 
     // The label, left-aligned past the bar's room (selected and

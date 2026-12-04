@@ -10,6 +10,8 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <ws/app/command.hpp>
+#include <ws/ui/gui/command_views.hpp>
 #include <ws/ui/gui/gui_context.hpp>
 #include <ws/ui/gui/theme.hpp>
 #include <ws/ui/gui/widgets.hpp>
@@ -20,6 +22,8 @@
 
 #include <array>
 #include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -60,12 +64,21 @@ TEST_CASE("an IME composition rides the line: preedit maps, the keyboard "
     TextInputState edit;
     const ws::ui::gui::Rect rect{0.0f, 0.0f, 176.0f, 24.0f};
     const ws::ui::gui::WidgetId id = gui.ids().id("ime-field");
+    bool ime_arrows_owned = false;
 
     const auto run = [&](InputFrame frame) -> TextInputResult {
         gui.begin_frame(frame);
         const TextInputResult out = ws::ui::gui::text_input_behavior(
             gui, id, rect, buf, static_cast<int>(sizeof buf), edit,
             kDefaultChrome);
+        if (gui.input().preedit.active) {
+            ime_arrows_owned = true;
+            for (const int key : {keys::kUp, keys::kDown, keys::kLeft,
+                                  keys::kRight}) {
+                ime_arrows_owned =
+                    ime_arrows_owned && !gui.key_pressed_or_repeated(key);
+            }
+        }
         gui.end_frame();
         return out;
     };
@@ -110,12 +123,16 @@ TEST_CASE("an IME composition rides the line: preedit maps, the keyboard "
     InputFrame ime_keys = snap(-100.0f, -100.0f);
     ime_keys.composition_update("c", 1, 1);
     ime_keys.key_pressed[static_cast<std::size_t>(keys::kLeft)] = true;
+    ime_keys.key_pressed[static_cast<std::size_t>(keys::kRight)] = true;
+    ime_keys.key_pressed[static_cast<std::size_t>(keys::kUp)] = true;
+    ime_keys.key_pressed[static_cast<std::size_t>(keys::kDown)] = true;
     ime_keys.key_pressed[static_cast<std::size_t>(keys::kBackspace)] = true;
     ime_keys.text_input = {'z'};
     const TextInputResult deferred = run(ime_keys);
     CHECK(!deferred.edited);
     CHECK(std::strcmp(buf, "ab") == 0);
     CHECK(edit.caret == 2);
+    CHECK(ime_arrows_owned);  // the IME's arrows cannot also move focus
     CHECK(std::strcmp(deferred.preedit_text, "c") == 0);
 
     // A multi-byte re-spell measures per CODEPOINT, clusters whole:
@@ -355,4 +372,255 @@ TEST_CASE("the IME rect seam forwards the focused field's bounds on change") {
         bare, bare.ids().id("bare"), rect, buf,
         static_cast<int>(sizeof buf), bare_edit, kDefaultChrome);
     bare.end_frame();
+}
+
+TEST_CASE("disabled explanations settle for the mouse without taking input") {
+    using namespace ws::ui::gui;
+    GuiContext gui;
+    ChromeTheme theme = kDefaultChrome;
+    theme.tooltip_delay = 0.25f;
+    const Rect rect{0.0f, 0.0f, 120.0f, 24.0f};
+    const WidgetId id = gui.ids().id("locked");
+    const WidgetId under_id = gui.ids().id("under");
+
+    // The first frame only chooses a winner; it banks no delay yet.
+    InputFrame frame = snap(20.0f, 12.0f);
+    frame.dt_seconds = 0.20f;
+    gui.begin_frame(frame);
+    ButtonResult locked = button_behavior(gui, id, rect, true);
+    CHECK(locked.state == WidgetState::Disabled);
+    CHECK(!locked.hit.hovered);
+    CHECK(!gui.hover_only_settled(id));
+    CHECK(!tooltip_delayed(gui, id, theme));
+    gui.end_frame();
+
+    // The second frame reports the settled fallback and starts the clock.
+    gui.begin_frame(frame);
+    locked = button_behavior(gui, id, rect, true);
+    CHECK(locked.state == WidgetState::Disabled);
+    CHECK(locked.hit.hovered);
+    CHECK(gui.hover_only_settled(id));
+    CHECK(!tooltip_delayed(gui, id, theme));  // 0.20 < 0.25
+    gui.end_frame();
+
+    frame.dt_seconds = 0.05f;
+    gui.begin_frame(frame);
+    locked = button_behavior(gui, id, rect, true);
+    CHECK(locked.hit.hovered);
+    CHECK(tooltip_delayed(gui, id, theme));
+    CHECK(!gui.is_hot(id));
+    CHECK(!gui.is_active(id));
+    CHECK(!gui.is_focused(id));
+    ws::ui::gui_test::stub.reset();
+    button_draw(rect, locked, theme, "locked");
+    CHECK(ws::ui::gui_test::stub.last_rounded_color == theme.control_disabled);
+    gui.end_frame();
+
+    // An enabled widget under the disabled one keeps the live lane. The
+    // explanation yields immediately and the press passes through.
+    InputFrame press = snap(20.0f, 12.0f, true, true);
+    press.dt_seconds = 0.05f;
+    gui.begin_frame(press);
+    const ButtonResult under_press = button_behavior(gui, under_id, rect);
+    locked = button_behavior(gui, id, rect, true);
+    CHECK(under_press.hit.pressed);
+    CHECK(!tooltip_delayed(gui, id, theme));
+    CHECK(!gui.hover_only_settled(id));
+    CHECK(!locked.hit.hovered);
+    CHECK(!locked.hit.pressed);
+    CHECK(!gui.is_active(id));
+    CHECK(!gui.is_focused(id));
+    gui.end_frame();
+
+    gui.begin_frame(snap(20.0f, 12.0f, false, false, true));
+    const ButtonResult under_release = button_behavior(gui, under_id, rect);
+    locked = button_behavior(gui, id, rect, true);
+    CHECK(under_release.clicked);
+    CHECK(!locked.clicked);
+    CHECK(!locked.hit.clicked);
+    CHECK(gui.is_focused(under_id));
+    CHECK(!gui.is_focused(id));
+    gui.end_frame();
+
+    // The live claimant also prevented a disabled winner from publishing,
+    // so removing it does not resurrect a stale settled hover.
+    gui.begin_frame(snap(20.0f, 12.0f));
+    locked = button_behavior(gui, id, rect, true);
+    CHECK(!locked.hit.hovered);
+    CHECK(!tooltip_delayed(gui, id, theme));
+    gui.end_frame();
+}
+
+TEST_CASE("disabled explanations arbitrate overlap by layer") {
+    using namespace ws::ui::gui;
+    GuiContext gui;
+    ChromeTheme theme = kDefaultChrome;
+    theme.tooltip_delay = 0.10f;
+    const Rect rect{0.0f, 0.0f, 120.0f, 24.0f};
+    const WidgetId low = gui.ids().id("low");
+    const WidgetId high = gui.ids().id("high");
+
+    const auto pass = [&](bool check_settled) {
+        InputFrame frame = snap(20.0f, 12.0f);
+        frame.dt_seconds = 0.10f;
+        gui.begin_frame(frame);
+        gui.begin_layer(Layer::popup);
+        const ButtonResult upper = button_behavior(gui, high, rect, true);
+        gui.end_layer();
+        const ButtonResult lower = button_behavior(gui, low, rect, true);
+        CHECK(!tooltip_delayed(gui, low, theme));
+        CHECK(tooltip_delayed(gui, high, theme) == check_settled);
+        CHECK(upper.hit.hovered == check_settled);
+        CHECK(!lower.hit.hovered);
+        gui.end_frame();
+    };
+    pass(false);  // the later base claim cannot outrank the popup claim
+    pass(true);
+}
+
+TEST_CASE("disabled explanations stop on clipping, veils and cancellation") {
+    using namespace ws::ui::gui;
+    GuiContext gui;
+    ChromeTheme theme = kDefaultChrome;
+    theme.tooltip_delay = 0.10f;
+    const Rect rect{0.0f, 0.0f, 120.0f, 24.0f};
+    const WidgetId id = gui.ids().id("locked");
+    ButtonResult locked;
+    bool ripe = false;
+
+    const auto pass = [&](InputFrame frame, bool clipped = false,
+                          bool modal = false, bool cancel = false) {
+        gui.begin_frame(frame);
+        if (cancel) {
+            gui.cancel_pointer(ws::input::kMousePointerId);
+        }
+        if (modal) {
+            gui.begin_layer(Layer::modal);
+            gui.end_layer();  // the base control below is now veiled
+        }
+        if (clipped) {
+            gui.push_hit_clip({0.0f, 0.0f, 10.0f, 24.0f});
+        }
+        locked = button_behavior(gui, id, rect, true);
+        ripe = tooltip_delayed(gui, id, theme);
+        if (clipped) {
+            gui.pop_hit_clip();
+        }
+        gui.end_frame();
+    };
+    InputFrame inside = snap(5.0f, 12.0f);
+    inside.dt_seconds = 0.10f;
+
+    pass(inside, true);
+    pass(inside, true);
+    CHECK(locked.hit.hovered);
+    CHECK(ripe);
+    pass(snap(20.0f, 12.0f), true);  // outside the visible fragment
+    CHECK(!locked.hit.hovered);
+    CHECK(!ripe);
+    pass(inside, true);
+    CHECK(!locked.hit.hovered);  // the clipped-out frame cleared the winner
+
+    pass(inside);
+    pass(inside);
+    REQUIRE(locked.hit.hovered);
+    pass(inside, false, true);
+    CHECK(!locked.hit.hovered);
+    CHECK(!ripe);
+    pass(inside);
+    CHECK(!locked.hit.hovered);  // no stale settle through the lifted veil
+
+    pass(inside);
+    pass(inside);
+    REQUIRE(locked.hit.hovered);
+    pass(inside, false, false, true);
+    CHECK(!locked.hit.hovered);
+    CHECK(!ripe);
+    pass(snap(5.0f, 12.0f, false, false, true));  // lift the cancelled press
+
+    pass(inside);
+    pass(inside);
+    REQUIRE(locked.hit.hovered);
+    InputFrame absent;
+    absent.dt_seconds = 0.10f;
+    pass(absent);
+    CHECK(!locked.hit.hovered);
+    CHECK(!ripe);
+
+    // A touch-only frame never grows hover, even after the disabled lane
+    // has seen the same finger for more than one frame.
+    GuiContext touches;
+    InputFrame touch;
+    touch.dt_seconds = 0.20f;
+    touch.touch_down(ws::input::PointerId{7}, 20.0f, 12.0f);
+    for (int i = 0; i < 2; ++i) {
+        touches.begin_frame(touch);
+        const ButtonResult finger =
+            button_behavior(touches, id, rect, true);
+        CHECK(!finger.hit.hovered);
+        CHECK(!touches.hover_only_settled(id));
+        CHECK(!tooltip_delayed(touches, id, theme));
+        touches.end_frame();
+    }
+}
+
+TEST_CASE("command palette arrows move selection without moving its caret") {
+    using namespace ws::ui::gui;
+    ws::app::CommandRegistry registry;
+    for (int i = 0; i < 3; ++i) {
+        ws::app::Command command;
+        command.id = "command." + std::to_string(i);
+        command.label = "Command " + std::to_string(i);
+        command.execute = [](std::string_view) {};
+        REQUIRE(registry.add(std::move(command)).has_value());
+    }
+
+    GuiContext gui;
+    CommandPalette palette;
+    bool arrows_owned = false;
+    const auto pass = [&](InputFrame frame) {
+        gui.begin_frame(frame);
+        (void)command_palette(gui, kDefaultChrome, "palette", true, registry,
+                              nullptr, ws::app::KeyContext::global, palette);
+        arrows_owned = true;
+        for (const int key : {ws::input::keys::kUp,
+                              ws::input::keys::kDown}) {
+            arrows_owned =
+                arrows_owned && !gui.key_pressed_or_repeated(key);
+        }
+        gui.end_frame();
+    };
+
+    pass(snap());
+    IdStack ids;
+    ids.push("palette");
+    const WidgetId search_id = ids.id("search");
+    REQUIRE(gui.is_focused(search_id));
+    TextInputState& edit = gui.persistent_state<TextInputState>(search_id);
+    std::memcpy(palette.search, "cmd", 4);
+    edit.caret = 3;
+    edit.anchor = 3;
+
+    InputFrame down = snap();
+    down.key_pressed[ws::input::keys::kDown] = true;
+    pass(down);
+    CHECK(palette.selection == 1);
+    CHECK(edit.caret == 3);  // not Home from the single-line vertical cluster
+    CHECK(edit.anchor == 3);
+    CHECK(arrows_owned);
+
+    edit.caret = 1;
+    edit.anchor = 1;
+    InputFrame up = snap();
+    up.key_repeated[ws::input::keys::kUp] = true;
+    pass(up);
+    CHECK(palette.selection == 0);
+    CHECK(edit.caret == 1);  // not Home; repeats walk the ranked list too
+    CHECK(edit.anchor == 1);
+    CHECK(arrows_owned);
+
+    pass(up);  // the first row owns the boundary without a global focus move
+    CHECK(palette.selection == 0);
+    CHECK(gui.is_focused(search_id));
+    CHECK(arrows_owned);
 }

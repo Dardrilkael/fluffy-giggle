@@ -271,16 +271,25 @@ bool table(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
             // capture - nothing between the fold and here moves focus.
             if (row.focused && !focus_stepped) {
                 // Held arrows keep walking: the row step honors the OS
-                // auto-repeat, the slider's own stepping rule.
-                if (gui.key_pressed_or_repeated(ws::input::keys::kUp) &&
-                    i > 0) {
+                // auto-repeat, the slider's own stepping rule. Consume the
+                // cluster at the first/last row too - a clamped walk must
+                // not leak into end_frame's spatial focus resolver.
+                const bool up =
+                    gui.key_pressed_or_repeated(ws::input::keys::kUp);
+                const bool down =
+                    gui.key_pressed_or_repeated(ws::input::keys::kDown);
+                if (up && i > 0) {
                     gui.set_focus(row_id(i - 1));
                     focus_stepped = true;
-                } else if (gui.key_pressed_or_repeated(
-                               ws::input::keys::kDown) &&
-                           i + 1 < row_count) {
+                } else if (down && i + 1 < row_count) {
                     gui.set_focus(row_id(i + 1));
                     focus_stepped = true;
+                }
+                if (up) {
+                    gui.consume_key(ws::input::keys::kUp);
+                }
+                if (down) {
+                    gui.consume_key(ws::input::keys::kDown);
                 }
             }
 
