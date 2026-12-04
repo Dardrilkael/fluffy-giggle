@@ -31,6 +31,11 @@ void draw_canvas_panel(Editor& ed, gui::GuiContext& gui,
                        gui::LayoutCursor& layout,
                        const gui::ChromeTheme& theme);
 
+// One cancellation step, shared by Escape and the canvas right click.
+// An active move is rolled back to its press geometry without an undo
+// step; subsequent steps cancel the box/draft/tool, then the whole set.
+void cancel_canvas_interaction(Editor& ed);
+
 // --- the screen-space overlays' layout -------------------------------------
 // The draw and the pointer handler share these (one geometry, one
 // truth - a click can never land where a pixel was not), and the

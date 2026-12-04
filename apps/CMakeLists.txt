@@ -26,7 +26,7 @@ ws_app_wants(_want chatter ui net)
 set(ws_want_chatter ${_want})
 ws_app_wants(_want bounce physics audio ui)
 set(ws_want_bounce ${_want})
-ws_app_wants(_want voxel_game ui physics audio)
+ws_app_wants(_want voxel_game ui physics audio gameplay rgba_terrain_core)
 set(ws_want_voxel_game ${_want})
 ws_app_wants(_want ui_gallery ui jobs platform app)
 set(ws_want_ui_gallery ${_want})
@@ -42,6 +42,8 @@ ws_app_wants(_want bench_physics physics)
 set(ws_want_bench_physics ${_want})
 ws_app_wants(_want spice spice)
 set(ws_want_spice ${_want})
+ws_app_wants(_want ai_gen_trainer ai_gen settings)
+set(ws_want_ai_gen_trainer ${_want})
 ws_app_wants(_want circsim_cli circsim)
 set(ws_want_circsim_cli ${_want})
 ws_app_wants(_want circsim_editor ui circsim jobs platform app settings audio)
@@ -67,7 +69,7 @@ if(ws_want_bounce)
   add_subdirectory(bounce)
 endif()
 if(ws_want_voxel_game)
-  # voxel_game is the four-lib composition: a first-person voxel sandbox -
+  # voxel_game composes the UI, physics, audio, gameplay and terrain cores -
   # ws::ui's r3d mesh path draws the chunk meshes, ws::physics3d drives the
   # player against a sparse static grid of surface blocks, ws::audio
   # synthesizes the place/break one-shots.
@@ -122,6 +124,10 @@ if(NOT ANDROID)
     # wherever the spice lib is (so the spice subset preset gets it too).
     add_subdirectory(spice_example)
   endif()
+  if(ws_want_ai_gen_trainer)
+    # ai_gen_trainer is the train/resume/info/predict CLI over ws::ai_gen.
+    add_subdirectory(ai_gen_trainer)
+  endif()
   if(ws_want_circsim_cli)
     # circsim_cli is the ws::circsim front door: load a .csim, run an
     # analysis through ws::circsim -> ws::spice, write CSV/JSON (plus erc
@@ -155,4 +161,9 @@ if(ws_want_glyph_probe)
   # all theme colors (light/dark text on light/dark backgrounds) with
   # live sliders for gamma/boost overrides. No assets: system font only.
   add_subdirectory(glyph_probe)
+endif()
+
+# terrain_gen_experiments - standalone AI terrain parameter POC (no ws deps)
+if(WS_BUILD_APPS)
+  add_subdirectory(terrain_gen_experiments)
 endif()

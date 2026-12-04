@@ -20,6 +20,11 @@ texture_atlas.hpp from WHAT IS THERE - no hand-maintained tile list:
                                                face) -> tile + kTileNames
       download/atlas_preview.png              the eyeball grid
 
+For the supplied full resource pack, the expected manifest is 15 unique
+textures: grass top, dirt, grass side, stone, oak log top/side, sand,
+water, cobblestone, oak planks, bricks, glass, oak leaves, coal ore,
+and iron ore.
+
 A missing REQUIRED asset is a hard error naming every candidate tried
 (water is OPTIONAL - the game never meshes water, and a pack without
 water art must still build; its row reads zero slots).
@@ -31,23 +36,23 @@ script's contract). Output is deterministic - same pack, same bytes.
 Usage:
   python3 scripts/create_atlas.py            # regenerate in place
   python3 scripts/create_atlas.py --check    # staleness check only
-  python3 scripts/create_atlas.py --assets <dir>   # default:
-     /home/z/my-project/textures-extracted/textures/block
+  python3 scripts/create_atlas.py --assets <dir>   # extracted pack directory
+  python3 scripts/create_atlas.py --check            # verify generated header
 """
 import sys
 import os
 import io
 from PIL import Image
 
-REPO = "/home/z/fluffy-giggle"
-OUT_HPP = f"{REPO}/apps/voxel_game/src/texture_atlas.hpp"
-OUT_PNG = "/home/z/my-project/download/atlas_preview.png"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT_HPP = os.path.join(REPO, "apps", "voxel_game", "src", "texture_atlas.hpp")
+OUT_PNG = os.path.join(REPO, "download", "atlas_preview.png")
 
 TILE_PX = 64          # the emitted tile size (kTilePixels)
 FACE_ORDER = ["top", "bottom", "east", "west", "south", "north"]
 
-# The game's Block vocabulary (world.hpp's enum order, value = row
-# index of kTileFor): air, grass, dirt, stone, wood, sand, water.
+# The game's Block vocabulary (world.hpp enum order, value = row index).
+# New block variants use ordered asset fallbacks so older packs remain valid.
 # Per block: candidates for the TOP, BOTTOM, and SIDE face groups, in
 # fallback order - the first file that exists wins. None = never meshed
 # (air) or optional (water: absent art builds with a zero row).
@@ -60,6 +65,23 @@ BLOCKS = [
     ("wood",   ["oak_log_top", "oak_planks"],      ["oak_log_top", "oak_planks"],  ["oak_log", "oak_planks"],        True),
     ("sand",   ["sand"],                           ["sand"],                       ["sand"],                          True),
     ("water",  ["water_still", "water"],           None,                           None,                             False),
+    ("cobblestone", ["cobblestone", "stone"],      ["cobblestone", "stone"],        ["cobblestone", "stone"],         True),
+    ("planks", ["oak_planks", "oak_log"],          ["oak_planks", "oak_log"],       ["oak_planks", "oak_log"],        True),
+    ("bricks", ["bricks", "stone"],                ["bricks", "stone"],             ["bricks", "stone"],              True),
+    ("glass", ["glass", "sand"],                   ["glass", "sand"],               ["glass", "sand"],                True),
+    ("leaves", ["oak_leaves", "leaves", "grass_block_side"], ["oak_leaves", "leaves", "grass_block_side"], ["oak_leaves", "leaves", "grass_block_side"], True),
+    ("coal_ore", ["coal_ore", "stone"],             ["coal_ore", "stone"],            ["coal_ore", "stone"],            True),
+    ("iron_ore", ["iron_ore", "stone"],             ["iron_ore", "stone"],            ["iron_ore", "stone"],            True),
+    ("gravel", ["gravel","stone"], ["gravel","stone"], ["gravel","stone"], True),
+    ("clay", ["clay","mud","dirt"], ["clay","mud","dirt"], ["clay","mud","dirt"], True),
+    ("snow", ["snow","snow_block","white_wool"], ["snow","snow_block","white_wool"], ["snow","snow_block","white_wool"], True),
+    ("ice", ["ice","packed_ice","blue_ice"], ["ice","packed_ice","blue_ice"], ["ice","packed_ice","blue_ice"], True),
+    ("sandstone", ["sandstone","sand"], ["sandstone","sand"], ["sandstone","sand"], True),
+    ("mud", ["mud","clay","dirt"], ["mud","clay","dirt"], ["mud","clay","dirt"], True),
+    ("mossy_stone", ["mossy_cobblestone","mossy_stone","cobblestone","stone"], ["mossy_cobblestone","mossy_stone","cobblestone","stone"], ["mossy_cobblestone","mossy_stone","cobblestone","stone"], True),
+    ("red_sand", ["red_sand","sand"], ["red_sand","sand"], ["red_sand","sand"], True),
+    ("basalt", ["basalt","blackstone","stone"], ["basalt","blackstone","stone"], ["basalt","blackstone","stone"], True),
+    ("peat", ["peat","mud","dirt"], ["peat","mud","dirt"], ["peat","mud","dirt"], True),
 ]
 
 def resolve(assets, candidates):
@@ -74,6 +96,12 @@ def resolve(assets, candidates):
 def load_tile(path):
     """One TILE_PX square RGBA tile from any source image.
 
+    Minecraft stores grass_block_top and foliage as grayscale masks;
+    the client normally multiplies them by the biome foliage color.
+    This game has no biome shader yet, so bake the default temperate
+    biome colors into those two standalone textures here. Alpha is
+    preserved, which is important for the cutout pixels in leaves.
+
     Animation strips (height != width) crop to frame 0 (the top square);
     everything resamples to TILE_PX with NEAREST (the pack's own
     64px art passes through 1:1 - never resmoothed).
@@ -83,6 +111,21 @@ def load_tile(path):
         src = src.crop((0, 0, src.width, src.width))  # frame 0
     if (src.width, src.height) != (TILE_PX, TILE_PX):
         src = src.resize((TILE_PX, TILE_PX), Image.NEAREST)
+
+    # Vanilla-style temperate biome tints. These are multiplicative
+    # colors, not flat overlays, so the texture's own light/dark detail
+    # and transparency remain intact.
+    stem = os.path.splitext(os.path.basename(path))[0].lower()
+    tint = {
+        "grass_block_top": (127, 178, 56),
+        "oak_leaves": (89, 174, 48),
+    }.get(stem)
+    if tint is not None:
+        red, green, blue, alpha = src.split()
+        red = red.point(lambda value: value * tint[0] // 255)
+        green = green.point(lambda value: value * tint[1] // 255)
+        blue = blue.point(lambda value: value * tint[2] // 255)
+        src = Image.merge("RGBA", (red, green, blue, alpha))
     return src
 
 def emit_array(byte_data):
@@ -217,7 +260,7 @@ inline constexpr int kTilePixels = {TILE_PX};
 //     0 top  1 bottom  2 east  3 west  4 south  5 north
 // Row index = Block's value (air..water). -1 = never read (air, and a
 // water row when the pack carries no water art - water never meshes).
-inline constexpr int kTileFor[7][6] = {{
+inline constexpr int kTileFor[{len(BLOCKS)}][6] = {{
 {chr(10).join(table)}
 }};
 
@@ -252,7 +295,7 @@ inline constexpr const char* kTileNames[kTileCount] = {{
 def main():
     args = sys.argv[1:]
     check = "--check" in args
-    assets = "/home/z/my-project/textures-extracted/textures/block"
+    assets = os.path.join(REPO, "assets", "minecraft", "textures", "block")
     if "--assets" in args:
         assets = args[args.index("--assets") + 1]
 
@@ -269,7 +312,9 @@ def main():
               "scripts/create_atlas.py")
         return 1
 
-    with open(OUT_HPP, "w") as f:
+    os.makedirs(os.path.dirname(OUT_HPP), exist_ok=True)
+    os.makedirs(os.path.dirname(OUT_PNG), exist_ok=True)
+    with open(OUT_HPP, "w", encoding="utf-8", newline="\n") as f:
         f.write(hpp)
     preview.save(OUT_PNG)
     total = sum(len(open(os.devnull).read()) for _ in ())  # keep flake quiet
@@ -277,6 +322,9 @@ def main():
           f"({' -> '.join(order)})")
     print(f"wrote {OUT_HPP} ({os.path.getsize(OUT_HPP)} bytes)")
     print(f"wrote {OUT_PNG} ({os.path.getsize(OUT_PNG)} bytes)")
+    print("resolved tile slots:")
+    for slot, stem in enumerate(order):
+        print(f"  [{slot:02d}] {stem}.png")
     return 0
 
 if __name__ == "__main__":

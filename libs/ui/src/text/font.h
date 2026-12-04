@@ -26,7 +26,7 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
 #endif
-#include <stb_truetype.h>  // declarations only; the implementation TU is stb_impl.cpp
+#include <stb_truetype.h>  // declarations only; implemented by stb_truetype_impl.cpp in ws::ui
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #elif defined(__clang__)
@@ -130,6 +130,13 @@ inline constexpr std::uint32_t kIconCount = 17;  // chevron down/right,
 // not text; the gamma/boost LUTs are the letters' tuning).
 bool bake_icon_glyph(std::uint32_t codepoint, float pixel_height,
                      BakedGlyph& out);
+
+// The stock set's atlas sources, in codepoint order. Icons are drawn at
+// several sizes (the command toolbar is larger than the text), so their
+// analytic shapes bake at 4x the font's logical height instead of enlarging
+// a text-sized raster. The publisher keeps the logical glyph metrics; the
+// extra texels are purely source resolution for the mipmapped sprite draw.
+std::vector<BakedGlyph> bake_stock_icons(float pixel_height);
 
 // --- the face stack (the growing Font's fallback chain) ---------------------
 // A Font is one typeface at one size, but one font can STACK more typeface

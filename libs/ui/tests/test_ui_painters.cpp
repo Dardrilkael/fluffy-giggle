@@ -86,6 +86,9 @@ SKIN_ROW(collapsing_header, const ws::ui::gui::Rect&,
 SKIN_ROW(selectable, const ws::ui::gui::Rect&,
          const ws::ui::gui::SelectableResult&,
          const ws::ui::gui::ChromeTheme&, const char*, bool)
+SKIN_ROW(tree_node, const ws::ui::gui::Rect&,
+         const ws::ui::gui::TreeNodeResult&,
+         const ws::ui::gui::ChromeTheme&, const char*)
 SKIN_ROW(slider, const ws::ui::gui::Rect&, const ws::ui::gui::SliderResult&,
          const ws::ui::gui::ChromeTheme&, const char*, float, float, float)
 SKIN_ROW(drag_float, const ws::ui::gui::Rect&,
@@ -138,6 +141,7 @@ TEST_CASE("a skin's table receives every widget family's draws") {
     skin.toggle_switch = skin_toggle_switch;
     skin.collapsing_header = skin_collapsing_header;
     skin.selectable = skin_selectable;
+    skin.tree_node = skin_tree_node;
     skin.slider = skin_slider;
     skin.drag_float = skin_drag_float;
     skin.spinner = skin_spinner;
@@ -197,6 +201,7 @@ TEST_CASE("a skin's table receives every widget family's draws") {
     (void)toggle_switch(gui, layout, theme, "tg", bool_value);
     (void)collapsing_header(gui, layout, theme, "hd", header_open, 80.0f);
     (void)selectable(gui, layout, theme, "sl", false, 60.0f);
+    (void)tree_node(gui, layout, theme, "tr", 1, true, &header_open, 60.0f);
     (void)slider_float(gui, layout, theme, "sf", float_value, 0.0f, 1.0f, 60.0f);
     (void)drag_float(gui, layout, theme, "df", float_value, 0.0f, 1.0f, 0.01f, 60.0f);
     spinner(gui, layout, theme, "busy", 20.0f);
@@ -215,7 +220,7 @@ TEST_CASE("a skin's table receives every widget family's draws") {
     // clamp past the empty frame - draw_toasts' documented contract.)
     for (const char* row : {"panel", "button", "checkbox", "radio",
                             "toggle_switch", "collapsing_header",
-                            "selectable", "slider", "drag_float", "spinner",
+                            "selectable", "tree_node", "slider", "drag_float", "spinner",
                             "progress_indeterminate", "tab", "combo",
                             "text_input", "table_header", "table_row",
                             "menu_title"}) {
@@ -289,6 +294,28 @@ TEST_CASE("a null table and a null row both answer the stock look") {
     CHECK(ws::ui::gui_test::stub.rounded == stock_rounded);
     CHECK(ws::ui::gui_test::stub.rounded == stock_rounded);
 
+    // The tree row falls back independently too: null and stock must emit
+    // the same primitive counts for a selected branch.
+    bool branch_open = true;
+    const auto draw_tree = [&](const ChromeTheme& tree_theme) {
+        ws::ui::gui_test::stub.reset();
+        gui.begin_frame(snap(-100.0f, -100.0f));
+        (void)begin_panel(gui, layout, tree_theme, "treeboard",
+                          {0.0f, 0.0f, 300.0f, 100.0f});
+        (void)tree_node(gui, layout, tree_theme, "branch", 0, true,
+                        &branch_open);
+        end_panel(gui, layout);
+        gui.end_frame();
+    };
+    draw_tree(kDefaultChrome);
+    const std::uint32_t tree_quads = ws::ui::gui_test::stub.quads;
+    const std::uint32_t tree_rounded = ws::ui::gui_test::stub.rounded;
+    partial.tree_node = nullptr;
+    theme.painters = &partial;
+    draw_tree(theme);
+    CHECK(ws::ui::gui_test::stub.quads == tree_quads);
+    CHECK(ws::ui::gui_test::stub.rounded == tree_rounded);
+
     // A ZEROED table (a skin that never initialized) is fully inert:
     // every row falls back, the look is stock.
     const WidgetPainters zeroed{};
@@ -347,6 +374,7 @@ TEST_CASE("kStockPainters names the stock draws and composes") {
     // The table's rows ARE the public stock functions - composing over
     // the stock look is one call away.
     CHECK(kStockPainters.button == &button_draw);
+    CHECK(kStockPainters.tree_node == &tree_node_draw);
     CHECK(kStockPainters.panel == &panel_draw);
     CHECK(kStockPainters.popup_frame == &popup_frame_draw);
     CHECK(kStockPainters.menu_item == &menu_item_draw);

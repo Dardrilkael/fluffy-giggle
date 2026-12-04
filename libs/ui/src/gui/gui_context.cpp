@@ -28,6 +28,15 @@ struct Travel {
     float value = 0.0f;
 };
 
+// The hover fold's traveler - a DISTINCT side-table type from Travel, so
+// the fold_hover_t float and a citizen's own traveler (a selected row's
+// selection face, the toggle's knob position, a tab's accent) never share
+// one slot under one id. Same shape as Travel; typeid keys the tables, and
+// this spelling is what separates them. One float per (HoverTravel, id).
+struct HoverTravel {
+    float value = 0.0f;
+};
+
 // A widget id hit-tested twice in one frame means two widgets share
 // identity (same-label siblings without a push(index) between them).
 // Flagged once per process; the duplicate is tolerated after.
@@ -45,6 +54,10 @@ bool layer_overflow_warned = false;
 // register_focusable ran past kMaxFocusables. Flagged once per process:
 // the ids past the cap are simply not focusable that frame.
 bool focus_overflow_warned = false;
+
+// The disabled explanation lane ran past kMaxHoverOnly. As with focus,
+// claims past the cap drop for this frame after one process-wide warning.
+bool hover_only_overflow_warned = false;
 
 // A push_hit_clip pushed past the clamp. Flagged once per process; the
 // overflowed scope keeps the deepest real clip's intersection.
@@ -127,6 +140,7 @@ void GuiContext::begin_frame(const ws::input::InputFrame& input) {
     // re-register as they run), no press has landed on a focusable yet,
     // and no nav move is queued.
     focusable_count_ = 0;
+    hover_only_count_ = 0;
     press_focused_ = false;
     pending_nav_ = 0;
     // The wheel's claim table starts empty; last frame's winner stands
@@ -196,6 +210,26 @@ void GuiContext::end_frame() {
     const int count = std::min(pointer_count_, ws::input::InputFrame::kMaxPointers);
     for (int p = 0; p < count; ++p) {
         PointerTrack& track = pointers_[static_cast<std::size_t>(p)];
+        // Disabled explanations are a fallback, resolved only after every
+        // live hot claim is final. Highest stratum wins; later registration
+        // wins within one stratum. The winner settles for NEXT frame, just
+        // like hot_prev, and never modifies hot/active or focus.
+        track.hover_only_prev = kInvalidWidgetId;
+        track.hover_only_layer = 0;
+        const ws::input::PointerView& view =
+            frame_pointers_[static_cast<std::size_t>(p)];
+        if (view.id == ws::input::kMousePointerId &&
+            track.hot == kInvalidWidgetId && !track.cancelled) {
+            for (int i = 0; i < hover_only_count_; ++i) {
+                const HoverOnlyClaim& claim =
+                    hover_only_claims_[static_cast<std::size_t>(i)];
+                if (claim.layer >= track.hover_only_layer &&
+                    claim.bounds.contains(view.x, view.y)) {
+                    track.hover_only_prev = claim.id;
+                    track.hover_only_layer = claim.layer;
+                }
+            }
+        }
         track.hot_prev = track.hot;
         if (frame_pointers_[static_cast<std::size_t>(p)].released &&
             !(track.active_fresh && frame_pointers_[static_cast<std::size_t>(p)].down)) {
@@ -239,7 +273,7 @@ void GuiContext::end_frame() {
         const WidgetId before = focused_;
         int idx = -1;
         for (int i = 0; i < n; ++i) {
-            if (focusables_[static_cast<std::size_t>(i)] == focused_) {
+            if (focusables_[static_cast<std::size_t>(i)].id == focused_) {
                 idx = i;
                 break;
             }
@@ -251,7 +285,7 @@ void GuiContext::end_frame() {
             idx = pending_nav_ > 0 ? n - 1 : 0;
         }
         idx = ((idx + pending_nav_) % n + n) % n;
-        focused_ = focusables_[static_cast<std::size_t>(idx)];
+        focused_ = focusables_[static_cast<std::size_t>(idx)].id;
         if (focused_ != before) {
             // The keyboard arrived somewhere new without the pointer -
             // queue the into-view request for the frame the widget runs
@@ -260,15 +294,114 @@ void GuiContext::end_frame() {
             focus_into_view_next_ = true;
         }
     }
+
+    // Spatial arrows run after widget-local handling and after linear Tab.
+    // consume_key has already removed every owned press/repeat edge, so a
+    // slider step, caret move or table walk cannot also become a focus jump.
+    // One global direction per frame, in a fixed order for simultaneous
+    // edges. Geometry uses plain layout bounds, never hit padding or clips.
+    enum class Direction : std::uint8_t { none, up, down, left, right };
+    Direction direction = Direction::none;
+    if (pending_nav_ == 0) {
+        constexpr std::array<std::pair<int, Direction>, 4> directional_keys{{
+            {ws::input::keys::kUp, Direction::up},
+            {ws::input::keys::kDown, Direction::down},
+            {ws::input::keys::kLeft, Direction::left},
+            {ws::input::keys::kRight, Direction::right},
+        }};
+        for (const auto& [key, candidate] : directional_keys) {
+            if (key_pressed_or_repeated(key)) {
+                direction = candidate;
+                break;
+            }
+        }
+    }
+    const bool directional_request = direction != Direction::none;
+    if (directional_request && focusable_count_ > 0) {
+        const int n = focusable_count_;
+        int origin = -1;
+        for (int i = 0; i < n; ++i) {
+            if (focusables_[static_cast<std::size_t>(i)].id == focused_) {
+                origin = i;
+                break;
+            }
+        }
+        const bool forward =
+            direction == Direction::down || direction == Direction::right;
+        int target = -1;
+        if (origin < 0 && focused_ == kInvalidWidgetId) {
+            // Empty focus enters at an edge of registration order. A valid
+            // focus that is merely unregistered (for example a virtualized
+            // table row) stays put until its local navigation can own it.
+            target = forward ? 0 : n - 1;
+        } else if (origin >= 0 &&
+                   !focusables_[static_cast<std::size_t>(origin)].bounds_known) {
+            // A custom registration-only control has no geometry. Preserve
+            // keyboard reachability with the corresponding linear step.
+            target = ((origin + (forward ? 1 : -1)) % n + n) % n;
+        } else if (origin >= 0) {
+            const Rect& from =
+                focusables_[static_cast<std::size_t>(origin)].bounds;
+            const double from_x = static_cast<double>(from.x) + from.width * 0.5;
+            const double from_y = static_cast<double>(from.y) + from.height * 0.5;
+            double best_score = 0.0;
+            for (int i = 0; i < n; ++i) {
+                if (i == origin) {
+                    continue;
+                }
+                const FocusableEntry& entry =
+                    focusables_[static_cast<std::size_t>(i)];
+                if (!entry.bounds_known) {
+                    continue;
+                }
+                const double x = static_cast<double>(entry.bounds.x) +
+                                 entry.bounds.width * 0.5;
+                const double y = static_cast<double>(entry.bounds.y) +
+                                 entry.bounds.height * 0.5;
+                const double dx = x - from_x;
+                const double dy = y - from_y;
+                const bool vertical = direction == Direction::up ||
+                                      direction == Direction::down;
+                const double primary = vertical
+                                           ? (forward ? dy : -dy)
+                                           : (forward ? dx : -dx);
+                const double cross = vertical ? dx : dy;
+                if (primary <= 0.0) {
+                    continue;  // strict direction: no same-axis neighbor
+                }
+                // Orthogonal error costs twice the distance per axis, so a
+                // well-aligned farther row beats a barely-forward diagonal.
+                // Iteration order is the exact-score tie breaker.
+                const double score =
+                    primary * primary + 4.0 * cross * cross;
+                if (target < 0 || score < best_score) {
+                    target = i;
+                    best_score = score;
+                }
+            }
+        }
+        if (target >= 0) {
+            const WidgetId landed =
+                focusables_[static_cast<std::size_t>(target)].id;
+            if (landed != focused_) {
+                focused_ = landed;
+                focused_rect_known_ = false;  // latched next frame by state()
+                focus_into_view_next_ = true;
+            }
+        }
+    }
+
     // The veil-lift restore: the veil was up at entry and nothing raised
     // one this frame, so this is the frame it lifted - hand the focus
     // back to what the rise displaced. A loud frame declines: a press
     // or a nav move earned the focus it found, and the restore must
     // not take it back (pending_nav_ is frame-reset, so != 0 here means
-    // a move ran THIS frame). The restored focus may sit scrolled out
-    // of view - it gets the same into-view request a Tab landing does.
+    // a move ran THIS frame; any surviving directional request is likewise
+    // explicit keyboard activity, even when no spatial neighbor exists).
+    // The restored focus may sit scrolled out of view - it gets the same
+    // into-view request a Tab landing does.
     if (veil_upon_entry_ && modal_layer_ == 0 && !any_press &&
-        pending_nav_ == 0) {
+        pending_nav_ == 0 && !directional_request) {
         focused_ = pre_modal_focus_;
         focus_into_view_next_ = true;
     }
@@ -361,33 +494,49 @@ void GuiContext::end_frame() {
     }
 }
 
+// The one settle both travelers share: `value` is the caller's own
+// persistent float, `dt` the frame clock, `duration` the settle time
+// (<= 0 is INSTANT - exactly the value a no-animation build would draw).
+// Raising `redraw` while the value is still moving keeps the general
+// traveler and the hover fold byte-identical by construction - one
+// spelling, so the two can never drift apart.
+float travel_step(float& value, float target, float duration, float dt,
+                  bool& redraw) {
+    if (duration <= 0.0f) {
+        value = target;
+        return target;
+    }
+    if (dt > 0.0f) {
+        // The exponential settle: k = 3/duration reaches 95% at
+        // `duration` (1 - e^-3 = 0.9502), frame-rate independent.
+        const float step = 1.0f - std::exp(-dt * 3.0f / duration);
+        value += (target - value) * step;
+    }
+    if (target - value < 0.0005f && value - target < 0.0005f) {
+        // The settle snaps exact - a settled traveler never asks for
+        // another frame.
+        value = target;
+    } else {
+        redraw = true;  // still traveling: one more frame owed
+    }
+    return value;
+}
+
 float GuiContext::animate_toward(WidgetId id, float target,
                                  float duration) {
     // The traveler's persistent float - one per (Travel, id), swept and
     // bounded by the side tables' own rules.
-    Travel& travel = persistent_state<Travel>(id);
-    if (duration <= 0.0f) {
-        // INSTANT: exactly the value a no-animation build would draw.
-        travel.value = target;
-        return target;
-    }
-    const float dt = input_.dt_seconds;
-    if (dt > 0.0f) {
-        // The exponential settle: k = 3/duration reaches 95% at
-        // `duration` (1 - e^-3 = 0.9502), frame-rate independent.
-        const float step =
-            1.0f - std::exp(-dt * 3.0f / duration);
-        travel.value += (target - travel.value) * step;
-    }
-    if (target - travel.value < 0.0005f &&
-        travel.value - target < 0.0005f) {
-        // The settle snaps exact - a settled traveler never asks for
-        // another frame.
-        travel.value = target;
-    } else {
-        redraw_wanted_ = true;  // still traveling: one more frame owed
-    }
-    return travel.value;
+    return travel_step(persistent_state<Travel>(id).value, target, duration,
+                       input_.dt_seconds, redraw_wanted_);
+}
+
+float GuiContext::hover_toward(WidgetId id, float target, float duration) {
+    // The hover fold's own table - one per (HoverTravel, id). Same settle
+    // as animate_toward, a different slot, so a citizen's hover blend and
+    // its own traveler (selection, knob, tab accent) never trade one
+    // float and both settle short of 1.0.
+    return travel_step(persistent_state<HoverTravel>(id).value, target,
+                       duration, input_.dt_seconds, redraw_wanted_);
 }
 
 void GuiContext::reset_animation(WidgetId id) {
@@ -890,17 +1039,73 @@ WidgetResult GuiContext::state(WidgetId id, const Rect& bounds, bool disabled,
                                const HitShape& shape) {
     WidgetResult result;
     if (disabled || disabled_mask_ != 0) {
-        // The short-circuit sits BEFORE hit_test on purpose: claims are
-        // exactly what a disabled widget must not make - no hover, no
-        // hot, no press - so the widget under the same pointer is free
-        // to claim it. It cannot hold the focus either: a widget that
-        // cannot act cannot keep the keyboard. The ambient
-        // begin_disabled scope joins the parameter here - either locks.
+        // The short-circuit sits BEFORE hit_test on purpose: hot, active,
+        // press and focus are exactly what a disabled widget must not take.
+        // Its visual rect instead joins a separate explanation lane, with
+        // no duplicate census and no HitShape padding - there is no click
+        // target to pad. A live claimant always outranks this fallback at
+        // end_frame, so ordinary pointer pass-through remains unchanged.
+        const std::uint32_t layer = current_layer_value();
+        const bool blocked = modal_layer_ > 0 && layer < modal_layer_;
+        const Rect* const hit_clip = current_hit_clip();
+        const Rect claimable = hit_clip != nullptr
+                                   ? intersect_rects(bounds, *hit_clip)
+                                   : bounds;
+        if (id != kInvalidWidgetId && !blocked && claimable.width > 0.0f &&
+            claimable.height > 0.0f) {
+            if (hover_only_count_ >= kMaxHoverOnly) {
+                if (!hover_only_overflow_warned) {
+                    hover_only_overflow_warned = true;
+                    core::warn("ui: gui disabled hover-only table clamped at {} "
+                               "- explanations past the cap are skipped this frame",
+                               kMaxHoverOnly);
+                }
+            } else {
+                HoverOnlyClaim& claim = hover_only_claims_[
+                    static_cast<std::size_t>(hover_only_count_++)];
+                claim.id = id;
+                claim.bounds = claimable;
+                claim.layer = layer;
+            }
+        }
+        // Settled fallback reporting folds per pointer just like hit_test,
+        // but the widget's state stays Disabled and its stock face is
+        // therefore unchanged. Cancellation and the veil gate the report;
+        // a live hot claim is checked by hover_only_settled for tooltips.
+        const int count =
+            std::min(pointer_count_, ws::input::InputFrame::kMaxPointers);
+        for (int p = 0; p < count; ++p) {
+            const ws::input::PointerView& view =
+                frame_pointers_[static_cast<std::size_t>(p)];
+            const PointerTrack& track = pointers_[static_cast<std::size_t>(p)];
+            if (view.id == ws::input::kMousePointerId &&
+                claimable.contains(view.x, view.y) && !track.cancelled &&
+                track.hot == kInvalidWidgetId && !blocked &&
+                track.hover_only_prev == id &&
+                id != kInvalidWidgetId) {
+                result.hit.hovered = true;
+                if (result.hit.pointer == ws::input::kNoPointer) {
+                    result.hit.pointer = view.id;
+                }
+            }
+        }
         if (focused_ == id) {
             focused_ = kInvalidWidgetId;
+            focused_rect_known_ = false;
         }
         result.state = WidgetState::Disabled;
         return result;
+    }
+    // register_focusable deliberately keeps its old id-only signature.
+    // Supply this frame's geometry through the existing registration ->
+    // state() order instead of growing a second spatial registry.
+    for (int i = 0; i < focusable_count_; ++i) {
+        FocusableEntry& entry = focusables_[static_cast<std::size_t>(i)];
+        if (entry.id == id) {
+            entry.bounds = bounds;
+            entry.bounds_known = true;
+            break;
+        }
     }
     result.hit = hit_test(id, bounds, shape);
     // A raised veil blocks the keyboard like it blocks the pointer: the
@@ -1106,6 +1311,41 @@ bool GuiContext::is_hot(WidgetId id, ws::input::PointerId pointer) const {
     return id != kInvalidWidgetId && hot_id(pointer) == id;
 }
 
+bool GuiContext::hover_only_settled(WidgetId id) const {
+    if (id == kInvalidWidgetId) {
+        return false;
+    }
+    const int count =
+        std::min(pointer_count_, ws::input::InputFrame::kMaxPointers);
+    for (int p = 0; p < count; ++p) {
+        const PointerTrack& track = pointers_[static_cast<std::size_t>(p)];
+        if (track.id != ws::input::kMousePointerId) {
+            continue;
+        }
+        if (track.hover_only_prev != id || track.cancelled ||
+            track.hot != kInvalidWidgetId ||
+            (modal_layer_ > 0 && track.hover_only_layer < modal_layer_)) {
+            return false;
+        }
+        // The settled id alone is not enough: pointer exit, a new clip or a
+        // live claimant must stop tooltip banking in THIS frame, not after
+        // one more end_frame publish. Match the winning stratum as well, so
+        // duplicate ids at different layers cannot borrow each other's lane.
+        const ws::input::PointerView& view =
+            frame_pointers_[static_cast<std::size_t>(p)];
+        for (int i = 0; i < hover_only_count_; ++i) {
+            const HoverOnlyClaim& claim =
+                hover_only_claims_[static_cast<std::size_t>(i)];
+            if (claim.id == id && claim.layer == track.hover_only_layer &&
+                claim.bounds.contains(view.x, view.y)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
 bool GuiContext::is_active(WidgetId id, ws::input::PointerId pointer) const {
     return id != kInvalidWidgetId && active_id(pointer) == id;
 }
@@ -1159,12 +1399,16 @@ void GuiContext::register_focusable(WidgetId id) {
         }
         return;
     }
-    focusables_[static_cast<std::size_t>(focusable_count_++)] = id;
+    FocusableEntry& entry =
+        focusables_[static_cast<std::size_t>(focusable_count_++)];
+    entry.id = id;
+    entry.bounds = {};
+    entry.bounds_known = false;
 }
 
 bool GuiContext::is_registered_focusable(WidgetId id) const {
     for (int i = 0; i < focusable_count_; ++i) {
-        if (focusables_[static_cast<std::size_t>(i)] == id) {
+        if (focusables_[static_cast<std::size_t>(i)].id == id) {
             return true;
         }
     }
@@ -1178,7 +1422,28 @@ bool GuiContext::is_focused(WidgetId id) const {
 }
 
 void GuiContext::set_focus(WidgetId id) {
+    if (focused_ == id) {
+        return;  // reselecting the same id requests no reveal
+    }
     focused_ = id;  // kInvalidWidgetId is the clear
+    focused_rect_known_ = false;  // never reveal the previous widget's rect
+    if (id == kInvalidWidgetId) {
+        return;
+    }
+    // A direct move happens inside the current frame, unlike end_frame's
+    // deferred Tab/arrows. If the destination already ran (an upward table
+    // walk), reuse its registered bounds now; otherwise its state() latches
+    // them when it runs later in this same frame.
+    for (int i = 0; i < focusable_count_; ++i) {
+        const FocusableEntry& entry =
+            focusables_[static_cast<std::size_t>(i)];
+        if (entry.id == id && entry.bounds_known) {
+            focused_rect_ = entry.bounds;
+            focused_rect_known_ = true;
+            break;
+        }
+    }
+    focus_into_view_ = true;
 }
 
 void GuiContext::nav_next() {
@@ -1296,12 +1561,13 @@ void GuiContext::unpin_persistent_state(WidgetId id) {
 
 void reset_warn_once() {
     // The test seam: the once-per-process warns re-arm. This TU's
-    // nine plus the ones the other gui TUs own (gui.h's detail seam);
+    // ten plus the ones the other gui TUs own (gui.h's detail seam);
     // no frame state is involved, so any moment is legal.
     duplicate_id_warned = false;
     census_full_warned = false;
     layer_overflow_warned = false;
     focus_overflow_warned = false;
+    hover_only_overflow_warned = false;
     hit_clip_overflow_warned = false;
     disabled_overflow_warned = false;
     wheel_overflow_warned = false;

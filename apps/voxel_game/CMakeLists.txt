@@ -1,28 +1,59 @@
 # apps/voxel_game - the first-person voxel sandbox on the ws stack:
-# ws::ui's r3d mesh path renders the chunk meshes, ws::physics3d drives
-# the player's collision against a sparse static grid of surface blocks,
-# and ws::audio synthesizes the place/break one-shots. One dependency
-# set: ui, physics, audio - the bounce app's composition.
-ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio)
+# ws::ui renders chunk meshes, ws::physics3d drives player collision,
+# ws::audio synthesizes place/break one-shots, and ws::rgba_terrain_core
+# supplies the generic RGBA voxel format. The app-owned terrain adapter
+# translates generic voxel IDs into this game's block and biome vocabulary.
+find_package(Threads REQUIRED)
+ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::rgba_terrain_core ws::image)
+target_sources(voxel_game PRIVATE src/terrain_import.cpp src/terrain_world_io.cpp)
+target_link_libraries(voxel_game PRIVATE Threads::Threads)
 
-# The headless logic suite: worldgen determinism, the culling rule,
-# the DDA raycast - pure CPU, plus the capacity regression's World3D
-# acceptance case. LINK names the default-link override (ws::ui - the
-# suite's TUs include world.cpp, which includes ws/ui headers), and
-# DEPENDS carries the rest (ws_add_test's LINK is SINGLE-value - putting
-# the whole list there would parse just the first and silently drop
-# physics and audio, which is exactly what the first registration did).
+# The headless logic suite: worldgen determinism, independent frustum
+# oracles, DDA raycasts, direct-grid movement, deterministic player replay,
+# and menu/settings geometry. A separate terrain-import suite checks the
+# RGBA-to-game adapter, preflight rejection and chunk-coordinate mapping. LINK
+# names the default-link override (ws::ui - the suite's TUs include
+# world.cpp, which includes ws/ui headers), and DEPENDS carries the rest
+# (ws_add_test's LINK is SINGLE-value).
 ws_add_test(voxel_logic
   SOURCES src/world.cpp tests/test_voxel_logic.cpp
   LINK ws::ui
-  DEPENDS ws::physics ws::audio)
+  DEPENDS ws::physics ws::audio ws::gameplay)
 if(TARGET test_voxel_logic)
-  # The suite grew a World3D acceptance case (the capacity regression:
-  # every shell body + the player's own, in a real physics world), so
-  # its TUs include ws/physics/... directly - the LINK line's link-only
-  # contract does not hand the include path to a non-lib consumer, the
-  # spell apps get from ws_add_app's DEPENDS. Added here the same way.
+  # The suite uses the public VoxelGrid3D API; add the physics include
+  # path explicitly because LINK is link-only for non-library consumers.
   target_include_directories(test_voxel_logic PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+  target_link_libraries(test_voxel_logic PRIVATE Threads::Threads)
+endif()
+
+ws_add_test(voxel_block_defs
+  SOURCES src/world.cpp tests/test_block_defs.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay)
+if(TARGET test_voxel_block_defs)
+  target_include_directories(test_voxel_block_defs PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+endif()
+
+ws_add_test(voxel_mining
+  SOURCES src/world.cpp tests/test_mining.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay)
+if(TARGET test_voxel_mining)
+  target_include_directories(test_voxel_mining PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+endif()
+
+ws_add_test(voxel_terrain_import
+  SOURCES src/world.cpp src/terrain_import.cpp tests/test_terrain_import.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay ws::rgba_terrain_core)
+if(TARGET test_voxel_terrain_import)
+  target_include_directories(test_voxel_terrain_import PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
 endif()
@@ -40,15 +71,15 @@ if(WS_VOXEL_GPU_TESTS)
   # DEPENDS carries gfx/physics the same way the logic suite carries
   # its extras.
   ws_add_test(voxel_frame_gpu
-    SOURCES src/renderer.cpp src/world.cpp src/player.cpp
+    SOURCES src/renderer.cpp src/world.cpp
             tests/test_voxel_frame_gpu.cpp
     LINK ws::ui
-    DEPENDS ws::gfx ws::physics)
+    DEPENDS ws::gfx ws::physics ws::gameplay)
   if(TARGET test_voxel_frame_gpu)
     target_include_directories(test_voxel_frame_gpu PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}/src"
       "${CMAKE_SOURCE_DIR}/libs/physics/include"
       "${CMAKE_SOURCE_DIR}/libs/ui/src")
-    target_link_libraries(test_voxel_frame_gpu PRIVATE volk stb)
+    target_link_libraries(test_voxel_frame_gpu PRIVATE volk stb Threads::Threads)
   endif()
 endif()

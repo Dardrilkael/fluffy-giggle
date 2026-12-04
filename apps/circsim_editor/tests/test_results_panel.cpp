@@ -204,6 +204,7 @@ struct Bench {
         bool left_released = false;
         bool middle_down = false;
         bool right_pressed = false;
+        bool enter = false;
         float scroll_dy = 0.0f;
         float dt = 0.0f;
     };
@@ -222,6 +223,7 @@ struct Bench {
         in.mouse_released[0] = m.left_released;
         in.mouse_down[ws::input::mouse::kMiddle] = m.middle_down;
         in.mouse_pressed[ws::input::mouse::kRight] = m.right_pressed;
+        in.key_pressed[ws::input::keys::kEnter] = m.enter;
         in.scroll_dy = m.scroll_dy;
         in.dt_seconds = m.dt;
         gui.begin_frame(in);
@@ -930,6 +932,48 @@ TEST_CASE("begin_delivery resets every piece of per-delivery state") {
     CHECK(c.markers_for == ResultsCache::kNoTable);
 }
 
+TEST_CASE("a failed replacement invalidates results but keeps its diagnostics") {
+    Bench b;
+    b.load(ramp_table(41u));
+    b.ed.results.map.text = "the old deck";
+    b.ed.results.map.node_net.emplace("out", 7u);
+    b.ed.results.markers = {4, 12};
+    b.ed.results.markers_for = 0;
+    b.ed.results.view.active = true;
+    b.ed.playback.playing = true;
+    b.ed.playback.t = 0.002;
+    b.ed.transport_scrub = true;
+    b.ed.results_scrub = true;
+    b.ed.problems.header = "run (failed): singular matrix";
+    b.ed.problems.map.text = "the failing deck";
+    REQUIRE(b.ed.canvas_sweep_table() != nullptr);
+
+    const std::uint64_t delivered_run = b.ed.results.run_id;
+    b.ed.invalidate_results();
+
+    CHECK(b.ed.results.run_id == delivered_run);
+    CHECK_FALSE(b.ed.results.has);
+    CHECK(b.ed.results.run.results.tables.empty());
+    CHECK(b.ed.results.map.text.empty());
+    CHECK(b.ed.results.map.node_net.empty());
+    CHECK(b.ed.results.markers.empty());
+    CHECK(b.ed.results.markers_for == ResultsCache::kNoTable);
+    CHECK_FALSE(b.ed.results.view.active);
+    CHECK_FALSE(b.ed.playback.playing);
+    CHECK(b.ed.playback.t == 0.0);
+    CHECK_FALSE(b.ed.transport_scrub);
+    CHECK_FALSE(b.ed.results_scrub);
+    CHECK(b.ed.canvas_sweep_table() == nullptr);
+    CHECK(b.ed.problems.header == "run (failed): singular matrix");
+    CHECK(b.ed.problems.map.text == "the failing deck");
+
+    // An export completion captured before the failure still cannot become
+    // current when another result arrives: its id is strictly older.
+    b.ed.results.has = true;
+    b.ed.results.begin_delivery();
+    CHECK(b.ed.results.run_id == delivered_run + 1u);
+}
+
 TEST_CASE("markers belong to their table: a switch drops them, a frame keeps them") {
     Bench b;
     b.load(ramp_table(41u));
@@ -960,6 +1004,206 @@ TEST_CASE("a delivery drops the markers even on the same table index") {
     b.load(ramp_table(41u));  // the next run, table 0 again
     b.draw();
     CHECK(b.ed.results.markers.empty());
+}
+
+TEST_CASE("fit visible envelopes each spine over only the effective x window") {
+    ws::spice::Table t;
+    t.sweep_names = {"time"};
+    t.sweep_axes = {{0.0, 1.0, 2.0, 3.0, 4.0, 5.0}};
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    t.signals = {{"v(out)", {100.0, 100.0, 2.0, nan, 4.0, 100.0}},
+                 {"i(V1)", {1.0, 1.0, 0.002, nan, 0.004, 1.0}},
+                 {"v(hidden)", {-1000.0, -1000.0, -1000.0,
+                                -1000.0, -1000.0, -1000.0}}};
+    const std::vector<std::uint8_t> visible = {1u, 1u, 0u};
+    const ws::circsim::AxisRuns runs =
+        ws::circsim::split_axis_runs(t.sweep_axes[0]);
+    const PlotView current{true, 1.5, 4.5, -20.0, 20.0, -2.0, 2.0};
+    const PlotView fit = editor::fit_visible_view(
+        t, visible, runs, current, ws::circsim::expand_range(0.0, 5.0),
+        ws::circsim::expand_range(0.0, 100.0),
+        ws::circsim::expand_range(0.0, 1.0));
+
+    CHECK(fit.x_lo == doctest::Approx(1.5));
+    CHECK(fit.x_hi == doctest::Approx(4.5));
+    CHECK(fit.y_lo == doctest::Approx(1.9));
+    CHECK(fit.y_hi == doctest::Approx(4.1));
+    CHECK(fit.y1_lo == doctest::Approx(0.0019));
+    CHECK(fit.y1_hi == doctest::Approx(0.0041));
+
+    const PlotView empty = editor::fit_visible_view(
+        t, visible, runs, PlotView{true, 10.0, 11.0, 7.0, 9.0, 3.0, 5.0},
+        ws::circsim::expand_range(0.0, 5.0),
+        ws::circsim::expand_range(0.0, 100.0),
+        ws::circsim::expand_range(0.0, 1.0));
+    CHECK(empty.y_lo == doctest::Approx(7.0));
+    CHECK(empty.y_hi == doctest::Approx(9.0));
+    CHECK(empty.y1_lo == doctest::Approx(3.0));
+    CHECK(empty.y1_hi == doctest::Approx(5.0));
+}
+
+TEST_CASE("fit visible walks every stepped pass and supports sample indices") {
+    ws::spice::Table stepped;
+    stepped.sweep_names = {"time"};
+    stepped.sweep_axes = {{0.0, 1.0, 2.0, 0.0, 1.0, 2.0}};
+    stepped.signals = {{"v(out)", {90.0, 90.0, 90.0, 1.0, 2.0, 3.0}}};
+    const ws::circsim::AxisRuns runs =
+        ws::circsim::split_axis_runs(stepped.sweep_axes[0]);
+    const PlotView fit = editor::fit_visible_view(
+        stepped, std::vector<std::uint8_t>{1u}, runs,
+        PlotView{true, 1.5, 2.5, 0.0, 100.0, 0.0, 1.0},
+        ws::circsim::expand_range(0.0, 2.0),
+        ws::circsim::expand_range(0.0, 100.0),
+        ws::circsim::expand_range(0.0, 1.0));
+    CHECK(fit.y_lo == doctest::Approx(3.0 - (90.0 - 3.0) * 0.05));
+    CHECK(fit.y_hi == doctest::Approx(90.0 + (90.0 - 3.0) * 0.05));
+
+    ws::spice::Table indexed;
+    indexed.signals = {{"v(out)", {100.0, 1.0, 2.0, 100.0}}};
+    const PlotView by_index = editor::fit_visible_view(
+        indexed, std::vector<std::uint8_t>{1u},
+        ws::circsim::split_axis_runs({}),
+        PlotView{true, 0.5, 2.5, 0.0, 100.0, 0.0, 1.0},
+        ws::circsim::expand_range(0.0, 3.0),
+        ws::circsim::expand_range(0.0, 100.0),
+        ws::circsim::expand_range(0.0, 1.0));
+    CHECK(by_index.y_lo == doctest::Approx(0.95));
+    CHECK(by_index.y_hi == doctest::Approx(2.05));
+}
+
+TEST_CASE("Fit visible and Clear marks are live toolbar actions") {
+    Bench b;
+    b.load(ramp_table(41u));
+    b.draw();
+    b.ed.results.view = PlotView{true, 0.001, 0.002, 0.0, 5.0,
+                                 -0.001, 0.001};
+
+    b.gui.ids().push(3);  // button_row_flow's Fit visible cell
+    b.gui.set_focus(b.gui.ids().id("legend.tools"));
+    b.gui.ids().pop();
+    Bench::Mouse enter;
+    enter.enter = true;
+    b.draw(enter);
+    CHECK_FALSE(b.ed.results.fit_visible_requested);
+    CHECK(b.ed.results.view.x_lo == doctest::Approx(0.001));
+    CHECK(b.ed.results.view.x_hi == doctest::Approx(0.002));
+    CHECK(b.ed.results.view.y_lo == doctest::Approx(1.1875));
+    CHECK(b.ed.results.view.y_hi == doctest::Approx(2.5625));
+
+    b.ed.results.markers = {2, 5};
+    b.gui.ids().push(4);  // Clear marks
+    b.gui.set_focus(b.gui.ids().id("legend.tools"));
+    b.gui.ids().pop();
+    b.draw(enter);
+    CHECK(b.ed.results.markers.empty());
+}
+
+TEST_CASE("a plot click plants and toggles a marker; a drag does not") {
+    Bench b;
+    b.load(ramp_table(41u));
+    b.draw();
+    const Bench::FrameBox frame = b.frame_box(b.frame_cmd());
+    const ws::circsim::PlotRange xr = ws::circsim::expand_range(0.0, 0.004);
+    const float click_x =
+        frame.fx + static_cast<float>((0.001 - xr.lo) / (xr.hi - xr.lo) *
+                                      (frame.fx2 - frame.fx));
+    const float click_y = (frame.fy + frame.fy2) * 0.5f;
+    const auto click = [&](float x, float y, float dt) {
+        Bench::Mouse m;
+        m.x = x;
+        m.y = y;
+        m.dt = dt;
+        m.left_down = true;
+        m.left_pressed = true;
+        b.draw(m);
+        m.left_down = false;
+        m.left_pressed = false;
+        m.left_released = true;
+        b.draw(m);
+    };
+
+    click(click_x, click_y, 1.0f);
+    REQUIRE(b.ed.results.markers == std::vector<int>{10});
+    bool saw_live_marker = false;
+    for (const canvas::CanvasCmd& c : b.clc.cmds) {
+        if (c.points.size() == 2u && c.width == doctest::Approx(1.25f) &&
+            c.points[0].x == doctest::Approx(c.points[1].x)) {
+            saw_live_marker = true;
+        }
+    }
+    CHECK(saw_live_marker);
+
+    click(click_x, click_y, 1.0f);  // outside the double-click window
+    CHECK(b.ed.results.markers.empty());
+
+    Bench::Mouse drag;
+    drag.x = frame.fx + 40.0f;
+    drag.y = frame.fy + 40.0f;
+    drag.left_down = true;
+    drag.left_pressed = true;
+    b.draw(drag);
+    drag.left_pressed = false;
+    drag.x += 60.0f;
+    drag.y += 40.0f;
+    b.draw(drag);
+    drag.left_down = false;
+    drag.left_released = true;
+    b.draw(drag);
+    CHECK(b.ed.results.markers.empty());
+    CHECK(b.ed.results.view.active);
+}
+
+TEST_CASE("double-click resets without toggling the first click's marker") {
+    Bench b;
+    b.load(ramp_table(41u));
+    b.draw();
+    const Bench::FrameBox frame = b.frame_box(b.frame_cmd());
+    const float x = (frame.fx + frame.fx2) * 0.5f;
+    const float y = (frame.fy + frame.fy2) * 0.5f;
+    Bench::Mouse m;
+    m.x = x;
+    m.y = y;
+    m.dt = 0.05f;
+    m.left_down = true;
+    m.left_pressed = true;
+    b.draw(m);
+    m.left_down = false;
+    m.left_pressed = false;
+    m.left_released = true;
+    b.draw(m);
+    REQUIRE(b.ed.results.markers.size() == 1u);
+
+    b.ed.results.view.active = true;
+    m.left_released = false;
+    m.left_down = true;
+    m.left_pressed = true;
+    b.draw(m);
+    CHECK_FALSE(b.ed.results.view.active);
+    m.left_down = false;
+    m.left_pressed = false;
+    m.left_released = true;
+    b.draw(m);
+    CHECK(b.ed.results.markers.size() == 1u);
+    CHECK_FALSE(b.ed.results.view.active);
+}
+
+TEST_CASE("marker toggles stay sorted and enforce the eight-marker cap") {
+    ResultsCache cache;
+    CHECK(editor::toggle_plot_marker(cache, 5));
+    CHECK(editor::toggle_plot_marker(cache, 1));
+    CHECK(editor::toggle_plot_marker(cache, 3));
+    CHECK(cache.markers == std::vector<int>{1, 3, 5});
+    CHECK(editor::toggle_plot_marker(cache, 3));
+    CHECK(cache.markers == std::vector<int>{1, 5});
+    CHECK_FALSE(editor::toggle_plot_marker(cache, -1));
+
+    cache.markers.clear();
+    for (int i = 0; i < static_cast<int>(ResultsCache::kMaxMarkers); ++i) {
+        CHECK(editor::toggle_plot_marker(cache, i));
+    }
+    CHECK(cache.markers.size() == ResultsCache::kMaxMarkers);
+    CHECK_FALSE(editor::toggle_plot_marker(cache, 99));
+    CHECK(cache.markers.size() == ResultsCache::kMaxMarkers);
 }
 
 // --- stage 6: the second spine ---------------------------------------------------

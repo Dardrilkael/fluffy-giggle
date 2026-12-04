@@ -26,11 +26,12 @@
 //     albedo in the light's own color.
 //   - the flush: mesh draws are WOVEN between the quad chunks in one
 //     stable (layer, camera-epoch) painter's order, so a billboard can
-//     sit in front of or behind a mesh. Depth-tested (LEQUAL, written),
-//     back-face culled, src-alpha blended - a translucent tint still
-//     writes depth (there is no order-independent transparency), so
-//     draw translucent meshes last (a higher layer) and expect
-//     painter's-order artifacts between them.
+//     sit in front of or behind a mesh. Depth-tested (LEQUAL), back-face
+//     culled and src-alpha blended. MeshMaterial::depth_write defaults
+//     true; alpha-textured surfaces may disable depth writes, but must
+//     be submitted after opaque geometry. This is sorted blending, not
+//     order-independent transparency, so overlapping translucent meshes
+//     can still show painter's-order artifacts.
 //   - on a tie (same layer AND same begin() block) meshes draw BEFORE
 //     the block's billboards, so blended quads composite over opaque
 //     geometry.
@@ -116,6 +117,16 @@ struct MeshMaterial {
     // receives_shadow off for one that should stay evenly lit.
     bool casts_shadow = true;
     bool receives_shadow = true;
+    // A draw lands in front of or behind the meshes already drawn as its
+    // layer decides. Depth-tested (LEQUAL, written), back-face culled,
+    // src-alpha blended - a translucent tint still writes depth (there is
+    // no order-independent transparency), so draw translucent meshes last
+    // (a higher layer) and expect painter's-order artifacts between them.
+    // Keep depth testing but skip depth-buffer writes for alpha-blended
+    // surfaces such as foliage. Such meshes should be submitted after
+    // opaque geometry; transparent texels then reveal the opaque depth
+    // buffer instead of hiding blocks behind the texture.
+    bool depth_write = true;
 };
 
 // The placement of one draw: translation, UNIFORM scale, and a

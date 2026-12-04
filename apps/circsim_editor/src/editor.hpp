@@ -469,6 +469,7 @@ struct ResultsCache {
     int hover = -1;                      // sample index under the cursor
     PlotView view;                       // the manual zoom/pan window
     std::size_t view_for = kNoTable;     // the table `view` belongs to (synced every frame, plot or not)
+    bool fit_visible_requested = false;  // toolbar request, consumed by draw_plot
     PlotGesture gesture;                 // the in-flight plot gesture
     // The shown table's x axis is strictly increasing - a per-table
     // constant of the run (the axis data is immutable once delivered),
@@ -635,11 +636,11 @@ struct ResultsCache {
     // hover answers while the pointer rests; a MARKER stays for the
     // readout the legend spells beside each signal row (the "exact
     // value at a point I choose" the hover alone cannot keep).
-    // NOTE: nothing plants them yet - the click handler E1 describes was
-    // never written (the plot PNG export is the one reader). Their
-    // lifecycle is in place for when it is: per-table view state beside
-    // `visible`/`view`, same key shape - dropped on a table switch
-    // (sync_view) and on a delivery (begin_delivery).
+    // A sub-threshold left release toggles the nearest sample through
+    // toggle_plot_marker; the live plot and PNG export read the same indices.
+    // Lifecycle: per-table view state beside `visible`/`view`, same key shape
+    // - dropped on a table switch (sync_view) and on a delivery
+    // (begin_delivery).
     static constexpr std::size_t kMaxMarkers = 8;
     std::vector<int> markers;
     std::size_t markers_for = kNoTable;  // the table `markers` belong to
@@ -664,6 +665,7 @@ struct ResultsCache {
         // to numbers that no longer exist.
         view = PlotView{};
         view_for = kNoTable;
+        fit_visible_requested = false;
         gesture = PlotGesture{};
         markers.clear();
         markers_for = kNoTable;
@@ -1626,6 +1628,10 @@ struct Editor {
     void refresh_problems(bool from_run,
                           std::vector<ws::circsim::Diag> diags,
                           std::string header, std::uint64_t version);
+    // A failed replacement run has no answer to show. Drop the previous
+    // run's plot/overlay data and playback, but leave Problems and the
+    // live-rerun policy alone. Explicit cancellation retains old results.
+    void invalidate_results();
     void run_erc();
     void refresh_netlist();
 

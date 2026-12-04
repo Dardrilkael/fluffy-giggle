@@ -7,26 +7,135 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
 
 ## What you get
 
-- **A procedurally generated 128 × 64 × 128 voxel world** (8×8 chunks of
-  16×64×16): value-noise fbm terrain with grass/dirt/stone layers, sand
-  shorelines, water at the shore level, scattered wood trunks.
-  Deterministic per seed (seed `0xC0FFEE`).
+- **A procedurally generated 256 × 64 × 256 voxel world** (16×16 chunks of
+  16×64×16): the authoritative `rgba_terrain_core::WorldSampler` generates
+  the 2D elevation, climate, biome, and globally routed hydrology fields.
+  The existing voxel pass adds underground caves, clustered ore veins and
+  trees on top of that sampled surface. All generation is deterministic per
+  seed (default seed `0xC0FFEE`).
+- **World entry screen**: a fresh launch starts with no terrain world generated or loaded. Choose a seed, increment/decrement it or randomize it, then select **Generate / Regenerate PNG**. Terrain sampling runs in the background and writes the authoritative RGBA PNG plus metadata. The result is loaded as a preview behind the menu; it does not enter gameplay. **Load Saved PNG / Preview** loads the previous map without starting the game. **Play World** is enabled only after a map has been previewed and is the only menu action that enters gameplay.
 - **A first-person player**: WASD movement, mouse look, space jump
-  (~1.5 m apex — clears a full block with margin), shift sprint — a
-  physics3d dynamic Box (0.6 × 1.8 × 0.6)
-  against a static **collision shell** (one Box per exposed solid cell,
-  ~17k bodies), at a 60 Hz fixed tick. The controller was validated
-  headlessly first (`libs/physics/tests/test_voxel_proto.cpp`): rest,
-  exact walk speed, and the jump apex are pinned by tests.
-- **Block interaction**: left mouse breaks, right mouse places (the
-  hotbar's selected type), both through an Amanatides & Woo DDA voxel
-  raycast with a 7-block reach. Placement is guarded against entombing
-  the player. Edits rebuild the touched chunk's mesh (and a boundary
-  block's neighbor chunk).
-- **HUD**: crosshair, a 5-slot block hotbar (keys 1–5), an FPS counter,
-  position/grounded readout, and the controls line.
+  (~1.5 m apex — clears a full block with margin), shift sprint. The
+  player uses a backend-independent swept-AABB character controller
+  against the chunk data directly: no static terrain rigid bodies and no
+  player rigid body. Collision work is limited to the player's swept
+  local bounds, with axis-separated wall sliding, overlap recovery,
+  jump buffering and coyote time. Jolt remains available through
+  `ws::physics3d::World3D` for ordinary dynamic objects.
+- **Block interaction**: hold left mouse to mine (progress bar under the crosshair, crack overlay on the target block); right mouse places the selected hotbar stack and consumes one item. The DDA raycast has a 7-block reach and placement cannot entomb the player. Mining speed depends on the held tool: pickaxes are fast on stone/ore, axes on wood, shovels on dirt/sand. Stone and ore require a pickaxe to drop anything; iron ore needs stone tier or better. Tools wear out (durability bar on the hotbar); the bare hand never breaks but is slow on hard blocks.
+- **Expanded blocks**: cobblestone, planks, bricks, glass, leaves, coal/iron ore, gravel, clay, snow, ice, sandstone, mud, mossy stone, red sand, basalt and peat. New variants reuse the closest matching resource-pack texture when an exact asset is absent. Leaves use a cut-out alpha pass; glass and ice share a resource-pack tile and are rendered in that same no-depth-write pass. Face culling preserves opaque neighbor faces behind cut-out materials.
+- **Inventory and crafting**: 27 stackable slots, a 9-slot hotbar, stack limit 64, item counts, and a 15-recipe book (6 material recipes + 9 tool recipes). Tools occupy individual slots and carry durability. E opens inventory, C opens crafting (two-column panel), F1-F12 craft the listed recipes when materials are available; all recipes are also clickable.
+- **Tools**: three tiers (wood/stone/iron) of pickaxes, axes and shovels. Each tier is faster and more durable than the last (speed 2/4/6, mining level 1/2/3, wear 60/132/251). Crafted from planks/cobblestone/iron ingots + sticks (shapeless).
+- **HUD**: crosshair with mining progress bar, a 9-slot item hotbar (keys 1–9) with durability bars on tools, selected item name, an FPS counter, position/grounded readout, and the controls line.
 - **Audio**: synthesized place/break "tock" one-shots (in-memory PCM
   through `ws::audio::SoundDesc` — no asset files).
+
+## Terrain-generation ownership
+
+`libs/rgba_terrain_core/src/world_sampler.cpp` is the single authoritative
+2D world generator used by the voxel game's PNG pipeline. It owns gradient
+noise, continental and regional terrain, climate, biome selection, and
+finite-world hydrology. The game-specific world profile is centralized in
+`src/terrain_world_profile.hpp`; its feature scales are expressed in world
+units (one block = one unit), not recomputed from image dimensions.
+
+`generate_synthetic_map()` remains available for source compatibility with
+older callers and tests. It is only a v1 RGBA adapter over `WorldSampler`;
+it no longer owns a second noise, climate, biome, or river algorithm. Its
+legacy channel packing is retained, so old consumers can continue reading
+the original material and biome/flag fields. New production code should
+construct a `WorldSampler` and use `generate_rgba_region()` with the v2
+`MaterialFeatureFlags` / `BiomeId` layout.
+
+The production sampler runs deterministic stream-power hydraulic incision
+and thermal talus relaxation over the complete finite routing grid before
+final D8 flow accumulation. The resulting elevation offsets are interpolated
+into the RGBA map, so independently generated chunks share the same eroded
+surface. This whole-world pass is used when the routing grid fits the
+existing one-million-cell safety limit; oversized worlds retain the bounded
+local hydrology fallback without global erosion. Set
+`WorldHydrologySettings::erosion_enabled = false` only for baseline
+comparisons or intentionally un-eroded test maps.
+
+The voxel-only detail pass is deliberately separate from 2D world generation:
+caves, ores, and vegetation are gameplay details, not competing sources for
+the production terrain surface, climate, or river network. The older
+`World::generate()` implementation remains only as a standalone compatibility
+path for headless logic tests and the opt-in benchmark; it is not the normal
+gameplay world-generation path.
+
+## Generating and loading worlds
+
+The title screen generates the game's native 256×256 map without an external
+script. The seed is editable with the minus/plus buttons or **randomize**.
+**Generate New World / Play** writes these authoritative files relative to
+the process working directory:
+
+```
+worlds/generated-world/terrain.png
+worlds/generated-world/terrain.rgba-terrain
+```
+
+The PNG uses RGBA terrain v2: R/G are 16-bit height, B stores the surface
+material and feature flags, and A stores the full biome ID. The game rebuilds
+the voxel volume from those two files and imports it directly.
+
+
+The same generation pass also writes the typed, reusable data-map collection
+under `worlds/generated-world/maps/`. These maps are data products, not
+display-only diagnostics:
+
+- 16-bit grayscale PNGs: `elevation.png`, `temperature.png`,
+  `humidity.png`, `precipitation.png`, `orographic-lift.png`,
+  `rain-shadow.png`, `ocean-moisture.png`, `flow-accumulation.png`,
+  `river-strength.png`, `lake-depth.png`, `river-influence.png`,
+  `mountain-peak-distance.png`, `hydraulic-erosion-delta.png`,
+  `thermal-erosion-delta.png`, `fluvial-terrain-delta.png`.
+- 8-bit grayscale categorical PNGs: `ocean-mask.png`, `biome-id.png`,
+  `ecosystem-id.png`, `material-id.png`, `feature-flags.png`,
+  `drainage-direction.png`, `stream-order.png`, `river-class.png`,
+  `lake-mask.png`. Values are exact IDs/flags, not colorized previews.
+- `watershed-ids.u32le`: one unsigned 32-bit little-endian watershed ID per
+  pixel, row-major. This preserves basin identifiers beyond the 8-bit range.
+- `maps.json`: dimensions, coordinate origin/convention, 1 metre per pixel,
+  layer meaning, bit depth, units, encoding, and physical decode ranges.
+
+The original RGBA v2 `terrain.png` and `.rgba-terrain` sidecar remain the
+voxel import source. The additional maps do not change or participate in the
+game's terrain reconstruction. The current game profile remains 256x256 at 1 metre per pixel (one terrain
+sample per 1-metre voxel block). Larger resolutions and multi-resolution
+regional tiling are future work, not part of this first export implementation.
+
+Each generated world also writes diagnostic preview PNGs under
+`worlds/generated-world/diagnostics/`. These are display-only outputs and do
+not participate in world loading:
+
+- `temperature.png`, `humidity.png`, `precipitation.png`
+- `orographic-lift.png`, `rain-shadow.png`, `ocean-moisture.png`
+- `flow-accumulation.png`, `river-strength.png`
+- `drainage-direction.png` (eight distinct colors for D8 directions; black
+  represents a sink)
+- `stream-order.png` (Strahler order), `river-class.png` (stream, river,
+  major river), and `watershed-basins.png` (stable outlet-basin labels)
+- `river-influence.png` (channel/bank/floodplain influence) and
+  `mountain-peak-distance.png` (distance-derived mountain-system influence)
+- `lake-depth.png`, `lake-basins.png`
+- `erosion-delta.png` (red = hydraulic incision, blue = hydraulic deposition)
+- `hydraulic-erosion-delta.png`, `thermal-erosion-delta.png`, and
+  `fluvial-terrain-delta.png` (the three terrain-shaping contributions
+  visualized separately)
+
+The accumulation, lake-depth, river-influence, and geomorphology-delta
+previews use normalization across the entire routing grid, so their values
+remain visually consistent when the same world is generated in separate
+regions. The watershed, Strahler and river-class layers are categorical
+diagnostics; their labels are stable for a given seed and world extent. A separate
+`.rgba-voxels` file is not required. Generation stays on a worker thread;
+the PNG import and GPU chunk-mesh upload happen on the main/render thread.
+
+On Android, the app's working directory is changed to its private internal
+data directory, so the generated files stay inside app storage. The desktop
+path is relative to the directory from which `voxel_game` is launched.
 
 ## Controls
 
@@ -36,10 +145,39 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
 | W A S D | move |
 | space | jump |
 | shift | sprint |
-| 1–5 | hotbar select |
+| 1–9 | hotbar select |
+| E | inventory |
+| C | crafting |
+| F1–F6 | craft listed recipe |
 | LMB | break block |
 | RMB | place block |
-| esc | quit |
+| esc | pause menu |
+
+## Texture assets
+
+The atlas is generated from the Minecraft resource-pack files; do not edit
+`src/texture_atlas.hpp` by hand. Extract the archive so the directory
+contains files such as `grass_block_top.png`, `dirt.png`,
+`oak_log.png`, `cobblestone.png`, `coal_ore.png` and `iron_ore.png`.
+Then run from the repository root:
+
+```powershell
+py scripts/create_atlas.py --assets "C:\\path\\to\\extracted\\textures\\block"
+py scripts/create_atlas.py --check
+```
+
+With the supplied archive, the generator resolves 15 distinct textures:
+grass top/side, dirt, stone, oak log top/side, sand, water, cobblestone,
+oak planks, bricks, glass, oak leaves, coal ore and iron ore. It writes the
+PNG data and block-to-face table into `src/texture_atlas.hpp`, plus
+`download/atlas_preview.png`. It also bakes
+Minecraft's temperate-biome tint into the grayscale `grass_block_top`
+and `oak_leaves` masks (preserving leaf transparency); without this,
+grass tops and leaves appear gray because the game does not yet have a
+biome-color shader. Re-run the generator after updating it. The generator prints the resolved
+slot manifest so missing or incorrectly selected assets are immediately
+visible. The game now has a compile-time guard that rejects an atlas whose block rows no
+longer match the `Block` enum.
 
 ## Building
 
@@ -60,27 +198,29 @@ next pass (drag-look).
 
 Note: the app appears in the configure automatically only when its whole
 lib set is configured (`ws_want_voxel_game`); a subset build that omits
-`ui`, `physics` or `audio` silently skips the app (the repo's gating
-contract).
+`ui`, `physics`, `audio`, `gameplay` or `rgba_terrain_core` silently skips
+the app (the repo's gating contract).
 
 ## The architecture
 
 ```
-src/world.hpp/.cpp    the voxel data model: the block table (8×8 chunks),
-                      seeded fbm terrain, per-(chunk, block-type) chunk
-                      meshing (face-culled quads → one r3d::MeshData each),
-                      and the DDA voxel raycast.
-src/player.hpp/.cpp   the FPS controller: the physics3d Box body, yaw/pitch
-                      look, velocity-exact movement (the controller owns
-                      the horizontal velocity; gravity owns the vertical),
-                      contact-driven grounding.
-src/renderer.hpp/.cpp the game→render coordinate bridge: the mirrored
-                      camera (game +Y up → r3d's +Y down) and the scene
-                      light; draws every chunk mesh.
-src/main.cpp          the VoxelApp: the App shell subclass, input mapping,
-                      the interaction (raycast + chunk rebuild + physics
-                      cell add/remove), the HUD, the audio one-shots, and
-                      the desktop/Android entry points.
+src/world.hpp/.cpp    the voxel data model and 3D detail pass (caves, ore,
+                      vegetation), greedy meshing and a zero-copy
+                      VoxelGrid3D view over chunks.
+src/terrain_world_profile.hpp
+                      shared world-unit scales and output settings for the
+                      authoritative WorldSampler pipeline.
+src/inventory.hpp     stackable item inventory, recipe definitions and atomic crafting.\nsrc/player.hpp/.cpp   the FPS character controller: yaw/pitch look,
+                      gravity/jump integration, swept-AABB movement,
+                      axis-separated sliding and probe-based grounding.
+libs/physics/...      backend-independent VoxelGrid3D: bounded occupancy
+                      queries, Amanatides-Woo DDA raycast, AABB overlap,
+                      swept-AABB collision and penetration recovery.
+src/renderer.hpp/.cpp the game→render coordinate bridge: camera and light;
+                      draws every chunk mesh.
+src/main.cpp          the VoxelApp: title/pause menus, input mapping,
+                      world generation/loading, block interaction, HUD and audio.
+src/terrain_world_io.* the app-owned RGBA v2 PNG writer and PNG-to-world importer.
 ```
 
 Two coordinate frames, spelled once each (see `world.hpp`'s header
@@ -91,17 +231,16 @@ camera builder mirrors the player's pose).
 
 ## Known limits (the honest list)
 
-- The collision grid is the **shell** — every solid cell with an open
-  face (see `World::is_exposed`), re-derived around every edit: digging
-  deep and tunneling mid-hill just work. The shell is ~17k bodies for
-  the shipped seed (measured; the regression test pins it inside the
-  budget, and a full World3D acceptance case creates every shell body
-  plus the player's). The one soft spot: the border columns' outboard
-  faces are not collision (the void reads solid for the exposure test).
-- The water block type exists in the palette but is not meshed or
-  swimmable — it only shapes the terrain (sand shorelines).
+- The voxel collision view reads the world's current chunk data on every
+  query. Edits become collision-visible immediately; there is no
+  collision-mesh rebuild or per-voxel rigid-body lifecycle. Out-of-world
+  cells are empty, matching the world's open-void boundary policy.
+- Water renders exposed top surfaces for lakes and river channels, but
+  does not yet have side-wall rendering, animated flow, swimming or
+  buoyancy physics.
 - Mouse look is free-cursor (window-edge clamped): the shell has no
   pointer-lock seam yet; the deltas are the same, the pointer stays
   visible.
-- No chunk streaming: the 8×8 world exists up front (~a second of
-  mesh uploads at startup).
+- No chunk streaming: the 16×16 world exists up front. The new 3D cave
+  and ore fields add CPU work during startup generation; terrain is still
+  generated once rather than streamed.

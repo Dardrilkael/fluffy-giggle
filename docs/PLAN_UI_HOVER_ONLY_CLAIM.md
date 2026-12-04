@@ -1,7 +1,8 @@
 # The hover-only claim — plan (the why-is-this-disabled gap)
 
-Status: **draft** (2026-11-06) — for review; nothing implemented, nothing
-committed.
+Status: **implemented** (2026-12-01) — the fixed-capacity mouse-only
+hover-only lane, delayed disabled explanations and headless regressions are
+in the workspace. No commit was created for this interaction pass.
 
 ## The gap
 
@@ -50,22 +51,20 @@ claim exists:
    `blocked` expression at gui_context.cpp:892). HitShape is ignored —
    a locked widget's tooltip area is its visual bounds, its shape pads
    an interactivity that does not exist.
-2. **Resolution** (end_frame, beside the `hot_prev` write,
-   gui_context.cpp:189-191): per pointer, among the registered rects
-   containing the pointer — the winner is the highest layer, later
-   registration within a layer (mirroring the hot claim's
-   `layer >=` unseat, gui_context.cpp:910-915) — **but only when that
-   pointer's hot lane is EMPTY this frame** (`track.hot ==
+2. **Resolution** (end_frame, beside the `hot_prev` write): for the
+   mouse pointer, among the registered rects containing the pointer —
+   the winner is the highest layer, later registration within a layer
+   (mirroring the hot claim's `layer >=` unseat) — **but only when the
+   mouse's hot lane is EMPTY this frame** (`track.hot ==
    kInvalidWidgetId` at end_frame is this frame's final hot) and the
    pointer is not cancelled. A live claimant owns the pointer's chrome;
    the fallback exists only where nothing live claimed. The winner and
    its stratum settle into the track (the M7 idiom: end_frame writes
-   what next frame reads).
+   what next frame reads). Non-mouse tracks explicitly settle no claim.
 3. **Reporting**: the disabled branch's `WidgetResult.hit.hovered`
-   answers the settled fallback — `inside && !cancelled && !blocked &&
-   hover_only_prev == id`, the exact shape of the hot lane's settled
-   report (gui_context.cpp:902-903), folded per pointer like every
-   hit_test answer. `state` stays `WidgetState::Disabled` — no stock
+   answers the settled mouse fallback only while the pointer remains in
+   a current eligible registration, uncancelled and unblocked, and no
+   live widget is hot. `state` stays `WidgetState::Disabled` — no stock
    face changes (control_disabled covers idle/hover/press, the M10 look
    decision); the field is for the caller and the delay clocks.
 4. **The delay**: `tooltip_delayed`'s clock banks while
@@ -80,17 +79,17 @@ claim exists:
 
 Consequences worth stating:
 
-- One tooltip per pointer from the lane: overlapping locked widgets
-  arbitrate (topmost layer, then later) — the tap-defect lesson, no
+- One disabled explanation from the mouse lane: overlapping locked
+  widgets arbitrate (topmost layer, then later) — the tap-defect lesson, no
   double tooltips. A locked widget overlapping a LIVE one never tooltips
   (the live one claimed hot): the click target owns the pointer's
   chrome, and M10's pass-through semantics stay untouched.
 - The flicker contract holds: the lane settles one frame late exactly
   like `hot_prev`, so "a flickering hover never banks enough rest to
   fire" (widgets_overlays.cpp:164-166) stays true for locked rows.
-- Tooltips stay mouse-spelled: `tooltip_delayed` reads the mouse track;
-  the lane folds per pointer but the clock never does. The Android
-  bridge's mirror behaves exactly as it does for `is_hot` today.
+- Tooltips and the lane's publication/reporting stay mouse-spelled:
+  touch never settles an explanation claim or banks the delay clock.
+  The Android bridge's mirror behaves exactly as it does for `is_hot`.
 - Disabled widgets still skip the duplicate census (M10); a duplicate
   id in the lane is harmless (same id, same rect, same answer).
 
@@ -113,10 +112,10 @@ Consequences worth stating:
 4. `state()`'s disabled branch (gui_context.cpp:821-833): register
    (veil-gated, clip-intersected, capacity warn-once) and fold the
    settled report into `result.hit.hovered` / `result.hit.pointer`.
-5. `end_frame` (gui_context.cpp:189-191, beside `track.hot_prev =
-   track.hot`): the per-track resolution walk — containment, the
-   hot-lane-empty gate, `!cancelled`, the `>=` layer arbitration —
-   writing `hover_only_prev` + `hover_only_layer`.
+5. `end_frame` (beside `track.hot_prev = track.hot`): the mouse-only
+   resolution walk — containment, the hot-lane-empty gate, `!cancelled`,
+   the `>=` layer arbitration — writing `hover_only_prev` +
+   `hover_only_layer`; non-mouse tracks explicitly clear both.
 6. `tooltip_delayed` (widgets_overlays.cpp:171): the clock condition
    gains the second lane.
 7. Docs: widgets.hpp:797-805 (tooltip_delayed's comment gains the
@@ -192,3 +191,20 @@ nothing platform-side moves).
 
 One commit: `ui gui: the hover-only lane - locked widgets settle hover
 for their tooltips`.
+
+## Validation (2026-12-01)
+
+- Debug and Release builds succeeded for the GUI suite targets and
+  `ui_gallery`; `check_deps` passed (253 files), and `git diff --check`
+  was clean.
+- The complete debug `ctest -R ui` selection passed 646/652 entries;
+  Release passed 645/651. In both configurations the six failures are
+  three unique cases plus their whole-suite executables: the separately
+  modified selectable stock/split byte comparison (8 vs 16 vertices), the
+  concurrent tree slider grip expectation (85.4 vs 86.4), and the
+  property-grid allocation-stability gate. The disabled-hover `ui_gui`
+  suite, directional/key-repeat coverage and virtualized-table pause
+  regression pass in both configurations.
+- The native Debug gallery rendered for a six-second launch smoke and
+  accepted a close request. Interactive keyboard/tooltip acceptance was
+  not automated; touch and Android were not run. No commit was created.

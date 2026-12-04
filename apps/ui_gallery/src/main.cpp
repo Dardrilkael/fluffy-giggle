@@ -1490,6 +1490,11 @@ private:
     bool skin_toggle_[3] = {false, true, true};
     int skin_pick_[3] = {0, 1, 2};
     float skin_slide_[3] = {0.3f, 0.6f, 0.8f};
+    bool skin_tree_open_[3] = {true, true, true};
+    bool tree_project_open_ = true;
+    bool tree_src_open_ = true;
+    bool tree_assets_open_ = false;
+    int tree_sel_ = 3;
     // The canvas page's view + renderer (stage 14).
     canvas::CanvasView canvas_view_{};
     canvas::Renderer2DCanvas canvas_renderer_{};
@@ -2219,6 +2224,26 @@ void GalleryApp::draw_gallery(const ws::ui::r2d::FrameSize& frame) {
                 }
             }
         }
+        gui::text(layout_, chrome_,
+                  "click a nav button, then move with arrows (hold to repeat):",
+                  -1.0f);
+        if (gui::button(gui_, layout_, chrome_, "nav: north west", half)) {
+            ++clicks_;
+        }
+        layout_.same_line();
+        if (gui::button(gui_, layout_, chrome_, "nav: north east", half)) {
+            ++clicks_;
+        }
+        if (gui::button(gui_, layout_, chrome_, "nav: south west", half)) {
+            ++clicks_;
+        }
+        layout_.same_line();
+        if (gui::button(gui_, layout_, chrome_, "nav: south east", half)) {
+            ++clicks_;
+        }
+        gui::text(layout_, chrome_,
+                  "sliders, numeric fields, tables and text keep their own arrows",
+                  -1.0f);
         char clicks_line[48];
         std::snprintf(clicks_line, sizeof clicks_line, "clicks so far: %d",
                       clicks_);
@@ -2342,6 +2367,33 @@ void GalleryApp::draw_gallery(const ws::ui::r2d::FrameSize& frame) {
             if (gui::selectable(gui_, layout_, chrome_, rows[i],
                                 list_sel_ == i)) {
                 list_sel_ = i;
+            }
+        }
+        gui::text(layout_, chrome_,
+                  "tree rows - nested branches, selection and a locked file:",
+                  -1.0f);
+        const auto tree_row = [&](const char* label, int depth, int index,
+                                  bool* open = nullptr, bool disabled = false) {
+            gui_.ids().push(index);
+            const bool activated = gui::tree_node(gui_, layout_, chrome_, label,
+                                                  depth, tree_sel_ == index, open,
+                                                  -1.0f, disabled);
+            gui_.ids().pop();
+            if (activated) {
+                tree_sel_ = index;
+            }
+        };
+        tree_row("project", 0, 0, &tree_project_open_);
+        if (tree_project_open_) {
+            tree_row("src", 1, 1, &tree_src_open_);
+            if (tree_src_open_) {
+                tree_row("main.cpp", 2, 2);
+                tree_row("widgets.cpp", 2, 3);
+            }
+            tree_row("assets", 1, 4, &tree_assets_open_);
+            if (tree_assets_open_) {
+                tree_row("theme.json", 2, 5);
+                tree_row("locked.png", 2, 6, nullptr, true);
             }
         }
         gui::text(layout_, chrome_,
@@ -2635,7 +2687,10 @@ void GalleryApp::draw_gallery(const ws::ui::r2d::FrameSize& frame) {
                   "one begin_disabled greys everything inside it and",
                   -1.0f);
         gui::text(layout_, chrome_,
-                  "refuses it the pointer, the wheel and the Tab walk:",
+                  "refuses pointer, focus and Tab; clicks pass through.",
+                  -1.0f);
+        gui::text(layout_, chrome_,
+                  "when locked, rest the mouse on a row for its reason:",
                   -1.0f);
         (void)gui::checkbox(gui_, layout_, chrome_, "lock the rows below",
                             lock_);
@@ -2650,6 +2705,16 @@ void GalleryApp::draw_gallery(const ws::ui::r2d::FrameSize& frame) {
                               lock_slide_, 0.0f, 1.0f, -1.0f)) {
         }
         gui_.end_disabled();
+        if (lock_ && view_tooltips_) {
+            const gui::Rect mouse{gui_.input().mouse_x, gui_.input().mouse_y,
+                                  0.0f, 0.0f};
+            gui::tooltip_text(gui_, layout_, chrome_, "a locked button", mouse,
+                              "unlock the rows to press this button");
+            gui::tooltip_text(gui_, layout_, chrome_, "a locked checkbox", mouse,
+                              "unlock the rows to change this checkbox");
+            gui::tooltip_text(gui_, layout_, chrome_, "a locked slider", mouse,
+                              "unlock the rows to adjust this slider");
+        }
     }
 
     // --- custom look: the stage-11 behavior/draw seam ----------------------
@@ -2830,8 +2895,8 @@ void GalleryApp::draw_gallery(const ws::ui::r2d::FrameSize& frame) {
         // one and overrides tokens + the painter rows (flat_skin::table).
         const float board_w =
             std::max(0.0f, (page.width - 2.0f * chrome_.spacing) / 3.0f);
-        const float board_h = 5.0f * chrome_.control_height +
-                              5.0f * chrome_.spacing + 2.0f * chrome_.padding;
+        const float board_h = 8.0f * chrome_.control_height +
+                              8.0f * chrome_.spacing + 2.0f * chrome_.padding;
 
         gui::ChromeTheme boards[3];
         boards[0] = chrome_;  // stock dark (the app's live accent included)
@@ -2865,6 +2930,7 @@ void GalleryApp::draw_gallery(const ws::ui::r2d::FrameSize& frame) {
             (void)gui::begin_panel(gui_, layout_, theme, kBoardNames[board],
                                    bounds);
             {
+                gui_.ids().push(board);
                 if (gui::button(gui_, layout_, theme, "button", -1.0f, {},
                                 false,
                                 board == 2 ? gui::ButtonStyle::secondary
@@ -2880,6 +2946,14 @@ void GalleryApp::draw_gallery(const ws::ui::r2d::FrameSize& frame) {
                                  board);
                 (void)gui::slider_float(gui_, layout_, theme, "slide",
                                         skin_slide_[board], 0.0f, 1.0f, -1.0f);
+                (void)gui::selectable(gui_, layout_, theme, "selected row",
+                                      true);
+                (void)gui::tree_node(gui_, layout_, theme, "branch", 0, false,
+                                     &skin_tree_open_[board]);
+                if (skin_tree_open_[board]) {
+                    (void)gui::tree_node(gui_, layout_, theme, "leaf", 1, true);
+                }
+                gui_.ids().pop();
             }
             gui::end_panel(gui_, layout_);
         }

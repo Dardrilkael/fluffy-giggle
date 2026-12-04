@@ -556,6 +556,39 @@ bool set_member_pos(Editor& ed, const Selection& m, Pos at) {
     return false;
 }
 
+}  // namespace
+
+void cancel_canvas_interaction(Editor& ed) {
+    // A live drag has already written its landing into the schematic.
+    // Put it back before dropping the gesture: the release that follows
+    // must find neither a move to commit nor an undo step to create.
+    if (ed.group_drag.active) {
+        for (std::size_t i = 0; i < ed.group_drag.set.size(); ++i) {
+            (void)set_member_pos(ed, ed.group_drag.set[i],
+                                 ed.group_drag.starts[i]);
+        }
+        ed.group_drag = Editor::GroupDrag{};
+        return;
+    }
+    if (ed.drag.kind != Editor::Drag::Kind::None) {
+        (void)set_drag_pos(ed, ed.drag.start_world);
+        ed.drag = Editor::Drag{};
+        return;
+    }
+    if (ed.box.active) {
+        ed.box = BoxSelect{};
+    } else if (ed.wire_draft.active) {
+        ed.wire_draft = Editor::WireDraft{};
+    } else if (ed.tool != Tool::Select) {
+        ed.tool = Tool::Select;
+    } else {
+        ed.sel.clear();
+        ed.multi.clear();
+    }
+}
+
+namespace {
+
 // THE TOUCH GESTURE PASS (the ws::gestures rewrite). One call per
 // frame, before any mouse read: the arbiter folds the frame's touch
 // table into its gesture state and answers the actions; this function
@@ -721,6 +754,17 @@ void handle_pointer(Editor& ed, gui::GuiContext& gui,
     // already: touch_ok is true on the tap's frame, the one frame a
     // touch click is legitimate.
     if (!touch_ok) {
+        return;
+    }
+
+    // Cancellation outranks every pointer owner below: a drag/box in
+    // flight returns before the tool ladder, so handling it there would
+    // leave the live-mutated geometry stranded until the button release.
+    if (gui.claims_open() &&
+        in.mouse_pressed[ws::input::mouse::kRight] != 0 &&
+        (inside || ed.drag.kind != Editor::Drag::Kind::None ||
+         ed.group_drag.active || ed.box.active)) {
+        cancel_canvas_interaction(ed);
         return;
     }
 
@@ -1466,22 +1510,6 @@ void handle_pointer(Editor& ed, gui::GuiContext& gui,
             }
         }
         return;
-    }
-
-    // Right click: the staging - the in-flight box cancels first,
-    // then the draft, the tool disarms, the selection clears last (a
-    // stray click used to kill the draft AND the tool in one go; the
-    // Esc command keeps the same ladder).
-    if (in.mouse_pressed[ws::input::mouse::kRight] != 0) {
-        if (ed.box.active) {
-            ed.box = BoxSelect{};
-        } else if (ed.wire_draft.active) {
-            ed.wire_draft = Editor::WireDraft{};
-        } else if (ed.tool != Tool::Select) {
-            ed.tool = Tool::Select;
-        } else {
-            ed.sel.clear();
-        }
     }
 }
 

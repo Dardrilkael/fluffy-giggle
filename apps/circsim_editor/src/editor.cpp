@@ -1578,6 +1578,18 @@ std::size_t Editor::shown_sample(const ws::spice::Table& t,
     return ws::circsim::overlay_playhead_sample(t, playhead);
 }
 
+void Editor::invalidate_results() {
+    // Delivery ids are also the export picker's stale-completion guard.
+    // Keep the epoch monotonic across a failed run so the next success can
+    // never reuse an id captured by a picker that is still open.
+    const std::uint64_t run_id = results.run_id;
+    results = ResultsCache{};
+    results.run_id = run_id;
+    playback = Playback{};
+    transport_scrub = false;
+    results_scrub = false;
+}
+
 void Editor::document_changed() {
     tool = Tool::Select;
     place_symbol.clear();

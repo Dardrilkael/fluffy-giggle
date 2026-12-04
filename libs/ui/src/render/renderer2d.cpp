@@ -5,24 +5,14 @@
 #include <climits>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <span>
 
 #include "text/default_font.h"
 #include "text/font.h"
 
-#if defined(_MSC_VER)
-#pragma warning(push, 0)
-#elif defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Weverything"
-#endif
-#include <stb_image.h>  // declarations only; the implementation TU is stb_impl.cpp
-#if defined(_MSC_VER)
-#pragma warning(pop)
-#elif defined(__clang__)
-#pragma clang diagnostic pop
-#endif
-
+#include <ws/image/image.hpp>
 #include <ws/core/log.hpp>
 
 namespace ws::ui::r2d {
@@ -828,23 +818,25 @@ Texture Renderer2D::load_texture(const char* path) {
                        "GPU context is alive", path);
         return texture;
     }
-    int width = 0;
-    int height = 0;
-    // Force 4 B/px: the registry is R8G8B8A8_UNORM (matches the UNORM
-    // swapchain and the ImGui font atlas, so colors render as authored).
-    stbi_uc* pixels = stbi_load(path, &width, &height, nullptr, STBI_rgb_alpha);
-    if (pixels == nullptr) {
-        ws::core::warn("ui: r2d::load_texture('{}') failed - {} (using white)",
-                       path, stbi_failure_reason());
+    if (path == nullptr || *path == '\0') {
+        ws::core::warn("ui: r2d::load_texture() received an empty path "
+                       "(using white)");
         return texture;
     }
-    if (!upload_texture(pixels, static_cast<uint32_t>(width),
-                       static_cast<uint32_t>(height), &texture)) {
+    // Force 4 B/px for the R8G8B8A8_UNORM texture registry.
+    auto decoded = ws::image::load_file(
+        path, ws::image::LoadOptions{ws::image::Channels::rgba});
+    if (!decoded) {
+        ws::core::warn("ui: r2d::load_texture('{}') failed - {} (using white)",
+                       path, decoded.error().message);
+        return texture;
+    }
+    if (!upload_texture(decoded->pixels.data(), decoded->width,
+                       decoded->height, &texture)) {
         ws::core::warn("ui: r2d::load_texture('{}') upload failed - using "
                        "white", path);
         texture = Texture{};
     }
-    stbi_image_free(pixels);
     return texture;
 }
 
@@ -867,26 +859,23 @@ Texture Renderer2D::load_texture_from_memory(const void* data,
                        size);
         return texture;
     }
-    int width = 0;
-    int height = 0;
-    // Force 4 B/px: the registry is R8G8B8A8_UNORM (matches the UNORM
-    // swapchain and the ImGui font atlas, so colors render as authored).
-    stbi_uc* pixels = stbi_load_from_memory(
-        static_cast<const stbi_uc*>(data), static_cast<int>(size), &width,
-        &height, nullptr, STBI_rgb_alpha);
-    if (pixels == nullptr) {
+    // Force 4 B/px for the R8G8B8A8_UNORM texture registry.
+    const auto* encoded = static_cast<const std::uint8_t*>(data);
+    auto decoded = ws::image::load_memory(
+        std::span<const std::uint8_t>(encoded, size),
+        ws::image::LoadOptions{ws::image::Channels::rgba});
+    if (!decoded) {
         ws::core::warn("ui: r2d::load_texture_from_memory() failed - {} "
                        "(using white)",
-                       stbi_failure_reason());
+                       decoded.error().message);
         return texture;
     }
-    if (!upload_texture(pixels, static_cast<uint32_t>(width),
-                        static_cast<uint32_t>(height), &texture)) {
+    if (!upload_texture(decoded->pixels.data(), decoded->width,
+                        decoded->height, &texture)) {
         ws::core::warn("ui: r2d::load_texture_from_memory() upload failed "
                        "- using white");
         texture = Texture{};
     }
-    stbi_image_free(pixels);
     return texture;
 }
 
@@ -1211,32 +1200,27 @@ std::vector<Sprite> Renderer2D::load_atlas(
         return sprites;
     }
 
-    // Load everything first (pure CPU), pack (which copies), then the stb
+    // Load everything first (pure CPU), pack (which copies), then the image
     // buffers can go. Each page uploads once, afterwards.
     std::vector<atlas::SourceImage> sources(count);
-    std::vector<stbi_uc*> stbi_pixels(count, nullptr);
+    std::vector<ws::image::Image> images;  // keep alive until packing done
+    images.reserve(count);
     std::size_t i = 0;
     for (const char* path : paths) {
-        int width = 0;
-        int height = 0;
-        stbi_pixels[i] =
-            stbi_load(path, &width, &height, nullptr, STBI_rgb_alpha);
-        if (stbi_pixels[i] != nullptr) {
-            sources[i] = {stbi_pixels[i], static_cast<std::uint32_t>(width),
-                          static_cast<std::uint32_t>(height)};
+        auto result = ws::image::load_rgba8_file(path);
+        if (result) {
+            images.push_back(std::move(*result));
+            sources[i] = {images.back().pixels.data(),
+                          images.back().width, images.back().height};
         } else {
             ws::core::warn("ui: r2d::load_atlas('{}') failed - {} (white "
                            "sprite)",
-                           path, stbi_failure_reason());
+                           path, result.error().message);
         }
         ++i;
     }
     atlas::Packing packed = atlas::pack(sources.data(), count);
-    for (stbi_uc* pixels : stbi_pixels) {
-        if (pixels != nullptr) {
-            stbi_image_free(pixels);
-        }
-    }
+    // images goes out of scope here, freeing the decoded pixels
 
     // A failed page upload degrades only its sprites, not the whole atlas.
     std::vector<std::uint32_t> page_ids(packed.pages.size(), 0);
@@ -1346,39 +1330,38 @@ Font Renderer2D::publish_baked_font(const font::BakedFont& baked,
         }
     }
 
-    // The built-in icons ride the same pack (P6): rasterized at the
-    // font's own pixel height, appended as sources, their sprites
-    // patched into side entries that land in the lazy table after the
-    // Font exists - every baked font carries the set, so the stock icon
-    // mapping is just the theme font's own glyphs. advance 0 and the
-    // sentinel-sprite degrade keep them out of the text flow: a missing
-    // icon draws no sprite, the pre-icon square instead.
+    // The built-in icons ride the same pack (P6). Their analytic shapes
+    // bake above text resolution: the command toolbar draws a 16 px font's
+    // icons at 22 px, and the old text-sized source made every edge an
+    // upscale. The sprites carry the extra texels; the Glyph metrics below
+    // stay logical so draw_text's direct-icon spelling keeps its old box.
+    // advance 0 and the sentinel-sprite degrade keep them out of text flow.
     std::vector<Font::Glyph> icon_glyphs(font::kIconCount);
     // The icons' bitmaps must OUTLIVE the pack below: sources borrow
     // rgba.data() raw pointers (the ASCII loop borrows baked.glyphs the
     // same way), so the BakedGlyphs live here for the whole function -
     // a per-iteration local would free its buffer at every loop's end
     // and the packer would blit freed memory into the icon cells.
-    std::vector<font::BakedGlyph> icon_bitmaps(font::kIconCount);
+    std::vector<font::BakedGlyph> icon_bitmaps =
+        font::bake_stock_icons(baked.pixel_height);
+    const float icon_logical_side = static_cast<float>(
+        static_cast<std::uint32_t>(baked.pixel_height) + 2u);
     for (std::uint32_t i = 0; i < font::kIconCount; ++i) {
-        if (!font::bake_icon_glyph(font::kIconFirst + i, baked.pixel_height,
-                                   icon_bitmaps[i])) {
+        const font::BakedGlyph& icon = icon_bitmaps[i];
+        if (icon.w == 0 || icon.h == 0) {
             continue;
         }
-        const font::BakedGlyph& icon = icon_bitmaps[i];
         Font::Glyph& out = icon_glyphs[i];
         out.advance = 0.0f;
         out.offset_x = 0.0f;
         out.offset_y = 0.0f;
-        out.width = static_cast<float>(icon.w);
-        out.height = static_cast<float>(icon.h);
-        if (icon.w > 0 && icon.h > 0) {
-            sources.push_back(
-                atlas::SourceImage{icon.rgba.data(), icon.w, icon.h});
-            // sources[i] -> icon_glyphs slot, encoded past the bake's
-            // own size and decoded after packing.
-            baked_index.push_back(baked.glyphs.size() + i);
-        }
+        out.width = icon_logical_side;
+        out.height = icon_logical_side;
+        sources.push_back(
+            atlas::SourceImage{icon.rgba.data(), icon.w, icon.h});
+        // sources[i] -> icon_glyphs slot, encoded past the bake's
+        // own size and decoded after packing.
+        baked_index.push_back(baked.glyphs.size() + i);
     }
 
     if (!sources.empty()) {

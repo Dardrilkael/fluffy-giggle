@@ -149,11 +149,14 @@ TEST_CASE("slider: held arrows keep stepping on the OS repeat") {
     ws::ui::gui_test::stub.reset();
     GuiContext gui;
     const ws::ui::gui::Rect rect{0.0f, 0.0f, 120.0f, 28.0f};
+    bool arrows_owned = false;
     const auto pass = [&](const InputFrame& frame, float& value) {
         gui.begin_frame(frame);
         gui.set_focus(gui.ids().id("step"));
         const ws::ui::gui::SliderResult result = ws::ui::gui::slider_behavior(
             gui, gui.ids().id("step"), rect, value, 0.0f, 100.0f, 2.5f);
+        arrows_owned = !gui.key_pressed_or_repeated(keys::kLeft) &&
+                       !gui.key_pressed_or_repeated(keys::kRight);
         gui.end_frame();
         return result.changed;
     };
@@ -175,6 +178,37 @@ TEST_CASE("slider: held arrows keep stepping on the OS repeat") {
     CHECK(value == 17.5f);
     CHECK(pass(held(keys::kLeft, true), value));
     CHECK(value == 15.0f);
+    CHECK(arrows_owned);
+
+    // A clamped step still owns the arrow: it cannot also move focus.
+    value = 100.0f;
+    CHECK(!pass(held(keys::kRight, true), value));
+    CHECK(value == 100.0f);
+    CHECK(arrows_owned);
+}
+
+TEST_CASE("drag_float: horizontal arrows stay local, including at a clamp") {
+    ws::ui::gui_test::stub.reset();
+    GuiContext gui;
+    const ws::ui::gui::Rect rect{0.0f, 0.0f, 120.0f, 28.0f};
+    const ws::ui::gui::WidgetId id = gui.ids().id("drag");
+    float value = 99.5f;
+
+    gui.begin_frame(held(keys::kRight, true));
+    gui.set_focus(id);
+    (void)ws::ui::gui::drag_float_behavior(gui, id, rect, value, 0.0f,
+                                           100.0f, 1.0f);
+    CHECK(value == 100.0f);
+    CHECK(!gui.key_pressed_or_repeated(keys::kRight));
+    gui.end_frame();
+
+    gui.begin_frame(held(keys::kRight, true));
+    gui.set_focus(id);
+    (void)ws::ui::gui::drag_float_behavior(gui, id, rect, value, 0.0f,
+                                           100.0f, 1.0f);
+    CHECK(value == 100.0f);
+    CHECK(!gui.key_pressed_or_repeated(keys::kRight));
+    gui.end_frame();
 }
 
 TEST_CASE("table: held arrows walk rows on repeats; a held Enter never re-picks") {
@@ -187,6 +221,9 @@ TEST_CASE("table: held arrows walk rows on repeats; a held Enter never re-picks"
                                        "gamma", "3"};
     int selected = 0;
     bool changed = false;
+    bool vertical_owned = false;
+    float focused_y = -1.0f;
+    float row1_y = -1.0f;
 
     const auto row_w = [&](int i) {
         gui.ids().push("grid");
@@ -202,6 +239,10 @@ TEST_CASE("table: held arrows walk rows on repeats; a held Enter never re-picks"
         (void)layout.begin_panel({0.0f, 0.0f, 300.0f, 100.0f}, 0.0f);
         changed = ws::ui::gui::table(gui, layout, kDefaultChrome, "grid",
                                      cols, 2, cells, 3, &selected, 300.0f);
+        vertical_owned = !gui.key_pressed_or_repeated(keys::kUp) &&
+                         !gui.key_pressed_or_repeated(keys::kDown);
+        const ws::ui::gui::Rect* focus = gui.focused_bounds();
+        focused_y = focus != nullptr ? focus->y : -1.0f;
         layout.end_panel();
         gui.end_frame();
     };
@@ -215,8 +256,13 @@ TEST_CASE("table: held arrows walk rows on repeats; a held Enter never re-picks"
     // stepped already (the tap's), these are pure repeat frames.
     pass(held(keys::kUp, true));
     CHECK(gui.is_focused(row_w(1)));
+    row1_y = focused_y;
+    CHECK(row1_y >= 0.0f);
     pass(held(keys::kUp, true));
     CHECK(gui.is_focused(row_w(0)));
+    pass(held(keys::kUp, true));
+    CHECK(gui.is_focused(row_w(0)));  // first row: consumed, no global move
+    CHECK(vertical_owned);
 
     // A FRESH Down press steps exactly one row (0 -> 1, not the grid's
     // end): the walk's one-step gate - the landing row's own fold
@@ -240,6 +286,7 @@ TEST_CASE("table: held arrows walk rows on repeats; a held Enter never re-picks"
     pass(held(keys::kUp, true));
     CHECK(gui.is_focused(row_w(1)));
     CHECK(selected == 2);
+    CHECK(focused_y == row1_y);  // set_focus reuses THIS frame's row bounds
     pass(held(keys::kEnter, true));
     CHECK(selected == 2);
     CHECK(!changed);

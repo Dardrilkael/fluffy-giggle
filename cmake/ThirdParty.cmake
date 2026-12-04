@@ -20,6 +20,7 @@ set(FETCHCONTENT_QUIET OFF)
 ws_wants(ws_wants_core core)
 ws_wants(ws_wants_math math)
 ws_wants(ws_wants_ui ui)
+ws_wants(ws_wants_image image)
 ws_wants(ws_wants_audio audio)
 ws_wants(ws_wants_net net)
 ws_wants(ws_wants_physics physics)
@@ -116,20 +117,26 @@ FetchContent_Declare(implot
   GIT_TAG v0.16
   GIT_SHALLOW TRUE
   SOURCE_SUBDIR _ws_no_cmake)
-# stb has no release tags - pinned to a master commit. stb_image.h is
-# v2.30 (2024-05-31) at this hash. GIT_SHALLOW is OFF: GitHub blocks
-# shallow-fetching arbitrary commit SHAs (it only allows shallow fetch of
-# tags and branches), so GIT_SHALLOW TRUE + a raw hash fails at checkout
-# with "unable to read tree". The stb repo is small (~20 MB), so a full
-# clone is cheap and always works.
-FetchContent_Declare(stb
-  GIT_REPOSITORY https://github.com/nothings/stb.git
-  GIT_TAG 2c980bb59875b0d32144a71867fbdebb2f77cd20
-  SOURCE_SUBDIR _ws_no_cmake)
-foreach(dep vulkan_headers volk vma imgui implot stb)
+foreach(dep vulkan_headers volk vma imgui implot)
   FetchContent_MakeAvailable(${dep})
 endforeach()
 endif()  # ws_wants_ui declares
+# stb_image, stb_image_write, and stb_truetype share one pinned upstream header checkout.
+# stb has no release tags - pin a master commit. GIT_SHALLOW stays OFF:
+# GitHub blocks shallow-fetching arbitrary commit SHAs, and the full repo
+# clone is small enough for this shared dependency.
+# ws::image owns the image implementation; ws::ui retains only truetype.
+if(ws_wants_ui OR ws_wants_image)
+  FetchContent_Declare(stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG 2c980bb59875b0d32144a71867fbdebb2f77cd20
+    SOURCE_SUBDIR _ws_no_cmake)
+  FetchContent_MakeAvailable(stb)
+  add_library(stb INTERFACE)
+  add_library(stb::stb ALIAS stb)
+  target_include_directories(stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
+endif()
+
 
 # Eigen (header-only; backing store for ws::math) - its own fetch, outside
 # the ui family: math builds without ui. SOURCE_SUBDIR _ws_no_cmake keeps
@@ -221,12 +228,6 @@ add_library(implot STATIC
 target_include_directories(implot SYSTEM PUBLIC "${implot_SOURCE_DIR}")
 target_link_libraries(implot PUBLIC imgui)
 
-# --- stb (header-only; stb_image decodes textures for libs/ui's 2D renderer) --
-# The STB_IMAGE_IMPLEMENTATION translation unit lives in libs/ui
-# (src/text/stb_impl.cpp) - the same one-TU rule as VMA's.
-add_library(stb INTERFACE)
-add_library(stb::stb ALIAS stb)
-target_include_directories(stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
 endif()  # ws_wants_ui targets
 
 # --- Eigen (header-only; backing store for ws::math) -------------------------

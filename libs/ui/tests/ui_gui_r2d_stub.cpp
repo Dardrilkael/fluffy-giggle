@@ -43,10 +43,11 @@ void pop_clip() {
     gui_test::stub.clip_pops++;
 }
 
-void draw_quad(float, float, float, float, std::uint32_t color, Texture,
+void draw_quad(float x, float y, float w, float h, std::uint32_t color, Texture,
                float) {
     gui_test::stub.quads++;
     gui_test::stub.last_quad_color = color;
+    gui_test::stub.quad_log.push_back({x, y, w, h, 0.0f, color});
 }
 
 void draw_quad(float, float, float, float, float, std::uint32_t color,
@@ -55,15 +56,19 @@ void draw_quad(float, float, float, float, float, std::uint32_t color,
     gui_test::stub.last_quad_color = color;
 }
 
-void draw_sprite(float, float, float, float, std::uint32_t, Sprite, float) {
+void draw_sprite(float x, float y, float w, float, std::uint32_t, Sprite,
+                 float) {
     gui_test::stub.sprites++;
+    gui_test::stub.last_sprite_x = x;
+    gui_test::stub.last_sprite_y = y;
+    gui_test::stub.last_sprite_size = w;
 }
 
 void draw_sprite(float, float, float, float, float, std::uint32_t, Sprite) {
     gui_test::stub.sprites++;  // the 3D billboard form, for completeness
 }
 
-void draw_rounded_quad(float, float, float, float, float radius,
+void draw_rounded_quad(float x, float y, float w, float h, float radius,
                        std::uint32_t color, float) {
     gui_test::stub.rounded++;
     if (gui_test::stub.first_rounded_radius < 0.0f) {
@@ -71,6 +76,7 @@ void draw_rounded_quad(float, float, float, float, float radius,
     }
     gui_test::stub.last_rounded_color = color;
     gui_test::stub.last_rounded_radius = radius;
+    gui_test::stub.rounded_log.push_back({x, y, w, h, radius, color});
 }
 
 // The P5 primitives, mirrored at their own seams: the outline counts
@@ -150,9 +156,11 @@ void draw_vertex_quad(VertexQuadPositions& pos, VertexQuadTexCoords&,
     }
 }
 
-float draw_text(float, float, const char* utf8_text, const Font& font,
+float draw_text(float x, float y, const char* utf8_text, const Font& font,
                 std::uint32_t color) {
     gui_test::stub.texts++;
+    gui_test::stub.last_text_x = x;
+    gui_test::stub.last_text_y = y;
     const float advance = font.measure_text(utf8_text);
     gui_test::stub.last_text_advance = advance;
     gui_test::stub.last_text_color = color;

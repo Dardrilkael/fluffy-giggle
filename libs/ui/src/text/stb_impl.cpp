@@ -1,8 +1,6 @@
-// The sole stb implementation translation unit - the same one-TU rule as
-// vma_impl.cpp. stb is header-only from CMake's view (the stb target is an
-// INTERFACE library, PRIVATE to ws_ui); this file turns the headers into
-// linkable symbols. stb_truetype's implementation joins stb_image's here:
-// one third-party implementation TU, not two.
+// Combined stb implementation TU retained for renderer-free tests that compile
+// this source directly. The ws::ui archive uses stb_truetype_impl.cpp for
+// fonts and receives stb_image symbols from the reusable ws::image library.
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_TRUETYPE_IMPLEMENTATION
 

@@ -485,6 +485,7 @@ TEST_CASE("input_float: the arrows step - derived, explicit, clamped, "
           "repeating - and mid-edit stepping commits the typing") {
     FieldHarness h;
     float value = 5.0f;
+    bool vertical_owned = false;
 
     const auto run = [&](const InputFrame& frame, float lo = 0.0f,
                          float hi = 0.0f, float step = 0.0f) {
@@ -492,6 +493,9 @@ TEST_CASE("input_float: the arrows step - derived, explicit, clamped, "
         (void)h.layout.begin_panel({0.0f, 0.0f, 300.0f, 200.0f}, 0.0f);
         const bool changed = ws::ui::gui::input_float(
             h.gui, h.layout, kDefaultChrome, "v", value, lo, hi, step);
+        vertical_owned =
+            !h.gui.key_pressed_or_repeated(ws::input::keys::kUp) &&
+            !h.gui.key_pressed_or_repeated(ws::input::keys::kDown);
         h.layout.end_panel();
         h.gui.end_frame();
         return changed;
@@ -533,10 +537,12 @@ TEST_CASE("input_float: the arrows step - derived, explicit, clamped, "
     CHECK(value == doctest::Approx(1.0f));
     CHECK(!run(with_key(ws::input::keys::kUp), 0.0f, 1.0f, 0.25f));
     CHECK(value == doctest::Approx(1.0f));
+    CHECK(vertical_owned);  // a clamp must not also move global focus
 
-    // A negative step refuses the arrows outright.
+    // A negative step refuses the arrows outright, but still owns them.
     CHECK(!run(with_key(ws::input::keys::kDown), 0.0f, 1.0f, -1.0f));
     CHECK(value == doctest::Approx(1.0f));
+    CHECK(vertical_owned);
 }
 
 TEST_CASE("input_float: Tab's arrival selects all, a press's arrival "

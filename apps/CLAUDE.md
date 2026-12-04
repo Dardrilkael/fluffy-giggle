@@ -87,6 +87,17 @@ CMakeLists only wire ws libraries together.
   keeps clear of. No assets: the font is the system face resolved at the
   platform boundary (like playground's), so Windows and Android build it
   from one source unchanged.
+- `apps/ai_gen_trainer` - the ws::ai_gen desktop CLI: train dense, CNN, text
+  and parallel image+text models from strict JSON architectures and headerless
+  typed CSV; save WSAIGEN inference models plus exact WSAICKPT resume state;
+  stop after batches or gracefully on Ctrl+C/Ctrl+Break, inspect predictions,
+  and resume with all optimizer/RNG/cursor state. Dense `--layers` +
+  `--activations` remains compatible; `--architecture` selects multimodal JSON
+  (parsed through ws::settings only in this app), `resume` takes architecture
+  and optimizer settings from the checkpoint, and class predictions return IDs
+  or probabilities. See its README/examples for the schema, NCHW/token/class
+  column order, additional-epoch semantics and atomicity limits. No
+  world-generation behavior.
 - `apps/spice` - the ws::spice CLI (desktop console app): the thin
   parse -> simulate -> write shell over the public API (`run`/`check`
   subcommands, `-o -`, `--format raw`, `--keep-going`,
@@ -310,3 +321,27 @@ CMakeLists only wire ws libraries together.
   the automatic Window menu, toolbar, docking with draggable splitters,
   palette, toasts, recents, autosave/crash recovery, session restore,
   the ordered shutdown - is the shell's.
+
+
+## voxel_game RGBA terrain import
+
+`apps/voxel_game/src/terrain_import.cpp` is the game-owned adapter between
+`ws::rgba_terrain_core` generic voxel/material/biome IDs and the game's
+`Block` and `Biome` enums. Do not move this mapping into the reusable
+terrain library. The game world is 256x256x64 (16x16 chunks) to preserve the
+current 256x256 source map without resampling.
+
+A normal desktop launch opens the title screen with no terrain world
+generated or loaded. The menu can load the saved PNG + metadata as a preview,
+or generate/regenerate them in the background and then preview the result.
+Previewing does not enter gameplay; **Play World** is the explicit transition
+that starts the player in the currently previewed map. The optional
+`WS_VOXEL_TERRAIN_PNG` and `WS_VOXEL_TERRAIN_META` environment variables
+remain available for direct-import/developer runs; PNG + metadata are
+authoritative, while `WS_VOXEL_TERRAIN_VOXELS` is optional validation only.
+
+The adapter preflights the full source before replacing world data. It
+preserves X/Z coordinates, per-column biome and feature flags, and accepts
+only fully occupied solid/water voxels and empty air because the current
+game block model has no partial-density representation. Unknown material,
+biome, kind or density values are rejected explicitly.

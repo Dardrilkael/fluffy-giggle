@@ -46,6 +46,11 @@ One line each - the per-tree CLAUDE.md files carry the detail:
 
 - `libs/core` - logging + asserts + the shared error/result types.
 - `libs/math` - dense `Matrix<T>` + LU and ws-owned fixed-size vecmath.
+- `libs/ai_gen` - dense, convolutional, token-embedding and parallel
+  image+text networks; MSE/classification, SGD/Adam, exact stoppable/resumable
+  TrainingSession checkpoints and versioned WSAIGEN model files. Pure std +
+  core publicly, ws::math PRIVATE; its JSON/CSV desktop CLI is
+  `ai_gen_trainer` (the app alone links ws::settings for JSON).
 - `libs/input` - the input family promoted out of ui (stage 3a): the
   GLFW-free event types + the `InputFrame` snapshot (touch/mouse -> one
   pointer list). Pure CPU, core-only; ws::ui's platform TUs are the only

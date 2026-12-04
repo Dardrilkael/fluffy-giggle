@@ -7,7 +7,7 @@
 # archive folded into ws_ui) links them PUBLIC - see the link line below.
 # The registry in cmake/WsHelpers.cmake must match this list verbatim;
 # ws_add_library fails configure on a mismatch.
-ws_add_library(ui DEPENDS ws::core ws::math ws::input ws::gfx ws::jobs ws::settings ws::app ws::platform ws::plotmath)
+ws_add_library(ui DEPENDS ws::core ws::math ws::input ws::gfx ws::jobs ws::settings ws::app ws::platform ws::plotmath ws::image)
 
 # The gui subset as its own archive - the stage-2 acceptance cut. It links
 # ws::core + ws::input (the frame snapshot it reads; itself core-only,
@@ -47,6 +47,11 @@ target_link_libraries(ws_ui PRIVATE ws_ui_gui)
 get_target_property(ui_sources ws_ui SOURCES)
 if(ui_sources)
   list(REMOVE_ITEM ui_sources ${ui_gui_srcs})
+  # stb_impl.cpp remains a combined implementation TU for tests/apps that
+  # compile it directly. The ws::ui archive uses the font-only TU instead;
+  # stb_image comes from its ws::image dependency.
+  list(REMOVE_ITEM ui_sources
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/text/stb_impl.cpp")
   if(ANDROID)
     list(REMOVE_ITEM ui_sources
       "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/window_glfw.cpp")
@@ -125,6 +130,13 @@ endif()
 # The idle-frame pacing policy (src/app/frame_pacer.hpp): header-only and
 # pure, so its suite links nothing of the app loop (no Vulkan, no window).
 ws_add_test(ui_frame_pacer SOURCES tests/test_frame_pacer.cpp LINK ws::core)
+
+# Public, pure layout policies (half-open rectangles, menu groups, hotbars,
+# settings sliders). No renderer, input backend or platform dependency.
+ws_add_test(ui_layout SOURCES tests/test_layout.cpp LINK ws::core)
+if(TARGET test_ui_layout)
+  target_include_directories(test_ui_layout PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+endif()
 if(TARGET test_ui_frame_pacer)
   target_include_directories(test_ui_frame_pacer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
@@ -293,6 +305,19 @@ ws_add_test(ui_motion
   DEPENDS stb)
 if(TARGET test_ui_motion)
   target_include_directories(test_ui_motion PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
+# The hierarchy/selection visual suite: geometry, typography, painter parity
+# and the small expansion keyboard contract, all over the headless r2d stub.
+ws_add_test(ui_tree
+  SOURCES tests/test_ui_tree.cpp
+          tests/ui_gui_r2d_stub.cpp
+          src/text/font.cpp
+          src/text/stb_impl.cpp
+  LINK ws::ui_gui
+  DEPENDS stb)
+if(TARGET test_ui_tree)
+  target_include_directories(test_ui_tree PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
 # The P5 primitives suite (the ui-skin plan): the layered outline/shadow

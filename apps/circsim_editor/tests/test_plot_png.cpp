@@ -957,8 +957,11 @@ TEST_CASE("png: the markers land at their samples' x") {
     ws::spice::Table t = ramp_table(50u);
     t.signals.erase(t.signals.begin() + 1);
     const int k = 25;  // x = 0.25 of 0..0.49 -> the padded window's ~mid
-    const std::string png =
-        editor_ns::render_plot_png(t, nullptr, "time", &k, 1);
+    editor_ns::ResultsCache live;
+    REQUIRE(editor_ns::toggle_plot_marker(live, k));
+    REQUIRE(live.markers.size() == 1u);
+    const std::string png = editor_ns::render_plot_png(
+        t, nullptr, "time", live.markers.data(), live.markers.size());
     const PngImage img = decode_png(png);
 
     // The fit: ramp_table's axis is 1e-4 * i over 50 samples ->

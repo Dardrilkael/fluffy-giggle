@@ -1,26 +1,22 @@
 // apps/voxel_game - world.hpp: the voxel world's data model.
 //
-// THE DESIGN (pure CPU except the mesh registry handles):
-//   - Blocks: a 7-entry palette (air, grass, dirt, stone, wood, sand,
-//     water), one tint per type - per-face shading (top bright, sides
-//     darker) comes from the r3d pipeline's own directional light, not
-//     baked colors, so one tint per type is enough.
-//   - Storage: 8x8 chunks of 16x64x16 blocks, one flat vector each,
-//     linear index x + z*16 + y*256 (y the slow axis: a column's stack
-//     is contiguous - the walk the mesher and the height probe make).
-//   - Meshing: per (chunk, block type) merged mesh with face culling -
-//     a face between two solid blocks never emits (the neighbor rule).
-//     Each mesh is one r3d::create_mesh upload; a rebuild is destroy +
-//     create (the registry's whole-draw model). At most 6 solid types
-//     per chunk -> 6 meshes per chunk, ~64 draws... per type-grouped
-//     chunk, ~300 total draws for the 8x8 world - the r3d ring's scale.
+// THE DESIGN (CPU-only world data and geometry):
+//   - Blocks: compact IDs for air, terrain, vegetation and ores. Rendering
+//     policy and GPU mesh ownership live outside this data model.
+//   - Storage: 16x16 chunks of 16x64x16 blocks in one contiguous,
+//     chunk-major allocation. Within each chunk x is fastest, then z,
+//     then y: x + z*16 + y*256. Chunk spans are direct contiguous views.
+//   - Meshing: CPU-only per-chunk/tile snapshots with greedy face merging.
+//     A face between two occluding solid blocks never emits. The result
+//     contains ordinary vertex/index arrays; VoxelRenderer owns GPU upload,
+//     mesh replacement and draw handles.
 //   - Interaction: the Amanatides & Woo DDA voxel raycast (game space)
 //     for place/remove.
 //
 // COORDINATE FRAMES (the one real subtlety):
 //   - GAME space: right-handed, +Y UP, +X east, +Z south, one block =
-//     one meter. The physics world, the player, the raycast, the
-//     terrain and the block table all live here.
+//     one meter. The voxel-grid collision queries, player, raycast,
+//     terrain and block table all live here.
 //   - RENDER space: r3d's world has +Y DOWN (the 2D convention the
 //     mesh path inherited). The mesher itself emits render-space
 //     geometry directly: game (gx, gy, gz) -> render (gx+0.5,
@@ -34,10 +30,16 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
-#include <ws/ui/renderer3d.hpp>  // MeshData, Mesh (the registry handle)
+#include "voxel_mesh.hpp"
+
+#include <ws/gameplay/chunked_grid3d.hpp>
+#include <ws/physics/3d/voxel_grid.hpp>
 
 namespace voxel {
 
@@ -51,7 +53,57 @@ enum class Block : std::uint8_t {
   wood,
   sand,
   water,
+  cobblestone,
+  planks,
+  bricks,
+  glass,
+  leaves,
+  coal_ore,
+  iron_ore,
+  gravel,
+  clay,
+  snow,
+  ice,
+  sandstone,
+  mud,
+  mossy_stone,
+  red_sand,
+  basalt,
+  peat,
   count_,
+};
+
+enum class Biome : std::uint8_t {
+  plains = 0,
+  forest,
+  desert,
+  mountain,
+  tropical_rainforest,
+  tropical_seasonal_forest,
+  temperate_deciduous_forest,
+  temperate_grassland,
+  hot_desert,
+  boreal_forest,
+  tundra,
+  savanna,
+  alpine_meadow,
+  alpine_rock,
+  wetlands,
+  mangrove,
+  mediterranean_woodland,
+  shrubland,
+  cold_steppe,
+  badlands,
+  snowy_mountain,
+  rocky_plateau,
+  temperate_rainforest,
+  salt_marsh,
+  count_,
+};
+
+struct ColumnMetadata {
+  Biome biome = Biome::plains;
+  std::uint8_t feature_flags = 0;
 };
 
 // The tint the type's chunk meshes are drawn with (r2d's 0xRRGGBBAA).
@@ -79,25 +131,56 @@ inline constexpr int kChunkSizeZ = 16;
 inline constexpr int kChunkSizeY = 64;
 inline constexpr int kBlocksPerChunk =
     kChunkSizeX * kChunkSizeZ * kChunkSizeY;
-// The fixed world: 8x8 chunks = 128 x 128 blocks, 64 tall. Every mesh
-// exists up front - no streaming in this first build.
-inline constexpr int kWorldChunksX = 8;
-inline constexpr int kWorldChunksZ = 8;
+// The fixed world: 16x16 chunks = 256 x 256 blocks, 64 tall. This
+// matches the RGBA terrain data-map's native 256x256 spatial resolution;
+// no resampling or loss of source columns is needed. Every mesh exists up
+// front - no streaming in this first build.
+inline constexpr int kWorldChunksX = 16;
+inline constexpr int kWorldChunksZ = 16;
 inline constexpr int kWorldSizeX = kWorldChunksX * kChunkSizeX;
 inline constexpr int kWorldSizeZ = kWorldChunksZ * kChunkSizeZ;
 
-// In-chunk linear index (see the storage note above).
+using BlockStorage = ws::gameplay::ChunkedGrid3D<
+    Block, kWorldChunksX, kWorldChunksZ,
+    kChunkSizeX, kChunkSizeY, kChunkSizeZ>;
+
+// In-chunk linear index, forwarded to the shared storage contract.
 [[nodiscard]] inline constexpr int block_index(int x, int y, int z) {
-  return x + z * kChunkSizeX + y * kChunkSizeX * kChunkSizeZ;
+  return static_cast<int>(BlockStorage::cell_index(x, y, z));
 }
+
+// Immutable worker input: one chunk plus a one-cell X/Z halo.
+struct ChunkMeshSnapshot {
+  static constexpr int kHaloSizeX = kChunkSizeX + 2;
+  static constexpr int kHaloSizeZ = kChunkSizeZ + 2;
+  std::array<Block, static_cast<std::size_t>(kHaloSizeX) * kChunkSizeY * kHaloSizeZ> blocks{};
+  int cx = 0, cz = 0;
+  std::uint64_t revision = 0;
+  [[nodiscard]] Block at(int x, int y, int z) const noexcept {
+    if (x < -1 || x > kChunkSizeX || y < 0 || y >= kChunkSizeY || z < -1 || z > kChunkSizeZ) return Block::air;
+    const auto i = (static_cast<std::size_t>(y) * kHaloSizeZ + static_cast<std::size_t>(z + 1)) * kHaloSizeX + static_cast<std::size_t>(x + 1);
+    return blocks[i];
+  }
+};
+void mesh_chunk_snapshot(const ChunkMeshSnapshot& snapshot, std::vector<CpuMeshData>& tile_meshes);
 
 // --- the world ---------------------------------------------------------------------
 
 class World {
  public:
-  // Generates the seeded terrain into the block table (deterministic
-  // per seed - value-noise fbm over a hashed lattice, no third party).
+  // Legacy in-memory generator retained for headless logic tests and the
+  // optional benchmark path. It is not the production world generator:
+  // normal gameplay uses terrain_world_io + WorldSampler's RGBA v2 map.
+  // Keep this compatibility path isolated from production terrain tuning.
   void generate(std::uint32_t seed);
+
+  // Clears blocks and per-column metadata without regenerating terrain.
+  void reset_empty();
+
+  [[nodiscard]] bool set_column_metadata(
+      int x, int z, Biome biome, std::uint8_t feature_flags) noexcept;
+  [[nodiscard]] ColumnMetadata column_metadata(int x, int z) const noexcept;
+
 
   // The block at game-space integer coordinates; outside the region
   // reads air (the world floats in a void).
@@ -108,47 +191,30 @@ class World {
   // a chunk-boundary block its neighbor's too).
   bool set_block(int x, int y, int z, Block block);
 
-  // Builds (or rebuilds) one chunk's whole mesh set: one mesh per solid
-  // block type present, each face-culled against the 6-neighbor rule
-  // and uploaded through r3d::create_mesh. A type with no visible faces
-  // has no mesh. Destroys the chunk's previous meshes first (an edit
-  // rebuilds the chunk this way). Needs the renderer alive (call from
-  // on_setup/on_update, not before run()).
-  void rebuild_chunk(int cx, int cz);
+  // Build a renderer-independent CPU mesh snapshot for one chunk.
+  [[nodiscard]] std::vector<ChunkMeshData> build_chunk_meshes(
+      int cx, int cz) const;
 
-  // Rebuilds every chunk's meshes (the startup build: 8x8 chunks).
-  void rebuild_all();
+  [[nodiscard]] ChunkMeshSnapshot snapshot_chunk(int cx, int cz, std::uint64_t revision) const;
+  // Reusable tile-indexed output for synchronous builds and worker scratch.
+  void build_chunk_meshes(int cx, int cz, std::vector<CpuMeshData>& tile_meshes) const;
 
-  // Every chunk's meshes (the renderer walks this: one draw_mesh per
-  // entry, at the entry's tint). index_count carries the mesh's own
-  // triangle count snapshot (create_mesh rounds down to whole
-  // triangles) - the perf counters read it without touching the
-  // renderer's registry.
-  struct ChunkMesh {
-    int cx = 0;
-    int cz = 0;
-    int tile = -1;  // the atlas tile slot this mesh's faces sample
-    ws::ui::r3d::Mesh mesh{};
-    std::uint32_t index_count = 0;
-  };
-  [[nodiscard]] const std::vector<ChunkMesh>& chunk_meshes() const {
-    return chunk_meshes_;
-  }
+  // Direct read-only access to contiguous chunk storage. Chunk-local
+  // algorithms use this for interior cells and block_at() only for the halo.
+  [[nodiscard]] std::span<const Block> chunk_data(
+      int cx, int cz) const noexcept { return blocks_.chunk(cx, cz); }
+
+  // A zero-copy, read-only collision view over the world's chunk data.
+  // The view is cheap to copy and remains valid while this World lives.
+  [[nodiscard]] ws::physics3d::VoxelGrid3D collision_grid() const noexcept;
 
   // The highest solid block's y at a column, -1 when none (the spawn
   // probe).
   [[nodiscard]] int surface_height(int x, int z) const;
 
-  // The COLLISION SHELL: true when the cell is solid and has at least
-  // one non-solid 6-neighbor - the skin of the terrain, the trunks,
-  // every placed block's face. Buried cells (solid on all six sides)
-  // read false: nothing can ever touch them, so the physics grid keeps
-  // exactly the exposed cells and re-derives membership around every
-  // edit (a dig exposes the wall behind it, a place buries what it
-  // covers). The void outside the world reads SOLID for this test -
-  // the border columns' outboard faces are not "exposed" (nothing can
-  // reach them without leaving the world, and there is no floor out
-  // there anyway).
+  // Surface-membership helper: true when a solid cell has at least one
+  // non-solid 6-neighbor. Kept for terrain diagnostics/tests; runtime
+  // collision queries use collision_grid() and the full solid occupancy.
   [[nodiscard]] bool is_exposed(int x, int y, int z) const;
 
   // --- the DDA raycast ----------------------------------------------------------
@@ -158,20 +224,21 @@ class World {
   // ray stepped through, negated - the face's outward direction), and
   // the distance. A miss reads hit = false. Place position = cell +
   // normal (the empty cell the hit face looks at).
-  struct RayHit {
-    bool hit = false;
-    int cell[3] = {0, 0, 0};
-    int normal[3] = {0, 0, 0};
-    float distance = 0.0f;
-  };
+  using RayHit = ws::physics3d::VoxelGrid3D::RayHit;
   [[nodiscard]] RayHit raycast(const float origin[3],
                                const float direction[3],
                                float max_distance) const;
 
  private:
-  // Chunk-major: chunks_[cz * kWorldChunksX + cx], each kBlocksPerChunk.
-  std::vector<std::vector<Block>> chunks_;
-  std::vector<ChunkMesh> chunk_meshes_;
+  static bool solid_query(const void* context, int x, int y,
+                          int z) noexcept;
+
+  // One contiguous chunk-major block volume; each chunk span contains
+  // kBlocksPerChunk cells with x fastest and y slowest.
+  BlockStorage blocks_;
+  std::array<ColumnMetadata,
+             static_cast<std::size_t>(kWorldSizeX) * kWorldSizeZ>
+      column_metadata_{};
 };
 
 }  // namespace voxel

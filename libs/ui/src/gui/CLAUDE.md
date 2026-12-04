@@ -4,6 +4,8 @@
 - widgets_basic.cpp: collapsing_header, selectable, text, separator, progress,
   spinner, progress_indeterminate, status_bar (+ fit_text)
 - widgets_sliders.cpp: slider_float/int, drag_float
+- widgets_tree.cpp: tree_node, the flat visible-row hierarchy primitive
+  (caller-owned preorder rows, selection and branch expansion)
 - widgets_num_input.cpp: input_float/input_int - the typed numeric
   rows over text_input's machinery (the pure parse/format pair, the
   commit edges, the property grid's own mapping)
@@ -52,6 +54,7 @@ pixels over the answer. The pairs:
 
 - button, checkbox, radio, toggle_switch (widgets_buttons.cpp)
 - collapsing_header, selectable (widgets_basic.cpp)
+- tree_node (widgets_tree.cpp)
 - slider (shared by slider_float/slider_int), drag_float
   (widgets_sliders.cpp)
 - spinner, progress_indeterminate (widgets_basic.cpp)

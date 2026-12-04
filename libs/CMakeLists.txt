@@ -19,11 +19,22 @@ unset(_want)
 if(ws_want_core)
   add_subdirectory(core)
 endif()
+if(ws_want_image)
+  add_subdirectory(image)
+endif()
+if(ws_want_rgba_terrain_core)
+  add_subdirectory(rgba_terrain_core)
+endif()
 if(ws_want_math)
   # ws::math: dense Matrix<T> + LU and ws-owned fixed-size vecmath; the spice
   # arc grows the sparse symbolic-reuse LU facade here (its MNA solver's
   # numerics home, consumed PRIVATE - never a ws::math type in spice headers).
   add_subdirectory(math)
+endif()
+if(ws_want_ai_gen)
+  # ws::ai_gen: dense/CNN/text/hybrid networks, MSE/classification, SGD/Adam
+  # and exact resumable checkpoints. Pure std + core, with math PRIVATE.
+  add_subdirectory(ai_gen)
 endif()
 # ws::input is the input family promoted out of ui (stage 3a): the event
 # types + the InputFrame snapshot, pure CPU and GLFW-free (codes ride as
@@ -97,6 +108,9 @@ if(ws_want_net)
   # LAN discovery, uv private to src/backend/uv (the glfw/openal fetch
   # pattern, unconditional).
   add_subdirectory(net)
+endif()
+if(ws_want_gameplay)
+  add_subdirectory(gameplay)
 endif()
 if(ws_want_physics)
   # ws::physics is cross-platform on the same two backends everywhere:

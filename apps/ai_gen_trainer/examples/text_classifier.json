@@ -1,0 +1,12 @@
+{
+    "text": {
+        "vocabulary_size": 100,
+        "sequence_length": 4,
+        "embedding_size": 8
+    },
+    "trunk": [
+        {"units": 8, "activation": "tanh"},
+        {"units": 3, "activation": "linear"}
+    ],
+    "output": {"type": "class", "classes": 3}
+}

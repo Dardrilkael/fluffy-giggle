@@ -699,6 +699,26 @@ TEST_CASE("the wire tool: the first right click cancels only the draft") {
     CHECK(b.ed.tool == editor::Tool::Select);  // the second disarms
 }
 
+TEST_CASE("right click clears the primary and multi-selection together") {
+    Bench b;
+    ws::circsim::Junction a;
+    a.id = b.doc.schem.alloc_id();
+    a.pos = {0.0, 0.0};
+    ws::circsim::Junction c;
+    c.id = b.doc.schem.alloc_id();
+    c.pos = {4.0, 0.0};
+    b.doc.schem.junctions_mut().push_back(a);
+    b.doc.schem.junctions_mut().push_back(c);
+    b.ed.set_selection(Selection{Selection::Kind::Junction, a.id});
+    b.ed.multi.push_back(Selection{Selection::Kind::Junction, c.id});
+    REQUIRE(b.ed.selection_set().size() == 2u);
+
+    b.click_at({9.0, 9.0}, ws::input::mouse::kRight);
+
+    CHECK(b.ed.sel.kind == Selection::Kind::None);
+    CHECK(b.ed.multi.empty());
+}
+
 TEST_CASE("the wire tool: a start anchor deleted mid-draft cancels at "
           "commit") {
     Bench b;
@@ -2082,6 +2102,75 @@ void drag_world(Bench& b, Pos from, Pos to, bool shift = false) {
     pointer_frame(b, b.ed.view.w2s(from), true, true, shift);
     pointer_frame(b, b.ed.view.w2s(to), false, true, shift);
     pointer_frame(b, b.ed.view.w2s(to), false, false, shift);
+}
+
+TEST_CASE("cancelling a live part drag restores it and release commits nothing") {
+    for (const bool escape : {false, true}) {
+        CAPTURE(escape);
+        Bench b;
+        const ws::circsim::Part* part = b.doc.schem.add_part(
+            ws::circsim::Part::make("r", "R1", "1k", {0.0, 0.0}));
+        const std::uint32_t id = part->id;
+        b.draw();
+        pointer_frame(b, b.ed.view.w2s({0.0, 0.0}), true, true, false);
+        pointer_frame(b, b.ed.view.w2s({10.0, 10.0}), false, true, false);
+        REQUIRE(b.ed.drag.kind == Editor::Drag::Kind::Part);
+        REQUIRE(b.ed.drag.moved);
+        REQUIRE(b.doc.schem.find_part(id)->pos.x == 10.0);
+        const std::size_t undo_count = b.doc.undo().undo_count();
+
+        if (escape) {
+            editor::cancel_canvas_interaction(b.ed);
+        } else {
+            b.click_at({10.0, 10.0}, ws::input::mouse::kRight);
+        }
+        CHECK(b.ed.drag.kind == Editor::Drag::Kind::None);
+        CHECK(b.doc.schem.find_part(id)->pos.x == 0.0);
+        CHECK(b.doc.schem.find_part(id)->pos.y == 0.0);
+        CHECK(b.doc.undo().undo_count() == undo_count);
+
+        // The cancelled gesture owns no later release: it neither moves
+        // the part again nor lands an undoable command.
+        pointer_frame(b, b.ed.view.w2s({10.0, 10.0}), false, false, false);
+        CHECK(b.doc.schem.find_part(id)->pos.x == 0.0);
+        CHECK(b.doc.schem.find_part(id)->pos.y == 0.0);
+        CHECK(b.doc.undo().undo_count() == undo_count);
+    }
+}
+
+TEST_CASE("cancelling a group drag restores every member") {
+    Bench b;
+    ws::circsim::Junction a;
+    a.id = b.doc.schem.alloc_id();
+    a.pos = {0.0, 0.0};
+    ws::circsim::Junction c;
+    c.id = b.doc.schem.alloc_id();
+    c.pos = {4.0, 0.0};
+    b.doc.schem.junctions_mut().push_back(a);
+    b.doc.schem.junctions_mut().push_back(c);
+    b.ed.set_selection(Selection{Selection::Kind::Junction, a.id});
+    b.ed.multi.push_back(Selection{Selection::Kind::Junction, c.id});
+    b.draw();
+    pointer_frame(b, b.ed.view.w2s(a.pos), true, true, false);
+    pointer_frame(b, b.ed.view.w2s({10.0, 10.0}), false, true, false);
+    REQUIRE(b.ed.group_drag.active);
+    REQUIRE(b.ed.group_drag.moved);
+    REQUIRE(b.doc.schem.find_junction(a.id)->pos.x == 10.0);
+    REQUIRE(b.doc.schem.find_junction(c.id)->pos.x == 14.0);
+    const std::size_t undo_count = b.doc.undo().undo_count();
+
+    b.click_at({10.0, 10.0}, ws::input::mouse::kRight);
+    CHECK_FALSE(b.ed.group_drag.active);
+    CHECK(b.doc.schem.find_junction(a.id)->pos.x == 0.0);
+    CHECK(b.doc.schem.find_junction(a.id)->pos.y == 0.0);
+    CHECK(b.doc.schem.find_junction(c.id)->pos.x == 4.0);
+    CHECK(b.doc.schem.find_junction(c.id)->pos.y == 0.0);
+    CHECK(b.doc.undo().undo_count() == undo_count);
+
+    pointer_frame(b, b.ed.view.w2s({10.0, 10.0}), false, false, false);
+    CHECK(b.doc.schem.find_junction(a.id)->pos.x == 0.0);
+    CHECK(b.doc.schem.find_junction(c.id)->pos.x == 4.0);
+    CHECK(b.doc.undo().undo_count() == undo_count);
 }
 
 bool has_diag(const ws::circsim::NetBuild& b, const std::string& code) {

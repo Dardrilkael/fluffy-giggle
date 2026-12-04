@@ -28,6 +28,8 @@
       "inherits": "_base-msvc",
       "binaryDir": "${sourceDir}/build/debug",
       "cacheVariables": {
+        "WS_BUILD_EXPERIMENTS": "ON",
+        "WS_BUILD_LIBS": "",
         "FETCHCONTENT_BASE_DIR": "${sourceDir}/build/fc-msvc-debug"
       }
     },
@@ -70,7 +72,7 @@
       "binaryDir": "${sourceDir}/build/linux",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "WS_BUILD_LIBS": "core;math;plotmath;spice;jobs;settings;net;physics;circsim;ui;schematic;gestures;audio",
+        "WS_BUILD_LIBS": "core;math;ai_gen;plotmath;spice;jobs;settings;net;physics;circsim;ui;schematic;gestures;audio;gameplay;rgba_terrain_core",
         "FETCHCONTENT_BASE_DIR": "${sourceDir}/build/fc-linux"
       }
     },
@@ -93,6 +95,17 @@
       "binaryDir": "${sourceDir}/build/spice-debug",
       "cacheVariables": {
         "WS_BUILD_LIBS": "core;math;plotmath;spice",
+        "FETCHCONTENT_BASE_DIR": "${sourceDir}/build/fc-msvc-debug"
+      }
+    },
+    {
+      "name": "experiments-debug",
+      "displayName": "Experiments Debug (Ninja, MSVC, core;image;rgba_terrain_core + experiments)",
+      "inherits": "_base-msvc",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": {
+        "WS_BUILD_EXPERIMENTS": "ON",
+        "WS_BUILD_LIBS": "core;image;rgba_terrain_core",
         "FETCHCONTENT_BASE_DIR": "${sourceDir}/build/fc-msvc-debug"
       }
     },
@@ -121,7 +134,7 @@
         "WS_BUILD_TESTS": "OFF",
         "WS_BUILD_APPS": "ON",
         "FETCHCONTENT_BASE_DIR": "${sourceDir}/build/fc-android-arm64",
-        "WS_BUILD_LIBS": "ui;circsim;jobs;platform;app;settings;audio;net;physics;gestures;schematic;plotmath"
+        "WS_BUILD_LIBS": "ui;circsim;jobs;platform;app;settings;audio;net;physics;gestures;schematic;plotmath;gameplay;rgba_terrain_core"
       }
     },
     {
@@ -179,6 +192,10 @@
     {
       "name": "spice-release",
       "configurePreset": "spice-release"
+    },
+    {
+      "name": "experiments-debug",
+      "configurePreset": "experiments-debug"
     },
     {
       "name": "vs-debug",
@@ -241,6 +258,16 @@
     {
       "name": "spice-release",
       "configurePreset": "spice-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "experiments-debug",
+      "configurePreset": "experiments-debug",
       "output": {
         "outputOnFailure": true
       },

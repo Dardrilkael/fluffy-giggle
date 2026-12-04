@@ -46,13 +46,14 @@ bool is_insertable_font_aware(std::uint32_t cp) {
 
 bool text_input(GuiContext& gui, LayoutCursor& layout,
                 const ChromeTheme& theme, const char* label, char* buf,
-                int capacity, float width, bool disabled) {
+                int capacity, float width, bool disabled,
+                bool vertical_keys) {
     const RowLayout row = begin_widget_row(gui, layout, theme, label, width);
     TextInputState& edit = gui.persistent_state<TextInputState>(row.id);
     g_text_input_font = theme.font;
     TextInputResult result = text_input_behavior(
         gui, row.id, row.rect, buf, capacity, edit, theme, disabled,
-        {}, &is_insertable_font_aware);
+        {}, &is_insertable_font_aware, vertical_keys);
     g_text_input_font = nullptr;
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
     paint(theme, &WidgetPainters::text_input, &text_input_draw, row.rect,
@@ -232,6 +233,12 @@ TextInputResult text_input_behavior(GuiContext& gui, WidgetId id,
             gui, eb, edit,
             {false, vertical_keys, filter});
         changed = changed || keys.changed;
+    }
+    // The shared cluster spends its arrows on ordinary frames. During an
+    // active composition the IME owns the caret keys instead, but the field
+    // still spends them so they cannot also move global widget focus.
+    if (can_edit && composing) {
+        consume_text_arrows(gui, vertical_keys);
     }
 
     // The buffer may have shrunk under the edits (or under the caller's

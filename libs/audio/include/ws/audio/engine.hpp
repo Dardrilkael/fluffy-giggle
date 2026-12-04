@@ -24,8 +24,9 @@ struct SourceHandle {
 };
 
 // Raw PCM handed to the engine: the bridge from WavSound (load_wav) or a
-// synth. Interleaved 16-bit, 1 or 2 channels. The engine copies the data on
-// load, so the memory may die with the descriptor.
+// synth. Interleaved 16-bit, 1 or 2 channels. load_sound() and transient
+// play() copy the samples into engine-owned OpenAL buffers before returning,
+// so caller memory may die with the descriptor.
 struct SoundDesc {
   const std::int16_t* samples = nullptr;
   std::uint32_t frame_count = 0;
@@ -76,6 +77,13 @@ class AudioEngine {
   // update() frees it - always eventually call one of the two.
   [[nodiscard]] ws::core::Result<SourceHandle> play(SoundHandle sound,
                                                     float gain = 1.0f);
+
+  // Copies a caller-owned PCM one-shot into a transient backend buffer.
+  // The buffer is retired with the source on stop() or update(). This is
+  // intended for short DSP-processed effects; use SoundHandle for assets
+  // reused many times without per-play buffer creation.
+  [[nodiscard]] ws::core::Result<SourceHandle> play(
+      const SoundDesc& desc, float gain = 1.0f);
 
   // Stops playback and frees the slot. Stopping a finished source is the
   // same operation: the handle goes stale either way.

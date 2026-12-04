@@ -18,6 +18,15 @@ class Font;  // the last-text font records a pointer identity, nothing more
 
 namespace ws::ui::gui_test {
 
+struct StubDraw {
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+    float radius = 0.0f;
+    std::uint32_t color = 0;
+};
+
 struct StubDraws {
     std::uint32_t quads = 0;          // draw_quad calls
     std::uint32_t rounded = 0;        // draw_rounded_quad calls
@@ -68,6 +77,15 @@ struct StubDraws {
     // the draw order they know).
     std::uint32_t last_rounded_color = 0;
     std::uint32_t last_quad_color = 0;
+    float last_text_x = 0.0f;
+    float last_text_y = 0.0f;
+    float last_sprite_x = 0.0f;
+    float last_sprite_y = 0.0f;
+    float last_sprite_size = 0.0f;
+    // Geometry-recording additions for the visual widget suites. Existing
+    // count-based tests keep their counters; these vectors retain draw order.
+    std::vector<StubDraw> quad_log;
+    std::vector<StubDraw> rounded_log;
     // The most recent rounded-quad radius (the P5 pill tests resolve the
     // toggle track / scrollbar thumb radii through it).
     float last_rounded_radius = -1.0f;

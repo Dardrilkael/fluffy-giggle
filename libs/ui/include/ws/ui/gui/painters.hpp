@@ -62,6 +62,8 @@ struct WidgetPainters {
                               const ChromeTheme&, const char*, bool);
     void (*selectable)(const Rect&, const SelectableResult&,
                        const ChromeTheme&, const char*, bool);
+    void (*tree_node)(const Rect&, const TreeNodeResult&, const ChromeTheme&,
+                      const char*);
 
     // --- the slider rows -----------------------------------------------
     void (*slider)(const Rect&, const SliderResult&, const ChromeTheme&,
@@ -129,6 +131,7 @@ inline constexpr WidgetPainters kStockPainters{
     &toggle_switch_draw,
     &collapsing_header_draw,
     &selectable_draw,
+    &tree_node_draw,
     &slider_draw,
     &drag_float_draw,
     &spinner_draw,

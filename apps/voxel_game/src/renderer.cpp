@@ -2,11 +2,20 @@
 
 #include "renderer.hpp"
 
+#include "frustum.hpp"
 #include "texture_atlas.hpp"
 
+#include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <chrono>
+#include <initializer_list>
+#include <iterator>
+#include <limits>
+#include <utility>
+
+#include <ws/core/log.hpp>
 
 namespace voxel {
 
@@ -29,91 +38,78 @@ load_tile_textures() {
 
 namespace {
 
-// The 6 camera frustum planes (Gribb-Hartmann) from the r2d camera -
-// the same view-projection the mesh path pushes, extracted on the CPU
-// so culling math stays out of the shader. A chunk's AABB is visible
-// iff it sits (strictly or touching) inside every plane's half-space.
-struct Frustum {
-  float planes[6][4];  // ax + by + cz + d >= 0 keeps the volume
-};
-
-[[nodiscard]] Frustum extract_frustum(const ws::ui::r2d::Camera3D& cam,
-                                       float aspect) {
-  // The camera basis (right-handed, eye/target/up, fov_y): view then
-  // perspective, both spelled here the way batch::camera_vp3d spells
-  // them for the GPU - the SAME math, one source of truth is the
-  // engine's; this extraction is its CPU mirror for culling only.
-  const float fov = cam.fov_y > 0.0f ? cam.fov_y : 1.2217f;
-  const float tan_h = std::tan(fov * 0.5f);
-  const float near_z = cam.near_z > 0.0f ? cam.near_z : 0.1f;
-  const float far_z = cam.far_z > near_z ? cam.far_z : 260.0f;
-  // Forward = normalize(target - eye); right = normalize(f x up);
-  // up' = right x f.
-  float f[3] = {cam.target[0] - cam.eye[0], cam.target[1] - cam.eye[1],
-                cam.target[2] - cam.eye[2]};
-  float fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
-  f[0] /= fl; f[1] /= fl; f[2] /= fl;
-  float r[3] = {f[1] * cam.up[2] - f[2] * cam.up[1],
-                f[2] * cam.up[0] - f[0] * cam.up[2],
-                f[0] * cam.up[1] - f[1] * cam.up[0]};
-  float rl = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-  r[0] /= rl; r[1] /= rl; r[2] /= rl;
-  float u[3] = {r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2],
-                r[0] * f[1] - r[1] * f[0]};
-  // The 6 planes: near, far, 4 sides (fov_x from aspect).
-  const float tan_v = tan_h;
-  const float tan_hx = tan_v * aspect;
-  Frustum fr;
-  auto set = [&](int i, const float n[3], float d) {
-    const float l = std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
-    fr.planes[i][0] = n[0]/l; fr.planes[i][1] = n[1]/l;
-    fr.planes[i][2] = n[2]/l; fr.planes[i][3] = d/l;
-  };
-  // near: n = f, d = -(eye.f) - near  (keeps points >= near away)
-  set(0, f, -(f[0]*cam.eye[0] + f[1]*cam.eye[1] + f[2]*cam.eye[2]) - near_z);
-  // far: n = -f, d = eye.f + far
-  const float negf[3] = {-f[0], -f[1], -f[2]};
-  set(1, negf, (f[0]*cam.eye[0] + f[1]*cam.eye[1] + f[2]*cam.eye[2]) + far_z);
-  // The 4 side planes through the eye, normals = side outward.
-  const float e[3] = {cam.eye[0], cam.eye[1], cam.eye[2]};
-  // left: n = f*tan_hx + r ... normalized outward-ish combos:
-  auto side = [&](int i, const float a[3], const float b[3], float ta) {
-    float n[3] = {a[0] + ta*b[0], a[1] + ta*b[1], a[2] + ta*b[2]};
-    // points on the inside satisfy n . (p - eye) >= 0
-    set(i, n, -(n[0]*e[0] + n[1]*e[1] + n[2]*e[2]));
-  };
-  // left (r-negative side): inside = f*tan_hx + r
-  side(2, f, r, tan_hx);        // left:  n = f + tan_hx*r  ... sign check below
-  side(3, f, r, -tan_hx);       // right
-  side(4, f, u, tan_v);         // bottom
-  side(5, f, u, -tan_v);        // top
-  // NOTE on signs: the half-space test below accepts a small NEGATIVE
-  // margin (radius), so touching/edge cases stay conservative: a chunk
-  // at the exact boundary is drawn, never dropped early. The strict
-  // correctness pin lives in the logic suite's culling test, which
-  // checks the accepted set against a brute-force point-sampling of
-  // the chunk AABB.
-  return fr;
-}
-
-// AABB vs frustum: visible when the box reaches into every plane's
-// keep-side (p-vertex test with the box's extent radius).
-[[nodiscard]] bool aabb_visible(const Frustum& fr, const float min_[3],
-                                const float max_[3]) {
-  for (int i = 0; i < 6; ++i) {
-    const float* p = fr.planes[i];
-    // The most-positive corner along the normal.
-    const float px = p[0] > 0.0f ? max_[0] : min_[0];
-    const float py = p[1] > 0.0f ? max_[1] : min_[1];
-    const float pz = p[2] > 0.0f ? max_[2] : min_[2];
-    if (p[0] * px + p[1] * py + p[2] * pz + p[3] < 0.0f) {
-      return false;  // the box's nearest corner is fully outside
-    }
+void append_outline_bar(ws::ui::r3d::MeshData& out,
+                        const ws::ui::r3d::MeshData& unit_cube,
+                        float cx, float cy, float cz,
+                        float sx, float sy, float sz) {
+  const auto base = static_cast<std::uint32_t>(out.vertices.size());
+  for (const auto& source : unit_cube.vertices) {
+    auto vertex = source;
+    vertex.pos[0] = source.pos[0] * sx + cx;
+    vertex.pos[1] = source.pos[1] * sy + cy;
+    vertex.pos[2] = source.pos[2] * sz + cz;
+    out.vertices.push_back(vertex);
   }
-  return true;
+  for (const std::uint32_t index : unit_cube.indices) {
+    out.indices.push_back(base + index);
+  }
 }
 
 }  // namespace
+
+ws::core::Result<ws::ui::r3d::Mesh> create_target_outline() {
+  // Twelve slim cuboids form a crisp wireframe just outside the voxel.
+  // Build once and move the mesh per frame; no per-frame GPU allocations.
+  constexpr float edge = 1.025f;
+  constexpr float thickness = 0.018f;
+  const auto cube = ws::ui::r3d::generate_cube(1.0f);
+  ws::ui::r3d::MeshData outline;
+  outline.vertices.reserve(cube.vertices.size() * 12);
+  outline.indices.reserve(cube.indices.size() * 12);
+  for (int sy : {-1, 1}) {
+    for (int sz : {-1, 1}) {
+      append_outline_bar(outline, cube, 0.0f,
+                         static_cast<float>(sy) * 0.5f * edge,
+                         static_cast<float>(sz) * 0.5f * edge,
+                         edge, thickness, thickness);
+    }
+  }
+  for (int sx : {-1, 1}) {
+    for (int sz : {-1, 1}) {
+      append_outline_bar(outline, cube,
+                         static_cast<float>(sx) * 0.5f * edge, 0.0f,
+                         static_cast<float>(sz) * 0.5f * edge,
+                         thickness, edge, thickness);
+    }
+  }
+  for (int sx : {-1, 1}) {
+    for (int sy : {-1, 1}) {
+      append_outline_bar(outline, cube,
+                         static_cast<float>(sx) * 0.5f * edge,
+                         static_cast<float>(sy) * 0.5f * edge, 0.0f,
+                         thickness, thickness, edge);
+    }
+  }
+  return ws::ui::r3d::create_mesh(outline);
+}
+
+ws::core::Status destroy_target_outline(ws::ui::r3d::Mesh mesh) {
+  return ws::ui::r3d::destroy_mesh(mesh);
+}
+
+void draw_target_outline(ws::ui::r3d::Mesh mesh,
+                         const World::RayHit& target) {
+  if (!target.hit || mesh.id == 0) return;
+  ws::ui::r3d::Transform3D transform{};
+  transform.translation[0] = static_cast<float>(target.cell.x) + 0.5f;
+  transform.translation[1] = -static_cast<float>(target.cell.y) - 0.5f;
+  transform.translation[2] = -static_cast<float>(target.cell.z) - 0.5f;
+  ws::ui::r3d::MeshMaterial material;
+  material.tint = ws::ui::r2d::rgba(255, 222, 118, 255);
+  material.casts_shadow = false;
+  material.receives_shadow = false;
+  ws::ui::r3d::draw_mesh(mesh, transform, material);
+}
 
 ws::ui::r3d::Light3D scene_light() {
   // The direction TO the light (r3d::set_light normalizes): from the
@@ -129,7 +125,8 @@ ws::ui::r3d::Light3D scene_light() {
   return light;
 }
 
-ws::ui::r2d::Camera3D begin_scene(const Player& player, float aspect) {
+ws::ui::r2d::Camera3D begin_scene(const Player& player, float fov_degrees,
+                                          float render_distance, bool cast_shadows) {
   // The player's GAME-space eye and look, mapped to render space by
   // world.hpp's game_to_render - the SAME map the mesher baked the
   // geometry with, so the camera and the world can never disagree
@@ -150,74 +147,314 @@ ws::ui::r2d::Camera3D begin_scene(const Player& player, float aspect) {
   camera.up[0] = 0.0f;
   camera.up[1] = -1.0f;
   camera.up[2] = 0.0f;
-  camera.fov_y = 1.2217f;  // 70 degrees, the FPS default
-  camera.near_z = 0.1f;
-  camera.far_z = 260.0f;   // the whole 128-block world is in view
-  (void)aspect;
-
+  camera.fov_y = fov_degrees * 0.01745329251994329577f;
+  // A tighter near plane reduces visible clipping when the FPS camera
+  // approaches voxel faces; keep the far plane unchanged for world visibility.
+  camera.near_z = 0.03f;
+  camera.far_z = render_distance;
   ws::ui::r2d::begin(camera);
-  (void)ws::ui::r3d::set_light(scene_light());
+  ws::ui::r3d::Light3D light = scene_light();
+  light.cast_shadows = cast_shadows;
+  (void)ws::ui::r3d::set_light(light);
   return camera;
 }
 
-void draw_world(const World& world,
+VoxelRenderer::VoxelRenderer() = default;
+VoxelRenderer::~VoxelRenderer() = default;
+
+void VoxelRenderer::set_priority_origin(float x, float z) {
+  async_mesher_.set_priority_origin(x, z);
+}
+
+void VoxelRenderer::request_rebuild_chunk(const World& world, int cx, int cz) {
+  async_mesher_.request(world, cx, cz);
+}
+void VoxelRenderer::upload_result(
+    int cx, int cz, const std::vector<CpuMeshData>& tiles,
+    perf::FrameTimings* timings) {
+  const auto upload_start = std::chrono::steady_clock::now();
+  std::uint64_t upload_bytes = 0;
+  const auto finish_upload = [&]() {
+    if (timings != nullptr) {
+      timings->upload_ms += perf::ms_since(upload_start);
+      timings->upload_bytes += upload_bytes;
+    }
+  };
+  const auto note_growth = [timings]() {
+    if (timings != nullptr) ++timings->upload_capacity_growths;
+  };
+
+  // Keep both the CPU conversion buffers and the atomic GPU replacement
+  // staging alive across edits. create_mesh consumes/copies this data before
+  // returning, so one reusable buffer is sufficient for each tile.
+  if (replacement_scratch_.capacity() < tiles.size()) {
+    replacement_scratch_.reserve(tiles.size());
+    note_growth();
+  }
+  replacement_scratch_.clear();
+
+  // Reserve the final destination before creating GPU resources. Once all
+  // creates succeed, committing the replacement cannot reallocate.
+  if (chunk_meshes_.capacity() < chunk_meshes_.size() + tiles.size()) {
+    chunk_meshes_.reserve(chunk_meshes_.size() + tiles.size());
+    note_growth();
+  }
+
+  const auto discard_replacement = [this]() {
+    for (const ChunkMesh& chunk : replacement_scratch_) {
+      if (chunk.mesh.id != 0u)
+        (void)ws::ui::r3d::destroy_mesh(chunk.mesh);
+    }
+    replacement_scratch_.clear();
+  };
+
+  for (std::size_t tile = 0; tile < tiles.size(); ++tile) {
+    const CpuMeshData& cpu = tiles[tile];
+    if (cpu.vertices.empty()) continue;
+
+    upload_scratch_.vertices.clear();
+    upload_scratch_.indices.clear();
+    if (upload_scratch_.vertices.capacity() < cpu.vertices.size()) {
+      upload_scratch_.vertices.reserve(cpu.vertices.size());
+      note_growth();
+    }
+    if (upload_scratch_.indices.capacity() < cpu.indices.size()) {
+      upload_scratch_.indices.reserve(cpu.indices.size());
+      note_growth();
+    }
+
+    for (const CpuMeshVertex& source : cpu.vertices) {
+      ws::ui::r3d::Vertex3D vertex{};
+      for (int axis = 0; axis < 3; ++axis) {
+        vertex.pos[axis] = source.pos[axis];
+        vertex.normal[axis] = source.normal[axis];
+      }
+      vertex.uv[0] = source.uv[0];
+      vertex.uv[1] = source.uv[1];
+      upload_scratch_.vertices.push_back(vertex);
+    }
+    upload_scratch_.indices.assign(cpu.indices.begin(), cpu.indices.end());
+
+    upload_bytes +=
+        static_cast<std::uint64_t>(upload_scratch_.vertices.size()) *
+            sizeof(ws::ui::r3d::Vertex3D) +
+        static_cast<std::uint64_t>(upload_scratch_.indices.size()) *
+            sizeof(std::uint32_t);
+
+    const auto mesh = ws::ui::r3d::create_mesh(upload_scratch_);
+    if (!mesh.has_value()) {
+      ws::core::log_error(mesh.error());
+      discard_replacement();
+      finish_upload();
+      return;  // Keep the previous complete chunk visible.
+    }
+
+    replacement_scratch_.push_back(ChunkMesh{
+        cx, cz, static_cast<int>(tile), *mesh,
+        static_cast<std::uint32_t>(upload_scratch_.indices.size())});
+  }
+
+  // Atomic commit: only retire old GPU meshes after every replacement
+  // succeeded. The CPU staging vectors remain allocated for the next edit.
+  for (auto it = chunk_meshes_.begin(); it != chunk_meshes_.end();) {
+    if (it->cx == cx && it->cz == cz) {
+      if (it->mesh.id != 0u)
+        (void)ws::ui::r3d::destroy_mesh(it->mesh);
+      it = chunk_meshes_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  chunk_meshes_.insert(
+      chunk_meshes_.end(),
+      std::make_move_iterator(replacement_scratch_.begin()),
+      std::make_move_iterator(replacement_scratch_.end()));
+  replacement_scratch_.clear();
+  finish_upload();
+}
+
+void VoxelRenderer::process_completed(std::size_t max_jobs,
+                                      perf::FrameTimings* timings) {
+  std::size_t count = 0;
+  const std::size_t start = upload_cursor_;
+  for (std::size_t offset = 0; offset < kChunkCount && count < max_jobs;
+       ++offset) {
+    const std::size_t slot = (start + offset) % kChunkCount;
+    const int cx = static_cast<int>(slot % kWorldChunksX);
+    const int cz = static_cast<int>(slot / kWorldChunksX);
+    float mesh_ms = 0.0f;
+    std::uint32_t vertices = 0;
+    std::uint32_t indices = 0;
+    if (!async_mesher_.take_completed(cx, cz, cpu_mesh_scratch_,
+                                      mesh_ms, vertices, indices)) {
+      continue;
+    }
+    if (timings != nullptr) {
+      timings->cpu_mesh_ms += mesh_ms;
+      timings->mesh_vertices += vertices;
+      timings->mesh_indices += indices;
+      ++timings->mesh_jobs;
+    }
+    upload_result(cx, cz, cpu_mesh_scratch_, timings);
+    ++count;
+    upload_cursor_ = (slot + 1) % kChunkCount;
+  }
+}
+
+void VoxelRenderer::rebuild_chunk(const World& world, int cx, int cz) {
+  world.build_chunk_meshes(cx, cz, cpu_mesh_scratch_);
+  upload_result(cx, cz, cpu_mesh_scratch_);
+}
+
+void VoxelRenderer::rebuild_all(const World& world,
+                                perf::FrameTimings* timings) {
+  destroy_all();
+  for (int cz = 0; cz < kWorldChunksZ; ++cz) {
+    for (int cx = 0; cx < kWorldChunksX; ++cx) {
+      const auto mesh_start = std::chrono::steady_clock::now();
+      world.build_chunk_meshes(cx, cz, cpu_mesh_scratch_);
+      if (timings != nullptr) {
+        timings->cpu_mesh_ms += perf::ms_since(mesh_start);
+        for (const CpuMeshData& tile : cpu_mesh_scratch_) {
+          timings->mesh_vertices += tile.vertices.size();
+          timings->mesh_indices += tile.indices.size();
+        }
+        ++timings->mesh_jobs;
+      }
+      upload_result(cx, cz, cpu_mesh_scratch_, timings);
+    }
+  }
+}
+
+void VoxelRenderer::destroy_all() {
+  for (const ChunkMesh& chunk : chunk_meshes_)
+    if (chunk.mesh.id != 0u) (void)ws::ui::r3d::destroy_mesh(chunk.mesh);
+  chunk_meshes_.clear();
+  replacement_scratch_.clear();
+  // Retain CPU geometry and upload staging capacities for later rebuilds.
+}
+
+void draw_world(const VoxelRenderer& renderer,
                 const std::array<ws::ui::r2d::Texture, atlas::kTileCount>&
                     tile_textures,
                 const ws::ui::r2d::Camera3D& camera, float aspect,
-                perf::Counters* counters) {
-  // Every chunk mesh is built in RENDER space at world-grid positions
-  // already (the mesher's own note) - the identity transform draws it
-  // exactly where it was baked. One draw per (chunk, tile) mesh; the
-  // painter's order within layer 0 does not matter (the mesh path is
-  // depth-tested - the GPU's depth buffer resolves the geometry).
-  // The material carries the mesh's TILE texture (the uploaded pack's
-  // art, the merged quads' UVs already baked in the vertices, tile
-  // units + the shader's wrap) with a WHITE tint so the texels arrive
-  // as authored; the flat per-block tints are the untextured fallback.
-  // Chunk-level AABB frustum culling: a chunk's meshes draw only when
-  // the chunk's world AABB reaches into the camera's view - the
-  // Gribb-Hartmann plane test against the chunk's render-space bounds.
-  // One cull decision per chunk, shared by its (tile) meshes.
-  const Frustum fr = extract_frustum(camera, aspect);
+                perf::Counters* counters, bool cast_shadows,
+                 bool receive_shadows) {
+  // Leaves use binary cut-out alpha; glass and ice share a cut-out
+  // resource-pack tile. Draw opaque geometry first, then these materials
+  // with depth testing enabled but depth writes disabled.
+  const int leaves_tile =
+      atlas::kTileFor[static_cast<std::size_t>(Block::leaves)][0];
+  const int glass_tile =
+      atlas::kTileFor[static_cast<std::size_t>(Block::glass)][0];
+  const auto is_alpha_tile = [&](int tile) {
+    return tile == leaves_tile || tile == glass_tile;
+  };
+  const culling::Frustum fr = culling::extract_frustum(
+      camera.eye, camera.target, camera.up, camera.fov_y, aspect,
+      camera.near_z, camera.far_z);
+  // Compute frustum visibility once per chunk, not once per material mesh.
+  // A chunk may own several tile meshes, all sharing the same AABB test.
+  std::array<bool, kWorldChunksX * kWorldChunksZ> chunk_in_frustum{};
+  for (int cz = 0; cz < kWorldChunksZ; ++cz) {
+    for (int cx = 0; cx < kWorldChunksX; ++cx) {
+      const float x0 = static_cast<float>(cx * kChunkSizeX);
+      const float z0 = static_cast<float>(cz * kChunkSizeZ);
+      const float rmin[3] = {x0, -static_cast<float>(kChunkSizeY),
+                             -(z0 + static_cast<float>(kChunkSizeZ))};
+      const float rmax[3] = {x0 + static_cast<float>(kChunkSizeX), 0.0f, -z0};
+      const std::size_t index =
+          static_cast<std::size_t>(cz * kWorldChunksX + cx);
+      chunk_in_frustum[index] = culling::aabb_visible(fr, rmin, rmax);
+    }
+  }
+
+  // Counts chunks that actually submit geometry, distinct from the cached
+  // visibility result (an entirely occluded/empty chunk submits no draw).
+  std::array<bool, kWorldChunksX * kWorldChunksZ> visible_chunks{};
+
   if (counters != nullptr) {
     counters->draw_calls = 0;
     counters->triangles = 0;
     counters->chunk_vis = 0;
     counters->meshes = static_cast<std::uint32_t>(
-        world.chunk_meshes().size());
+        renderer.chunk_meshes().size());
   }
-  int last_cx = -1, last_cz = -1;
-  for (const World::ChunkMesh& chunk : world.chunk_meshes()) {
-    // The chunk's RENDER-space AABB: game (x, y, z) -> (x, -y, -z);
-    // the chunk spans [cx*16, cx*16+16] x [0, 64] x [cz*16, cz*16+16]
-    // in game space, so render-space min/max are the mapped corners.
-    const float gmin[3] = {static_cast<float>(chunk.cx * 16), 0.0f,
-                           static_cast<float>(chunk.cz * 16)};
-    const float gmax[3] = {static_cast<float>(chunk.cx * 16 + 16),
-                           static_cast<float>(64),
-                           static_cast<float>(chunk.cz * 16 + 16)};
-    const float rmin[3] = {gmin[0], -gmax[1], -gmax[2]};
-    const float rmax[3] = {gmax[0], -gmin[1], -gmin[2]};
-    if (!aabb_visible(fr, rmin, rmax)) {
-      continue;  // outside every chunk mesh's view: skip the draws
+
+  const auto chunk_visible = [&](const VoxelRenderer::ChunkMesh& chunk) {
+    const std::size_t index =
+        static_cast<std::size_t>(chunk.cz * kWorldChunksX + chunk.cx);
+    return chunk_in_frustum[index];
+  };
+
+  const auto draw_chunk = [&](const VoxelRenderer::ChunkMesh& chunk, bool foliage) {
+    if (chunk.index_count == 0) {
+      return;
     }
     if (counters != nullptr) {
       ++counters->draw_calls;
       counters->triangles += chunk.index_count / 3;
-      if (chunk.cx != last_cx || chunk.cz != last_cz) {
+      const std::size_t index =
+          static_cast<std::size_t>(chunk.cz * kWorldChunksX + chunk.cx);
+      if (!visible_chunks[index]) {
+        visible_chunks[index] = true;
         ++counters->chunk_vis;
-        last_cx = chunk.cx;
-        last_cz = chunk.cz;
       }
     }
-    ws::ui::r3d::Transform3D identity{};  // translation 0, scale 1
+
+    ws::ui::r3d::Transform3D identity{};
     ws::ui::r3d::MeshMaterial material;
     material.texture =
         chunk.tile >= 0 && chunk.tile < atlas::kTileCount
             ? tile_textures[static_cast<std::size_t>(chunk.tile)]
             : ws::ui::r2d::Texture{};
     material.tint = ws::ui::r2d::rgba(255, 255, 255);
+    material.casts_shadow = cast_shadows;
+    material.receives_shadow = receive_shadows;
+    if (foliage) {
+      material.depth_write = false;
+      // The shadow pass has no alpha-tested fragment stage; don't cast
+      // solid rectangular cut-out cards' shadows.
+      material.casts_shadow = false;
+    }
     ws::ui::r3d::draw_mesh(chunk.mesh, identity, material);
+  };
+
+  // Pass 1: all opaque terrain, in its normal chunk order.
+  for (const VoxelRenderer::ChunkMesh& chunk : renderer.chunk_meshes()) {
+    if (chunk.index_count != 0 && !is_alpha_tile(chunk.tile) &&
+        chunk_visible(chunk)) {
+      draw_chunk(chunk, false);
+    }
+  }
+
+  // Pass 2: cut-out materials, far-to-near by chunk center. At most two
+  // alpha tile meshes (leaves and glass/ice) can belong to each chunk.
+  constexpr std::size_t kMaxAlphaMeshes =
+      2u * static_cast<std::size_t>(kWorldChunksX * kWorldChunksZ);
+  std::array<const VoxelRenderer::ChunkMesh*, kMaxAlphaMeshes> alpha_meshes{};
+  std::size_t alpha_count = 0;
+  for (const VoxelRenderer::ChunkMesh& chunk : renderer.chunk_meshes()) {
+    if (chunk.index_count != 0 && is_alpha_tile(chunk.tile) &&
+        chunk_visible(chunk) && alpha_count < alpha_meshes.size()) {
+      alpha_meshes[alpha_count++] = &chunk;
+    }
+  }
+  const auto distance_sq = [&](const VoxelRenderer::ChunkMesh* chunk) {
+    const float dx = static_cast<float>(chunk->cx * kChunkSizeX) +
+                     0.5f * static_cast<float>(kChunkSizeX) - camera.eye[0];
+    const float dy = -0.5f * static_cast<float>(kChunkSizeY) - camera.eye[1];
+    const float dz = -static_cast<float>(chunk->cz * kChunkSizeZ) -
+                     0.5f * static_cast<float>(kChunkSizeZ) - camera.eye[2];
+    return dx * dx + dy * dy + dz * dz;
+  };
+  std::sort(alpha_meshes.begin(),
+            alpha_meshes.begin() + static_cast<std::ptrdiff_t>(alpha_count),
+            [&](const VoxelRenderer::ChunkMesh* a, const VoxelRenderer::ChunkMesh* b) {
+              return distance_sq(a) > distance_sq(b);
+            });
+  for (std::size_t i = 0; i < alpha_count; ++i) {
+    draw_chunk(*alpha_meshes[i], true);
   }
 }
 

@@ -193,9 +193,12 @@ PaletteEvent command_palette(GuiContext& gui, const ChromeTheme& theme,
     gui.claim_esc(&state.esc_guard);
 
     // The search row; a fresh open focuses it so typing starts there.
+    // Up/Down belong to the ranked-list walk below, not the single-line
+    // field's usual Home/End mapping, so its vertical cluster opts out.
     const WidgetId search_id = gui.ids().id("search");
     (void)text_input(gui, layout, theme, "search", state.search,
-                     CommandPalette::kSearchCap, -1.0f, state.prompting);
+                     CommandPalette::kSearchCap, -1.0f, state.prompting,
+                     false);
     if (freshly_opened) {
         gui.set_focus(search_id);
     }

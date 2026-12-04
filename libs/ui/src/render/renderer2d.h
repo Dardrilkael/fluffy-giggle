@@ -101,7 +101,7 @@ struct CameraSnapshot {
 // agree, so the constant lives here rather than in two files.
 // The shadow map's side, in texels (square). 2048 is crisp for a UI-scale
 // scene and costs 16 MB per frame slot at 32-bit depth.
-inline constexpr std::uint32_t kShadowMapSize = 2048;
+inline constexpr std::uint32_t kDefaultShadowMapSize = 2048;
 inline constexpr std::uint32_t kMaxFramesInFlight = 2;
 
 // Texture id packing: id = (generation << kGenShift) | slot. The slot is
@@ -142,6 +142,7 @@ struct MeshCommand {
     float shininess = 32.0f;  // (packed to 8 bits each at the flush)
     bool casts_shadow = true;     // r3d::MeshMaterial's shadow flags
     bool receives_shadow = true;
+    bool depth_write = true;      // false for alpha-blended foliage surfaces
     // The mesh's LOCAL bounding sphere, snapshotted from its registry entry
     // (the shadow fit places it with the draw's transform).
     float bound_center[3] = {0.0f, 0.0f, 0.0f};
@@ -243,6 +244,13 @@ public:
     void flush(VkCommandBuffer cmd, uint32_t frame_slot, float fb_width,
                float fb_height);
 
+    // Timestamp the complete graphics command buffer (shadow + main pass).
+    // begin_gpu_timing is called only after acquire() has waited this slot's
+    // fence; it collects the previous use of the slot before resetting its
+    // query pair. end_gpu_timing is called after the final render pass and
+    // before submit(). Unsupported queues degrade to no samples.
+    void begin_gpu_timing(VkCommandBuffer cmd, uint32_t frame_slot);
+    void end_gpu_timing(VkCommandBuffer cmd, uint32_t frame_slot);
     // The shadow-map pass: renders the frame's shadow casters from the
     // directional light into THIS frame slot's depth map. It is a render
     // pass of its own, so it must be recorded OUTSIDE the main pass - after
@@ -408,6 +416,8 @@ public:
     }
 
 private:
+    void collect_gpu_timing(uint32_t frame_slot);
+
     // Per-frame warn kinds, one bit each: frame_begin() clears the mask, a
     // kind's first occurrence fires and sets its bit - so distinct problems
     // each get their one warn instead of the first problem silencing the
@@ -471,7 +481,7 @@ private:
     // lifecycle points as create_pipeline: init, format-drift rebake, dev
     // reload). Non-fatal on failure: pipeline_mesh_ stays null and the
     // flush skips mesh draws.
-    bool create_mesh_pipeline(VkRenderPass render_pass);
+    bool create_mesh_pipeline(VkRenderPass render_pass, bool depth_write);
     // The mesh path's layouts + per-frame scene blocks (once, at init,
     // after the tier's set layout exists) and their teardown.
     bool create_mesh_resources();
@@ -651,11 +661,24 @@ private:
     // --- Vulkan state (null/empty until init()) ---
     VkDevice device_ = VK_NULL_HANDLE;
     VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
+    // Fixed for the renderer lifetime; shadow images/framebuffers are allocated once.
+    std::uint32_t shadow_map_size_ = kDefaultShadowMapSize;
     // The device layer: buffers, images and shader modules come from its
     // methods, and the VMA allocator behind them stays inside gfx.
     const gfx::Gpu* gpu_ = nullptr;
     VkQueue queue_ = VK_NULL_HANDLE;
     uint32_t queue_family_ = 0;
+
+    // Two timestamp queries per frame slot. Results are read only after
+    // Swapchain::acquire has waited the fence for that slot, so collection
+    // never stalls the GPU or races a query reset against an in-flight use.
+    VkQueryPool gpu_timestamp_pool_ = VK_NULL_HANDLE;
+    std::array<bool, kMaxFramesInFlight> gpu_timestamp_pending_{};
+    std::array<bool, kMaxFramesInFlight> gpu_timestamp_recording_{};
+    uint32_t timestamp_valid_bits_ = 0;
+    double timestamp_period_ns_ = 0.0;
+    float gpu_frame_ms_ = 0.0f;
+    std::uint64_t gpu_frame_serial_ = 0;
 
     VkRenderPass render_pass_ = VK_NULL_HANDLE;  // last seen (rebuild input)
     VkFormat format_ = VK_FORMAT_UNDEFINED;     // drift sentinel
@@ -684,6 +707,9 @@ private:
     VkDescriptorSetLayout scene_set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout mesh_pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_mesh_ = VK_NULL_HANDLE;
+    // Alpha-blended mesh variant: retains depth testing but does not write
+    // depth, so transparent texture texels cannot occlude later geometry.
+    VkPipeline pipeline_mesh_no_depth_write_ = VK_NULL_HANDLE;
     // One persistently-mapped scene uniform block (the frame's light) +
     // its descriptor set per frame slot: rewritten at that slot's idle
     // flush, so it never races an in-flight submission.

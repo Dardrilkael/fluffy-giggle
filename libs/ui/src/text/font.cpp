@@ -11,7 +11,7 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Weverything"
 #endif
-#include <stb_truetype.h>  // declarations only; the implementation TU is stb_impl.cpp
+#include <stb_truetype.h>  // declarations only; implemented by stb_truetype_impl.cpp in ws::ui
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #elif defined(__clang__)
@@ -962,6 +962,16 @@ bool bake_icon_glyph(std::uint32_t codepoint, float pixel_height,
         }
     }
     return true;
+}
+
+std::vector<BakedGlyph> bake_stock_icons(float pixel_height) {
+    constexpr float kSourceScale = 4.0f;
+    std::vector<BakedGlyph> icons(kIconCount);
+    for (std::uint32_t i = 0; i < kIconCount; ++i) {
+        (void)bake_icon_glyph(kIconFirst + i, pixel_height * kSourceScale,
+                              icons[i]);
+    }
+    return icons;
 }
 
 // --- the face stack (the growing Font's fallback chain) --------------------

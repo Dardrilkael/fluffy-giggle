@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -36,6 +37,31 @@ namespace {
 // The white texture is the registry's index 0: Texture{} and every failed
 // load resolve to it.
 constexpr std::uint32_t kWhiteIndex = 0;
+
+// Select a supported shadow-map size once during renderer initialization.
+// Invalid input preserves the 2048 default; devices with a lower limit use
+// the largest supported size that fits their maxImageDimension2D.
+std::uint32_t configured_shadow_map_size(std::uint32_t device_limit) {
+    std::uint32_t requested = kDefaultShadowMapSize;
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable: 4996)
+#endif
+    if (const char* value = std::getenv("WS_SHADOW_MAP_RESOLUTION")) {
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+        if (std::strcmp(value, "2048") == 0) requested = 2048;
+        else if (std::strcmp(value, "1024") == 0) requested = 1024;
+        else if (std::strcmp(value, "512") == 0) requested = 512;
+        else if (std::strcmp(value, "256") == 0) requested = 256;
+    }
+    constexpr std::uint32_t supported[] = {2048, 1024, 512, 256};
+    for (const std::uint32_t size : supported) {
+        if (size <= requested && size <= device_limit) return size;
+    }
+    return std::min(kDefaultShadowMapSize, device_limit);
+}
 
 // The chunk's clip as a scissor rect: intersected with the frame extent
 // (kFullClip means "everything"), edges rounded outward by a sub-pixel so
@@ -98,11 +124,56 @@ bool Renderer2D::init(VkDevice device, VkPhysicalDevice physical_device,
     // a pipeline layout that cannot work.
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(physical_device_, &properties);
+    shadow_map_size_ = configured_shadow_map_size(
+        properties.limits.maxImageDimension2D);
+    ws::core::info("ui: r2d shadow map resolution={}x{}", shadow_map_size_,
+                   shadow_map_size_);
     if (properties.limits.maxPushConstantsSize < sizeof(batch::Mat4)) {
         ws::core::error("ui: r2d init failed - push constant limit is {} bytes",
                         properties.limits.maxPushConstantsSize);
         return false;
     }
+
+    // Timestamp queries are optional. A graphics queue can execute without
+    // timestamp support (timestampValidBits == 0); keep rendering normally
+    // rather than turning a profiler feature into a device requirement.
+    timestamp_period_ns_ = properties.limits.timestampPeriod;
+    timestamp_valid_bits_ = 0;
+    uint32_t queue_family_count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(
+        physical_device_, &queue_family_count, nullptr);
+    std::vector<VkQueueFamilyProperties> queue_families(queue_family_count);
+    if (queue_family_count != 0) {
+        vkGetPhysicalDeviceQueueFamilyProperties(
+            physical_device_, &queue_family_count, queue_families.data());
+    }
+    if (queue_family_ < queue_family_count &&
+        properties.limits.timestampComputeAndGraphics == VK_TRUE) {
+        timestamp_valid_bits_ =
+            queue_families[queue_family_].timestampValidBits;
+    }
+    if (timestamp_valid_bits_ != 0 && timestamp_period_ns_ > 0.0) {
+        VkQueryPoolCreateInfo query_info{};
+        query_info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        query_info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        query_info.queryCount = 2u * kMaxFramesInFlight;
+        if (vkCreateQueryPool(device_, &query_info, nullptr,
+                              &gpu_timestamp_pool_) != VK_SUCCESS) {
+            gpu_timestamp_pool_ = VK_NULL_HANDLE;
+            timestamp_valid_bits_ = 0;
+            ws::core::warn("ui: GPU timestamp query pool unavailable");
+        } else {
+            name_object(VK_OBJECT_TYPE_QUERY_POOL,
+                        reinterpret_cast<std::uint64_t>(gpu_timestamp_pool_),
+                        "r2d GPU frame timestamps");
+        }
+    } else {
+        timestamp_valid_bits_ = 0;
+    }
+    gpu_timestamp_pending_.fill(false);
+    gpu_timestamp_recording_.fill(false);
+    gpu_frame_ms_ = 0.0f;
+    gpu_frame_serial_ = 0;
 
     VkCommandPoolCreateInfo upload_pool_info{};
     upload_pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -259,7 +330,8 @@ bool Renderer2D::init(VkDevice device, VkPhysicalDevice physical_device,
     // leaves 2D fully working and mesh draws skipped, never a startup
     // failure.
     if (create_mesh_resources()) {
-        (void)create_mesh_pipeline(render_pass);
+        (void)create_mesh_pipeline(render_pass, true);
+        (void)create_mesh_pipeline(render_pass, false);
     }
     return true;
 }
@@ -286,15 +358,19 @@ bool Renderer2D::on_swapchain_recreated(VkRenderPass render_pass,
         // so it drifts with them (null-tolerated, like the others).
         vkDestroyPipeline(device_, pipeline_mesh_, nullptr);
         pipeline_mesh_ = VK_NULL_HANDLE;
+        vkDestroyPipeline(device_, pipeline_mesh_no_depth_write_, nullptr);
+        pipeline_mesh_no_depth_write_ = VK_NULL_HANDLE;
     }
     format_ = format;
     sample_count_ = sample_count;
     if (pipeline_ == VK_NULL_HANDLE && !create_pipeline(render_pass)) {
         return false;
     }
-    if (pipeline_mesh_ == VK_NULL_HANDLE &&
-        mesh_pipeline_layout_ != VK_NULL_HANDLE) {
-        (void)create_mesh_pipeline(render_pass);  // non-fatal, logged
+    if (mesh_pipeline_layout_ != VK_NULL_HANDLE) {
+        if (pipeline_mesh_ == VK_NULL_HANDLE)
+            (void)create_mesh_pipeline(render_pass, true);
+        if (pipeline_mesh_no_depth_write_ == VK_NULL_HANDLE)
+            (void)create_mesh_pipeline(render_pass, false);
     }
     return true;
 }
@@ -330,6 +406,19 @@ void Renderer2D::shutdown() {
         return;  // never initialized, or already shut down
     }
     vkDeviceWaitIdle(device_);
+    // The idle wait retires even the final frame slots that might never be
+    // acquired again (for example, when the app closes immediately).
+    for (uint32_t slot = 0; slot < kMaxFramesInFlight; ++slot) {
+        collect_gpu_timing(slot);
+    }
+    if (gpu_timestamp_pool_ != VK_NULL_HANDLE) {
+        vkDestroyQueryPool(device_, gpu_timestamp_pool_, nullptr);
+        gpu_timestamp_pool_ = VK_NULL_HANDLE;
+    }
+    gpu_timestamp_pending_.fill(false);
+    gpu_timestamp_recording_.fill(false);
+    timestamp_valid_bits_ = 0;
+    timestamp_period_ns_ = 0.0;
     if (pipeline_ != VK_NULL_HANDLE) {
         vkDestroyPipeline(device_, pipeline_, nullptr);
         pipeline_ = VK_NULL_HANDLE;
@@ -341,6 +430,10 @@ void Renderer2D::shutdown() {
     if (pipeline_mesh_ != VK_NULL_HANDLE) {
         vkDestroyPipeline(device_, pipeline_mesh_, nullptr);
         pipeline_mesh_ = VK_NULL_HANDLE;
+    }
+    if (pipeline_mesh_no_depth_write_ != VK_NULL_HANDLE) {
+        vkDestroyPipeline(device_, pipeline_mesh_no_depth_write_, nullptr);
+        pipeline_mesh_no_depth_write_ = VK_NULL_HANDLE;
     }
     destroy_mesh_resources();
     if (pipeline_layout_ != VK_NULL_HANDLE) {
@@ -1212,7 +1305,10 @@ void Renderer2D::destroy_mesh_resources() {
     destroy_shadow_resources();
 }
 
-bool Renderer2D::create_mesh_pipeline(VkRenderPass render_pass) {
+bool Renderer2D::create_mesh_pipeline(VkRenderPass render_pass,
+                                       bool depth_write) {
+    VkPipeline& target_pipeline =
+        depth_write ? pipeline_mesh_ : pipeline_mesh_no_depth_write_;
     const spirv::ShaderWords vert_words = spirv::mesh_vert_words();
     const spirv::ShaderWords frag_words = spirv::mesh_frag_words(tier_.bindless);
     std::uint64_t vert_raw = 0;
@@ -1291,11 +1387,13 @@ bool Renderer2D::create_mesh_pipeline(VkRenderPass render_pass) {
                                   : VK_FRONT_FACE_CLOCKWISE;
     rasterization.lineWidth = 1.0f;
 
-    // The 3D billboard pipeline's depth state: LEQUAL + write.
+    // Both variants depth-test LEQUAL. Opaque geometry writes depth; the
+    // alpha-friendly variant leaves the depth buffer untouched so fully
+    // transparent texels reveal the already-rendered opaque world.
     VkPipelineDepthStencilStateCreateInfo depth{};
     depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     depth.depthTestEnable = VK_TRUE;
-    depth.depthWriteEnable = VK_TRUE;
+    depth.depthWriteEnable = depth_write ? VK_TRUE : VK_FALSE;
     depth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
     VkPipelineMultisampleStateCreateInfo multisample{};
@@ -1337,19 +1435,21 @@ bool Renderer2D::create_mesh_pipeline(VkRenderPass render_pass) {
     pipeline_info.renderPass = render_pass;
     pipeline_info.subpass = 0;
     const VkResult err = vkCreateGraphicsPipelines(
-        device_, pipeline_cache_, 1, &pipeline_info, nullptr, &pipeline_mesh_);
+        device_, pipeline_cache_, 1, &pipeline_info, nullptr, &target_pipeline);
     gpu_->destroy_shader_module(gfx::handle_to_u64(vert));  // baked in
     gpu_->destroy_shader_module(gfx::handle_to_u64(frag));
     if (err != VK_SUCCESS) {
-        pipeline_mesh_ = VK_NULL_HANDLE;
-        ws::core::error("ui: r3d - mesh pipeline creation failed ({}); mesh "
-                        "draws will be skipped",
+        target_pipeline = VK_NULL_HANDLE;
+        ws::core::error("ui: r3d - {} mesh pipeline creation failed ({}); "
+                        "that depth mode will fall back to the opaque pipeline",
+                        depth_write ? "opaque" : "alpha-friendly",
                         static_cast<int>(err));
         return false;
     }
     name_object(VK_OBJECT_TYPE_PIPELINE,
-                reinterpret_cast<std::uint64_t>(pipeline_mesh_),
-                "r3d mesh pipeline");
+                reinterpret_cast<std::uint64_t>(target_pipeline),
+                depth_write ? "r3d mesh pipeline (depth write)"
+                            : "r3d mesh pipeline (no depth write)");
     return true;
 }
 
@@ -1447,7 +1547,7 @@ bool Renderer2D::create_shadow_resources() {
         ShadowSlot& map = shadow_slots_[slot];
         gfx::ImageOut image{};
         const ws::core::Status created = gpu_->create_image(
-            {kShadowMapSize, kShadowMapSize,
+            {shadow_map_size_, shadow_map_size_,
              static_cast<std::uint32_t>(shadow_format_),
              VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                  VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -1474,8 +1574,8 @@ bool Renderer2D::create_shadow_resources() {
         fb.renderPass = shadow_pass_;
         fb.attachmentCount = 1;
         fb.pAttachments = &map.view;
-        fb.width = kShadowMapSize;
-        fb.height = kShadowMapSize;
+        fb.width = shadow_map_size_;
+        fb.height = shadow_map_size_;
         fb.layers = 1;
         if (vkCreateFramebuffer(device_, &fb, nullptr, &map.framebuffer) !=
             VK_SUCCESS) {
@@ -1714,7 +1814,7 @@ void Renderer2D::record_shadow_pass(VkCommandBuffer cmd, uint32_t frame_slot) {
     }
     const r3d::detail::ShadowFit fit = r3d::detail::fit_shadow_map(
         light_.dir, casters.data(), casters.size(), receivers.data(),
-        receivers.size(), kShadowMapSize);
+        receivers.size(), shadow_map_size_);
     if (!fit.valid) {
         return;  // nothing casts: the scene block says "no map"
     }
@@ -1725,17 +1825,17 @@ void Renderer2D::record_shadow_pass(VkCommandBuffer cmd, uint32_t frame_slot) {
     begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     begin.renderPass = shadow_pass_;
     begin.framebuffer = shadow_slots_[frame_slot].framebuffer;
-    begin.renderArea.extent = {kShadowMapSize, kShadowMapSize};
+    begin.renderArea.extent = {shadow_map_size_, shadow_map_size_};
     begin.clearValueCount = 1;
     begin.pClearValues = &clear;
     vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_shadow_);
     VkViewport viewport{};
-    viewport.width = static_cast<float>(kShadowMapSize);
-    viewport.height = static_cast<float>(kShadowMapSize);
+    viewport.width = static_cast<float>(shadow_map_size_);
+    viewport.height = static_cast<float>(shadow_map_size_);
     viewport.maxDepth = 1.0f;
     vkCmdSetViewport(cmd, 0, 1, &viewport);
-    const VkRect2D scissor{{0, 0}, {kShadowMapSize, kShadowMapSize}};
+    const VkRect2D scissor{{0, 0}, {shadow_map_size_, shadow_map_size_}};
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     const VkDeviceSize offset = 0;
@@ -2108,6 +2208,68 @@ void Renderer2D::write_chunk_set(VkDescriptorSet set,
     vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
 }
 
+void Renderer2D::collect_gpu_timing(uint32_t frame_slot) {
+    if (gpu_timestamp_pool_ == VK_NULL_HANDLE ||
+        frame_slot >= kMaxFramesInFlight ||
+        !gpu_timestamp_pending_[frame_slot]) {
+        return;
+    }
+
+    const std::uint32_t first_query = frame_slot * 2u;
+    std::uint64_t timestamps[2] = {};
+    const VkResult result = vkGetQueryPoolResults(
+        device_, gpu_timestamp_pool_, first_query, 2u, sizeof(timestamps),
+        timestamps, sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT);
+    if (result == VK_SUCCESS) {
+        const std::uint64_t mask =
+            timestamp_valid_bits_ >= 64u
+                ? ~std::uint64_t(0)
+                : ((std::uint64_t(1) << timestamp_valid_bits_) - 1u);
+        const std::uint64_t ticks =
+            (timestamps[1] - timestamps[0]) & mask;
+        gpu_frame_ms_ = static_cast<float>(
+            static_cast<double>(ticks) * timestamp_period_ns_ / 1'000'000.0);
+        ++gpu_frame_serial_;
+    } else {
+        // The caller only collects after this frame slot's fence, so
+        // VK_NOT_READY indicates a driver/query failure rather than normal
+        // asynchronous behavior. Drop this sample and keep the next frame.
+        ws::core::warn("ui: GPU timestamp query result unavailable ({})",
+                       static_cast<int>(result));
+    }
+    gpu_timestamp_pending_[frame_slot] = false;
+}
+
+void Renderer2D::begin_gpu_timing(VkCommandBuffer cmd,
+                                  uint32_t frame_slot) {
+    if (gpu_timestamp_pool_ == VK_NULL_HANDLE ||
+        frame_slot >= kMaxFramesInFlight) {
+        return;
+    }
+    // acquire() has waited this slot's fence before exposing its command
+    // buffer. The previous result is therefore readable without WAIT_BIT.
+    collect_gpu_timing(frame_slot);
+    const std::uint32_t first_query = frame_slot * 2u;
+    vkCmdResetQueryPool(cmd, gpu_timestamp_pool_, first_query, 2u);
+    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         gpu_timestamp_pool_, first_query);
+    gpu_timestamp_recording_[frame_slot] = true;
+}
+
+void Renderer2D::end_gpu_timing(VkCommandBuffer cmd,
+                                uint32_t frame_slot) {
+    if (gpu_timestamp_pool_ == VK_NULL_HANDLE ||
+        frame_slot >= kMaxFramesInFlight ||
+        !gpu_timestamp_recording_[frame_slot]) {
+        return;
+    }
+    const std::uint32_t end_query = frame_slot * 2u + 1u;
+    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                         gpu_timestamp_pool_, end_query);
+    gpu_timestamp_recording_[frame_slot] = false;
+    gpu_timestamp_pending_[frame_slot] = true;
+}
+
 void Renderer2D::flush(VkCommandBuffer cmd, uint32_t frame_slot,
                        float fb_width, float fb_height) {
     // The submission clock - and the retire drain - run before any early
@@ -2335,10 +2497,16 @@ void Renderer2D::flush(VkCommandBuffer cmd, uint32_t frame_slot,
         if (m.camera_epoch == 0 || m.camera_epoch > frame_cameras_.size()) {
             return;  // never recorded outside a block; a guard, not a path
         }
-        if (pipeline_mesh_ != bound) {
+        VkPipeline mesh_pipeline = m.depth_write
+            ? pipeline_mesh_
+            : (pipeline_mesh_no_depth_write_ != VK_NULL_HANDLE
+                   ? pipeline_mesh_no_depth_write_
+                   : pipeline_mesh_);
+        if (mesh_pipeline == VK_NULL_HANDLE) return;
+        if (mesh_pipeline != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                              pipeline_mesh_);
-            bound = pipeline_mesh_;
+                              mesh_pipeline);
+            bound = mesh_pipeline;
         }
         vkCmdSetScissor(cmd, 0, 1, &scissor);
 
@@ -2482,6 +2650,10 @@ Stats Renderer2D::stats() const {
                                          free_slots_.size());
     out.bindless = tier_.bindless;
     out.update_after_bind = tier_.update_after_bind;
+    out.gpu_timing_supported = gpu_timestamp_pool_ != VK_NULL_HANDLE;
+    out.gpu_frame_valid = gpu_frame_serial_ != 0;
+    out.gpu_frame_ms = gpu_frame_ms_;
+    out.gpu_frame_serial = gpu_frame_serial_;
     return out;
 }
 
