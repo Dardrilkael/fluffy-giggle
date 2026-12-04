@@ -272,25 +272,28 @@ private:
         }
 
         std::vector<bool> active(model.nodes.size(), false);
-        std::function<void(std::uint32_t)> mark_node =
-            [&](std::uint32_t index) {
-                if (index >= model.nodes.size() || active[index]) return;
-                active[index] = true;
-                for (const std::uint32_t child : model.nodes[index].children) {
-                    mark_node(child);
-                }
-            };
+        std::vector<std::uint32_t> scene_nodes;
         if (model.default_scene < model.scenes.size()) {
-            for (const std::uint32_t root :
-                 model.scenes[model.default_scene].root_nodes) {
-                mark_node(root);
-            }
+            const auto& roots = model.scenes[model.default_scene].root_nodes;
+            scene_nodes.insert(scene_nodes.end(), roots.begin(), roots.end());
         } else {
             for (std::size_t i = 0; i < model.nodes.size(); ++i) {
                 if (model.nodes[i].parent_index == ws::assets::kNoIndex) {
-                    mark_node(static_cast<std::uint32_t>(i));
+                    scene_nodes.push_back(static_cast<std::uint32_t>(i));
                 }
             }
+        }
+
+        // Scene graphs can be arbitrarily deep. Keep the viewer's visibility
+        // walk iterative too, rather than recursing once per hierarchy level.
+        while (!scene_nodes.empty()) {
+            const std::uint32_t index = scene_nodes.back();
+            scene_nodes.pop_back();
+            if (index >= model.nodes.size() || active[index]) continue;
+            active[index] = true;
+            const auto& children = model.nodes[index].children;
+            scene_nodes.insert(scene_nodes.end(), children.begin(),
+                               children.end());
         }
 
         std::vector<PendingDraw> pending;
