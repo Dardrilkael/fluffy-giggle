@@ -335,6 +335,11 @@ TEST_CASE("assets: rejects malformed and non-canonical base64 image data URIs") 
     };
 
     rejects_image_payload("AA===");
-    rejects_image_payload("AB==");
-    rejects_image_payload("AAA=");
+
+    // The changed low four bits are padding bits: a permissive decoder emits
+    // the exact original PNG, while a strict base64 decoder must reject it.
+    std::string non_canonical_png = kRedPixelPngBase64;
+    REQUIRE(non_canonical_png.ends_with("gg=="));
+    non_canonical_png.replace(non_canonical_png.size() - 4, 4, "gh==");
+    rejects_image_payload(non_canonical_png);
 }
