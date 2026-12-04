@@ -30,3 +30,14 @@ worlds/generated-world/
 
 # Runtime state (ImGui window layout, written by playground runs)
 imgui.ini
+
+# Generated terrain output (the generator's debug PNGs)
+terrain_output/
+
+# Scratch dumps and downloaded previews
+targets.txt
+download/
+
+# Minecraft textures unpacked from textures.rar - the archive is the asset,
+# this is its extraction, so it never wants to be tracked separately
+apps/voxel_game/extracted_textures/
