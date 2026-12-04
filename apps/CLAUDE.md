@@ -5,6 +5,9 @@ The executables. Every app includes only `ws/...` headers and links only
 CMakeLists only wire ws libraries together.
 
 - `apps/playground` - smoke-test app for the shell.
+- `apps/asset_viewer` - desktop glTF 2.0/GLB preview app: it loads through the
+  renderer-independent `ws::assets` scene API and draws through `ws::ui`;
+  format parsing stays out of the app and no voxel-game code is involved.
 - `apps/wavplayer` - headless ws::audio smoke app (desktop console app):
   plays a synthesized arpeggio (or the wav passed as argv[1]) on the
   default device.

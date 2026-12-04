@@ -43,7 +43,7 @@ jobs:
         run: |
           cmake --build --preset linux --target \
             chatter chatter_relay_smoke \
-            circsim_editor voxel_game test_core test_math test_ai_gen ai_gen_trainer test_physics test_ui_canvas \
+            circsim_editor voxel_game asset_viewer test_assets test_core test_math test_ai_gen ai_gen_trainer test_physics test_ui_canvas \
             test_ui_layout test_gameplay_inventory test_audio_reflections test_voxel_logic \
             test_circsim_editor_document test_circsim_editor_canvas \
             test_circsim_editor_canvas_cost test_circsim_editor_panel \
@@ -52,6 +52,7 @@ jobs:
       - name: Run maintained regression tests
         run: |
           build/linux/bin/chatter_relay_smoke
+          build/linux/bin/test_assets
           build/linux/bin/test_physics
           build/linux/bin/test_ui_canvas
           build/linux/bin/test_core
@@ -107,7 +108,7 @@ jobs:
         run: |
           cmake --build --preset linux-asan --target \
             chatter chatter_relay_smoke \
-            circsim_editor voxel_game test_core test_math test_ai_gen ai_gen_trainer test_physics test_ui_canvas \
+            circsim_editor voxel_game asset_viewer test_assets test_core test_math test_ai_gen ai_gen_trainer test_physics test_ui_canvas \
             test_ui_layout test_gameplay_inventory test_audio_reflections test_voxel_logic \
             test_circsim_editor_document test_circsim_editor_canvas test_circsim_editor_canvas_cost test_circsim_editor_panel \
             test_circsim_editor_side_panels test_circsim_editor_waveform_prof
@@ -123,6 +124,7 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:abort_on_error=1
         run: |
           build/linux-asan/bin/chatter_relay_smoke
+          build/linux-asan/bin/test_assets
           build/linux-asan/bin/test_physics
           build/linux-asan/bin/test_ui_canvas
           build/linux-asan/bin/test_core
@@ -181,7 +183,7 @@ jobs:
         run: cmake --preset linux -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Wno-error=maybe-uninitialized"
 
       - name: Build circsim_editor
-        run: cmake --build --preset linux --target circsim_editor --parallel 2
+        run: cmake --build --preset linux --target circsim_editor asset_viewer --parallel 2
 
   windows:
     if: ${{ inputs.tests-only != true }}
@@ -201,7 +203,10 @@ jobs:
         run: cmake --preset release
 
       - name: Build Windows executable
-        run: cmake --build --preset release --target chatter circsim_editor --parallel 2
+        run: cmake --build --preset release --target chatter circsim_editor asset_viewer test_assets --parallel 2
+
+      - name: Run asset importer tests
+        run: build/release/bin/test_assets.exe
 
   # Runs the real packaging script (debug-signed) so manifest, aapt2, d8,
   # zipalign and signing problems show up on the PR, not after the merge.

@@ -9,6 +9,7 @@ A C++20 monorepo for building native applications: a self-contained GUI framewor
 - **Neural networks** (`ws::ai_gen`) — dense, CNN, text-embedding and image+text models, SGD/Adam, classification/tensor regression, portable models and exact resumable checkpoints
 - **Schematic editor** (`ws::circsim`) — `.csim` format, graph-based net building, ERC, symbol libraries, headless SVG render
 - **Physics engine** (`ws::physics`) — unified 2D/3D API over Box2D and Jolt (both private backends)
+- **3D asset pipeline** (`ws::assets`) — renderer-independent glTF 2.0 / GLB scenes, meshes, materials, textures, skins and animation tracks
 - **Networking** (`ws::net`) — event loop, framed TCP, UDP, LAN discovery
 - **Cross-platform** — Windows (desktop), Linux (headless subset), Android (NDK, arm64/armeabi-v7a/x86/x86_64)
 - **Vulkan graphics layer** (`ws::gfx`) — device/queue selection, VMA allocator, swapchain, shader module helpers
@@ -32,6 +33,7 @@ libs/
   app       - command registry, shortcut resolver, undo stack
   spice     - SPICE simulator (parser, MNA, analyses, devices)
   circsim   - schematic data model, .csim format, ERC, symbol library
+  assets    - renderer-independent glTF 2.0 / GLB importer and scene model
 apps/
   circsim_editor  - schematic capture + simulation (desktop + Android)
   ui_gallery      - widget showcase (desktop + Android)
@@ -40,6 +42,7 @@ apps/
   circsim_cli     - circsim CLI (run/erc/netlist/symbols)
   bounce          - physics + UI + audio demo (desktop + Android)
   chatter         - LAN chat (desktop + Android)
+  asset_viewer    - desktop glTF / GLB model preview
   ...             - playground, shell_example, netchat, netdemo, wavplayer, bench_physics
 ```
 
@@ -119,6 +122,7 @@ cmake --build --preset spice-debug
 | `spice` | SPICE CLI (`run`, `check`, `--format raw`, `--keep-going`) | Desktop |
 | `ai_gen_trainer` | Dense/CNN/text/hybrid CSV training, exact resume, inspection and prediction | Desktop |
 | `circsim_cli` | Circsim CLI (`run`, `erc`, `netlist`, `symbols`) | Desktop |
+| `asset_viewer` | Preview glTF 2.0 / GLB models through `ws::ui` | Desktop |
 | `shell_example` | AppShell acceptance app (text + plot scratchpad) | Desktop |
 | `playground` | Shell smoke-test app | Desktop |
 
