@@ -319,3 +319,22 @@ TEST_CASE("assets: applies resource limits to embedded buffers and data images")
     aggregate.max_total_resource_bytes = 100;
     CHECK_FALSE(ws::assets::load_memory(encoded, aggregate).has_value());
 }
+
+TEST_CASE("assets: rejects malformed and non-canonical base64 image data URIs") {
+    const auto rejects_image_payload = [](std::string_view payload) {
+        std::string document = embedded_document();
+        const std::string prefix = "data:image/png;base64,";
+        const std::size_t data_begin = document.find(prefix);
+        REQUIRE(data_begin != std::string::npos);
+        const std::size_t payload_begin = data_begin + prefix.size();
+        const std::size_t payload_end = document.find('"', payload_begin);
+        REQUIRE(payload_end != std::string::npos);
+        document.replace(payload_begin, payload_end - payload_begin, payload);
+        const auto encoded = bytes(document);
+        CHECK_FALSE(ws::assets::load_memory(encoded).has_value());
+    };
+
+    rejects_image_payload("AA===");
+    rejects_image_payload("AB==");
+    rejects_image_payload("AAA=");
+}
