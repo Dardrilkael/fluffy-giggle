@@ -47,12 +47,27 @@
 namespace {
 
 using ws::ui::gui::GuiContext;
+using ws::ui::gui::WidgetId;
 using ws::ui::gui::LayoutCursor;
 using ws::ui::gui::Rect;
 using ws::input::InputFrame;
 using ws::ui::gui::kDefaultChrome;
 namespace gui_ns = ws::ui::gui;
 namespace r2d = ws::ui::r2d;  // the icon-sprite type the widget calls take
+
+// T4's state-slot lane: one distinct type per persistent_state call, so
+// the slot lookup is resolving 24 real types rather than one. Deliberately
+// more than the gui's own 17 state types, so the tables vector settles
+// deeper than any app drives it - a slot landing past the vector's end
+// mid-frame would resize, and this lane would see the block. Defined at
+// namespace scope, not inside the lane: StateTable<T> holds a `T value`
+// member, so an incomplete T would not instantiate.
+struct Slot0 {}; struct Slot1 {}; struct Slot2 {}; struct Slot3 {};
+struct Slot4 {}; struct Slot5 {}; struct Slot6 {}; struct Slot7 {};
+struct Slot8 {}; struct Slot9 {}; struct Slot10 {}; struct Slot11 {};
+struct Slot12 {}; struct Slot13 {}; struct Slot14 {}; struct Slot15 {};
+struct Slot16 {}; struct Slot17 {}; struct Slot18 {}; struct Slot19 {};
+struct Slot20 {}; struct Slot21 {}; struct Slot22 {}; struct Slot23 {};
 
 // The frame the gui suite snaps, same shape as its neighbours': a
 // present mouse parked far off-panel by default, with the primary
@@ -959,6 +974,64 @@ TEST_CASE("gate: an empty panel allocates nothing") {
         gui.end_frame();
     };
     assert_zero_alloc(gate_frames(run), "empty panel", kExpectedFailing);
+}
+
+TEST_CASE("gate: the persistent-state slot lookup allocates nothing") {
+    // T4's own lane, and the one the allocation gate could not see the
+    // reason for. T4 replaced the map<type_index> that resolved a state
+    // type with a per-type slot indexing a dense vector; neither shape
+    // allocates once warm, so the gate would have stayed green on the
+    // OLD code and says nothing about the new - which is exactly why T4
+    // measured time instead of trusting this binary. What this lane
+    // pins is the one thing the change could plausibly break: the
+    // tables vector must reach its steady size during the warm frames
+    // and then never resize and never construct a table again.
+    //
+    // So every type below is touched in EVERY frame, warm and counted
+    // alike - a type first touched inside the window would show the one
+    // block its table's creation costs - and the ids are all long
+    // since touched too, since a fresh id allocates its entry. The
+    // count runs deliberately past the gui's real 17 state types (24
+    // here) so the vector settles deeper than any app drives it: a slot
+    // that ever landed past the vector's end mid-frame would resize and
+    // show up as a block, which is the failure this is here to catch.
+    GuiContext gui;
+    const InputFrame frame = snap();
+    // The travelers' own two calls ride along: animate_toward is the
+    // reason this path is hot at all (every animated widget, every
+    // frame), and both go through the very slot lookup above.
+    const auto run = [&]() {
+        gui.begin_frame(frame);
+        (void)gui.animate_toward(WidgetId{7u}, 1.0f, 0.0f);
+        (void)gui.hover_toward(WidgetId{8u}, 0.5f, 0.0f);
+        gui.persistent_state<Slot0>(WidgetId{1u});
+        gui.persistent_state<Slot1>(WidgetId{2u});
+        gui.persistent_state<Slot2>(WidgetId{3u});
+        gui.persistent_state<Slot3>(WidgetId{4u});
+        gui.persistent_state<Slot4>(WidgetId{5u});
+        gui.persistent_state<Slot5>(WidgetId{6u});
+        gui.persistent_state<Slot6>(WidgetId{7u});
+        gui.persistent_state<Slot7>(WidgetId{8u});
+        gui.persistent_state<Slot8>(WidgetId{9u});
+        gui.persistent_state<Slot9>(WidgetId{10u});
+        gui.persistent_state<Slot10>(WidgetId{11u});
+        gui.persistent_state<Slot11>(WidgetId{12u});
+        gui.persistent_state<Slot12>(WidgetId{13u});
+        gui.persistent_state<Slot13>(WidgetId{14u});
+        gui.persistent_state<Slot14>(WidgetId{15u});
+        gui.persistent_state<Slot15>(WidgetId{16u});
+        gui.persistent_state<Slot16>(WidgetId{17u});
+        gui.persistent_state<Slot17>(WidgetId{18u});
+        gui.persistent_state<Slot18>(WidgetId{19u});
+        gui.persistent_state<Slot19>(WidgetId{20u});
+        gui.persistent_state<Slot20>(WidgetId{21u});
+        gui.persistent_state<Slot21>(WidgetId{22u});
+        gui.persistent_state<Slot22>(WidgetId{23u});
+        gui.persistent_state<Slot23>(WidgetId{24u});
+        gui.end_frame();
+    };
+    assert_zero_alloc(gate_frames(run), "persistent_state slot lookup",
+                      kExpectedFailing);
 }
 
 TEST_CASE("gate: the known-failing list is what the record says it is") {

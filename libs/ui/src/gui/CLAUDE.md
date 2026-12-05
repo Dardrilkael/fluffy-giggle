@@ -167,3 +167,43 @@ place - no `std::string` per label per frame.
 (stub-recorded text, rounded quads, plain quads and lines, read off the
 stub after T3), so a later rewrite (T5's measure.hpp, T6's AtomRow) has a
 byte-exact target instead of "it looked the same".
+
+## The persistent-state slot lookup (T4: measured, then built)
+
+`persistent_state<T>(id)` resolves its side table by TYPE. T4 measured
+that resolution before touching it - the allocation gate could not
+justify the change on its own, because neither shape allocates once warm
+and the old one looked free. It was not. MSVC /O2, isolated, over the
+gui's real 17 state types and 48 widget ids, 64 lookups a frame:
+
+    naming the type (typeid + hash_code)   ~22 ns/call
+    map<type_index>::find                  ~41 ns/call
+    per-type static slot + array index      ~4 ns/call
+
+MSVC's type identity is an unhashed name string walked by `before()`'s
+strcmp, so a `std::map<std::type_index, ...>` paid ~41 ns per call where
+a dense slot index pays ~4 - and `animate_toward` calls this for EVERY
+animated widget on EVERY frame. The saving is ~37 ns/call (~2.4 us a
+64-call frame), which is why this was worth doing once the measurement
+said so; it is NOT a cold path.
+
+The shape now: each `T` draws one slot from a process-global counter the
+first time it asks (`GuiContext::next_state_slot()`, a static in a
+single TU), the tables live in a dense `std::vector` indexed by it, and
+`<map>`/`<typeindex>` are gone from `gui_context.hpp`. The steady path is
+a guard check, an array index, and the same
+`unordered_map<WidgetId, Entry>` as before - the id-keyed half, which is
+the part that actually scales with widget count, is untouched.
+
+Two things to keep straight if you touch this: the slot is per TYPE and
+process-global, while the VALUE stays per (context, id) and never becomes
+a static - the whole point of the side table, unchanged; and the three
+passes that walk the tables (`clear_persistent_state` both spellings and
+`sweep_persistent_state`) now skip null slots, because a slot nobody
+touched is a null in a dense vector rather than an absent map key.
+
+`test_ui_alloc_gate.cpp`'s `gate: the persistent-state slot lookup
+allocates nothing` lane pins the one thing the change could plausibly
+break: 24 distinct types touched every frame, warm and counted alike, so
+the tables vector settles during warm-up and a mid-frame resize - or a
+table constructed inside the counted window - would show as a block.

@@ -1488,13 +1488,26 @@ bool GuiContext::disabled() const {
     return disabled_mask_ != 0;  // the OR of the open scopes' conditions
 }
 
+std::size_t GuiContext::next_state_slot() {
+    // The process-global type->slot counter. A static in a function with
+    // external linkage is one object for the whole process, and the
+    // function is only ever called from a template's static initialiser,
+    // which runs once per T - so the numbers it hands out are distinct
+    // per type and stable from then on. The gui is single-threaded by
+    // contract (every other side table mutates on the same assumption),
+    // so this needs no atomics: the only caller already serialises
+    // through its own guard.
+    static std::size_t next_slot = 0;
+    return next_slot++;
+}
+
 void GuiContext::clear_persistent_state() {
-    // Every table, every entry: the "tear the screen down" spelling.
-    // The (void) names the unused key half so the structured binding
-    // stays honest.
-    for (auto& [type, table] : state_tables_) {
-        (void)type;
-        table->clear();
+    // Every table, every entry: the "tear the screen down" spelling. A
+    // null slot is a type no widget has ever touched - nothing to clear.
+    for (auto& table : state_tables_) {
+        if (table) {
+            table->clear();
+        }
     }
 }
 
@@ -1502,9 +1515,10 @@ void GuiContext::clear_persistent_state(WidgetId id) {
     // One widget's entries out of every table; everything else keeps
     // its place. Between frames only - the header documents the
     // dangling-reference hazard a mid-panel call would create.
-    for (auto& [type, table] : state_tables_) {
-        (void)type;
-        table->erase(id);
+    for (auto& table : state_tables_) {
+        if (table) {
+            table->erase(id);
+        }
     }
 }
 
@@ -1517,10 +1531,11 @@ std::size_t GuiContext::sweep_persistent_state(std::uint32_t max_unused_frames) 
                                      ? frame_stamp_ - max_unused_frames
                                      : 0;
     std::size_t evicted = 0;
-    for (auto& [type, table] : state_tables_) {
-        (void)type;
-        evicted += table->sweep(cutoff, pinned_ids_.data(),
-                                static_cast<std::size_t>(pinned_count_));
+    for (auto& table : state_tables_) {
+        if (table) {
+            evicted += table->sweep(cutoff, pinned_ids_.data(),
+                                    static_cast<std::size_t>(pinned_count_));
+        }
     }
     return evicted;
 }

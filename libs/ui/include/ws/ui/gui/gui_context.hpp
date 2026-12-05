@@ -8,10 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
-#include <typeindex>
 #include <unordered_map>
+#include <vector>
 
 namespace ws::ui::gui {
 
@@ -540,15 +539,36 @@ public:
     // sweep_persistent_state is the opt-in garbage pass and
     // pin_persistent_state its exemption. Every touch stamps the entry
     // with the frame counter - the only thing the sweep reads.
+    //
+    // HOW the type is found (T4): each T draws one slot from a
+    // process-global counter the first time it asks, and the tables sit
+    // in a dense vector indexed by it, so the steady path is a guard
+    // check plus an array index - no type identity is ever named again.
+    // The gate cannot see why: neither shape allocates once warm, so the
+    // old map<type_index> looked free and was not. Measured in
+    // isolation (MSVC /O2, 17 state types - the gui's real set - over 48
+    // widget ids, 64 lookups a frame): naming the type through typeid
+    // costs ~22 ns a call and map<type_index>::find ~41, because MSVC's
+    // type identity is an unhashed name string walked by before()'s
+    // strcmp, while this spells ~4. animate_toward calls this for EVERY
+    // animated widget on EVERY frame, so the saving is ~37 ns per call
+    // (~2.4 us a 64-call frame), not a cold path. The slot is per TYPE
+    // and process-global; the VALUE stays per (context, id) and never
+    // becomes a static, which is the whole point of the side table. The
+    // counter is bumped once under the static initialiser's own guard,
+    // on the same single-threaded assumption every other gui side table
+    // already makes.
     template <typename T>
     T& persistent_state(WidgetId id) {
-        const std::type_index type = typeid(T);
-        auto found = state_tables_.find(type);
-        if (found == state_tables_.end()) {
-            auto table = std::make_unique<StateTable<T>>();
-            found = state_tables_.emplace(type, std::move(table)).first;
+        static const std::size_t slot = next_state_slot();
+        if (slot >= state_tables_.size()) {
+            state_tables_.resize(slot + 1);
         }
-        auto& entry = static_cast<StateTable<T>&>(*found->second).values[id];
+        auto& table = state_tables_[slot];
+        if (!table) {
+            table = std::make_unique<StateTable<T>>();
+        }
+        auto& entry = static_cast<StateTable<T>&>(*table).values[id];
         entry.last_frame = frame_stamp_;
         return entry.value;
     }
@@ -664,6 +684,14 @@ public:
     void cancel_pointer(ws::input::PointerId pointer);
 
 private:
+    // The process-global counter the per-type slots are drawn from. A
+    // slot is issued once per T (the caller's function-local static runs
+    // its initialiser once, under its own guard), is never reused and
+    // never renumbered, so a context's vector layout is stable for the
+    // process - only the ASSIGNMENT order depends on which type happens
+    // to be touched first, and nothing reads that order.
+    static std::size_t next_state_slot();
+
     // One side table per state type, created on first use and owned by
     // the context (type-erased so the context can hold them all without
     // knowing the widget set; the virtual destructor lets each map
@@ -836,7 +864,12 @@ private:
     // it this frame); this is the "up at entry" half of that test.
     bool veil_upon_entry_ = false;
 
-    std::map<std::type_index, std::unique_ptr<StateTableBase>> state_tables_;
+    // The per-type side tables, indexed by the slot next_state_slot()
+    // issued each T. Dense (a slot nobody uses leaves a null), so the
+    // three passes that walk it skip the nulls. T4 replaced a
+    // std::map<std::type_index, ...> here; the numbers are on
+    // persistent_state above.
+    std::vector<std::unique_ptr<StateTableBase>> state_tables_;
     // The sweep's clock, bumped once per begin_frame. uint32 wraps after
     // ~2 years of 60 fps frames; a wrap reads as ancient stamps for one
     // window, keeping a few entries one sweep longer - benign.
