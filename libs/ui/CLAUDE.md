@@ -320,11 +320,11 @@ ctest --preset debug -R ui
 
 - The gui is screen-space only, and scroll is vertical only.
 - `text_input` has no horizontal scroll and edits ASCII only.
-- No popup Escape-close or auto-flip. The combo handles its own flip.
+- Popups DO close on Escape (the topmost open overlay wins the frame's key - one key per intent, so a text_input that drops its selection first spends it) and on a fresh press or touch outside both `bounds` and `anchor`, with the press passing through to whatever sits beneath. What is NOT there is the auto-flip above the anchor when the frame lacks room (the caller still places `bounds`; `place_popup` does that arithmetic, and the combo widget drives it for its own dropdown) and any focus-loss close. A modal takes no close key at all: blocking IS the point, so its own buttons flip the caller's bool.
 - The popup padding rim passes input through.
 - No OIT, and no 3D text or rounded quads.
 - Fonts have no kerning and are never rescaled at runtime — a size change is a new font (its lazy glyphs re-request on first use). The face stack grows a font past ASCII without a re-bake, but the primary path stays `load_font`. Font paths are supplied by the caller, which is Windows-only in practice today.
-- The Android soft-keyboard IME rides the ime-rect seam (show on a focused field's rect, hide on zero); IME composition/preedit delivery (CJK) is still the gap - glyph-level text arrives as TextInputEvent only.
+- The Android soft keyboard opens and closes through the ime-rect seam (the focused field's rect shows it, a zero rect hides it, changes only) but delivers NOTHING: the Java side is `showSoftInput`/`hideSoftInputFromWindow` only - there is no `InputConnection` bridge, so no committed text of any kind and no composition/preedit arrives from it. The only glyphs the gui receives on Android are ASCII 32..126 from hardware keys, as `TextInputEvent`. Soft-keyboard text delivery (and composition/preedit on every platform) is the revisit.
 - Keyboard directional focus navigation exists; no gamepad focus mapping yet.
 - Handle generation wraps after 4096 reuses of one slot. The bindless table is capped at 1024 slots.
 

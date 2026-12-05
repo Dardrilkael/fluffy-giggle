@@ -54,15 +54,20 @@ struct LabelFit {
 };
 
 // Fits a label for drawing: the display text (label_display's cut -
-// "##" id suffixes never draw) truncated to `max_width` on a character
-// boundary, ending in ASCII "..." when anything was cut. A negative
-// max_width skips the width pass (marker-cut only - the spelling for a
-// caller sizing a row to its label). Measures through the theme font
-// when one is set - prefix by prefix, the honest glyph advances - or by
-// theme.label_char_width per character when it is not. `scratch` (with
-// its byte count) bounds the copy; it is written only when the display
-// was cut or truncated. Nothing fitting - not even "..." alone - draws
-// nothing: empty text, a 0 advance. Never returns null text.
+// "##" id suffixes never draw) truncated to `max_width` on a CODEPOINT
+// boundary (the cut backs up over UTF-8 continuation bytes), ending in
+// ASCII "..." when anything was cut. A negative max_width skips the
+// width pass (marker-cut only - the spelling for a caller sizing a row
+// to its label). Measures through the theme font when one is set -
+// prefix by prefix, the honest glyph advances - or by
+// theme.label_char_width per BYTE when it is not (the v1 bar's
+// arithmetic, so a multi-byte glyph costs more than one character's
+// worth). `scratch` (with its byte count) bounds the copy; it is
+// written only when the display was cut or truncated, so a label that
+// fits its whole display never touches it. Nothing fitting - not even
+// "..." alone - draws nothing: empty text, a 0 advance (a marker-cut
+// label handed no scratch, or too small a one, is that same nothing -
+// it cannot be made drawable). Never returns null text.
 LabelFit fit_text(const char* label, float max_width,
                   const ChromeTheme& theme, char* scratch,
                   std::size_t scratch_bytes);
