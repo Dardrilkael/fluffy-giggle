@@ -405,6 +405,14 @@ public:
     // draw_text returns exactly this value.
     float measure_text(const char* utf8_text) const;
 
+    // The same width for the same bytes, held as a view: the gui's
+    // label_cut and word-wrap walks measure a slice of a longer buffer
+    // in place, with no terminated scratch copy and no heap. A NUL byte
+    // inside the view ends the walk here too, so both spellings answer
+    // identically for the same bytes; an empty view measures 0, like a
+    // null C string.
+    float measure_text(std::string_view utf8_text) const;
+
     // Internal (src/): the shared growing half behind glyph() and the
     // font_* free functions. The type is internal, so app code can
     // neither name it nor dereference this - it has no src/ include

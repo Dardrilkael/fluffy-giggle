@@ -7,13 +7,21 @@
 
 #include "widgets_detail.hpp"
 
+#include <ws/core/log.hpp>  // core::warn, the cap's one report
+
 #include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace ws::ui::gui {
+
+// The wrap strip's tab cap warn-once flag: defined here (the owning TU),
+// externed by gui.h, re-armed by reset_warn_once - the same seam the
+// other overflow flags ride.
+namespace detail {
+bool tab_overflow_warned = false;
+}  // namespace detail
 
 namespace {
 
@@ -30,6 +38,14 @@ struct TabCloseZone {
     Rect tab;
     Rect close;
 };
+
+// The wrap path's fixed capacity. The strip's packing state is inline
+// (no vector, no heap): one floor per tab and one line-break bit per
+// tab, so a WRAPPING strip is capped here - past it the extra tabs draw
+// nothing and the cap warns once per process. The FIXED-pitch path
+// needs no packing state at all, so it stays unbounded: a strip wider
+// than the cap only loses its tabs when it also asks to wrap.
+constexpr int kMaxWrapTabs = 32;
 
 bool tab_hit_outside_close(const void* user, float x, float y) {
     const auto* zone = static_cast<const TabCloseZone*>(user);
@@ -60,26 +76,40 @@ bool tab_bar(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
     // of the line with each tab at least its own floor.
     const bool wrap = width < 0.0f;
     float per_tab_w = std::max(width, 0.0f);  // fixed path's pitch
-    std::vector<int> line_breaks;  // wrap path: the index that OPENS
-                                     // each new line (the first is 0)
+    std::uint32_t opens_line = 0;  // wrap path: bit i set, tab i opens a
+                                   // new line (the first is 0)
     if (wrap) {
+        // The cap is the wrap path's own: its packing state is inline,
+        // so a wider strip's extra tabs cannot be laid out. The FIXED
+        // path above needs none of it and stays unbounded - hence the
+        // clamp lives inside the branch, not on the strip.
+        if (count > kMaxWrapTabs) {
+            if (!detail::tab_overflow_warned) {
+                detail::tab_overflow_warned = true;
+                core::warn("ui: gui tab strip clamped at {} tabs - a "
+                           "wrapping strip's extra tabs draw nothing",
+                           kMaxWrapTabs);
+            }
+            count = kMaxWrapTabs;
+        }
+        float floors[kMaxWrapTabs];  // wrap path only: each tab's floor
         const float avail = std::max(0.0f, layout.remaining_width());
-        std::vector<float> floors;
-        floors.reserve(static_cast<std::size_t>(std::max(0, count)));
         for (int i = 0; i < count; ++i) {
             const char* tab_label = tabs != nullptr ? tabs[i] : nullptr;
             const std::string_view display =
                 label_display(tab_label != nullptr ? tab_label : "");
+            // The view form of the measure - the label_display cut is a
+            // slice of the caller's buffer, measured in place: no
+            // std::string per tab per frame.
             const float advance =
                 display.empty() || theme.font == nullptr
                     ? static_cast<float>(display.size()) *
                           theme.label_char_width
-                    : theme.font->measure_text(std::string(display).c_str());
+                    : theme.font->measure_text(display);
             // The floor: the label whole, the face's side air, and
             // (a closable strip) the x's own reserved corner.
-            floors.push_back(advance + 2.0f * theme.padding +
-                             (closed != nullptr ? theme.padding + 12.0f
-                                                : 0.0f));
+            floors[i] = advance + 2.0f * theme.padding +
+                        (closed != nullptr ? theme.padding + 12.0f : 0.0f);
         }
         // The greedy line packing: keep taking tabs while the line's
         // total (floors + inter-tab spacing) stays within the line.
@@ -88,9 +118,9 @@ bool tab_bar(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
         float used = 0.0f;
         int on_line = 0;
         for (int i = 0; i < count; ++i) {
-            const float w = floors[static_cast<std::size_t>(i)];
+            const float w = floors[i];
             if (on_line > 0 && used + theme.spacing + w > avail) {
-                line_breaks.push_back(i);
+                opens_line |= 1u << static_cast<std::uint32_t>(i);
                 on_line = 0;
                 used = 0.0f;
             }
@@ -103,7 +133,7 @@ bool tab_bar(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
         // takes the whole line.
         float widest = 0.0f;
         for (int i = 0; i < count; ++i) {
-            widest = std::max(widest, floors[static_cast<std::size_t>(i)]);
+            widest = std::max(widest, floors[i]);
         }
         per_tab_w = count > 0 ? std::min(widest, avail) : 0.0f;
     }
@@ -258,8 +288,8 @@ bool tab_bar(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
             // at its packed boundaries (the next tab's own opens_line),
             // so the flush rewind only rides the fixed-pitch strip.
             const bool next_opens_line =
-                wrap && std::find(line_breaks.begin(), line_breaks.end(),
-                                  i + 1) != line_breaks.end();
+                wrap &&
+                ((opens_line >> static_cast<std::uint32_t>(i + 1)) & 1u) != 0u;
             if (!next_opens_line) {
                 layout.same_line(0.0f);
             }

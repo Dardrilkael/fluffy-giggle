@@ -15,5 +15,7 @@ extern bool id_overflow_warned;     // defined in gui_id.cpp
 extern bool panel_overflow_warned;  // defined in gui_layout.cpp
 extern bool toast_overflow_warned;  // defined in widgets_toasts.cpp
 extern bool menu_overflow_warned;
+extern bool tab_overflow_warned;    // defined in widgets_panels.cpp
+extern bool flow_overflow_warned;   // defined in widgets_buttons.cpp
 
 }  // namespace ws::ui::gui::detail

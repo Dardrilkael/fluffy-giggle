@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <cstring>
 #include <string_view>
-#include <vector>
 
 namespace ws::ui::gui {
 namespace {
@@ -338,9 +337,9 @@ int text_wrapped(LayoutCursor& layout, const ChromeTheme& theme,
                              ? theme.font->line_height() + 2.0f
                              : theme.control_height;
     // The measure the wrap walks: the font's honest advance, or the
-    // fontless per-byte estimate (a view of bytes, no terminator
-    // needed - measure_text takes a C string, so the font path
-    // measures through a stack copy below).
+    // fontless per-byte estimate. Both take a VIEW - the font's own
+    // string_view overload measures a slice of this label in place, so
+    // a word's fit test copies nothing.
     const auto measure_view = [&](std::string_view s) {
         if (s.empty()) {
             return 0.0f;
@@ -348,11 +347,7 @@ int text_wrapped(LayoutCursor& layout, const ChromeTheme& theme,
         if (theme.font == nullptr) {
             return static_cast<float>(s.size()) * theme.label_char_width;
         }
-        char buf[kLabelScratchBytes];
-        const std::size_t n = std::min(s.size(), kLabelScratchBytes - 1);
-        std::memcpy(buf, s.data(), n);
-        buf[n] = '\0';
-        return theme.font->measure_text(buf);
+        return theme.font->measure_text(s);
     };
 
     // The wrap, greedy: walk to the next WORD (spaces and newlines
@@ -362,65 +357,90 @@ int text_wrapped(LayoutCursor& layout, const ChromeTheme& theme,
     // that starts a line ALWAYS rides (`scan == line_begin`: a word
     // wider than the whole line stands alone, whole - never split
     // mid-word).
-    std::vector<std::string_view> lines;
-    std::string_view rest(label);
-    std::size_t line_begin = 0;
-    std::size_t scan = 0;  // the walk's position (a word start or a break)
-    while (scan < rest.size()) {
-        if (rest[scan] == '\n') {
-            // A hard break: flush the standing line (maybe empty), the
-            // next line starts past the newline.
-            lines.push_back(rest.substr(line_begin, scan - line_begin));
-            line_begin = ++scan;
-            continue;
-        }
-        if (rest[scan] == ' ') {
-            // A separator: advance (the space stays INSIDE the joined
-            // run - substr spans it - and never begins a word's scan).
-            ++scan;
-            continue;
-        }
-        // A word at `scan`: its end (the next space or newline).
-        std::size_t word_end = scan;
-        while (word_end < rest.size() && rest[word_end] != ' ' &&
-               rest[word_end] != '\n') {
-            ++word_end;
-        }
-        const std::string_view joined =
-            rest.substr(line_begin, word_end - line_begin);
-        const bool fits = scan == line_begin ||
-                          measure_view(joined) <= max_w;
-        if (fits) {
-            scan = word_end;  // keep the word
-            continue;
-        }
-        // The next word would overflow: flush the standing line, the
-        // new one starts at THIS word (the space it rode on stays out
-        // of the flush - substr(line_begin, scan) cuts before it).
-        lines.push_back(rest.substr(line_begin, scan - line_begin));
-        line_begin = scan;
-    }
-    // The tail: whatever stands after the last break, even just a
-    // lone word (an empty tail means the text ENDED on a '\n').
-    if (line_begin < rest.size()) {
-        lines.push_back(rest.substr(line_begin));
-    }
-
+    //
+    // TWO PASSES, one walk each. The flow needs every line's row
+    // reserved before the first draw, and reserving means knowing the
+    // breaks; holding the breaks would mean a vector (one heap block
+    // per frame per label). So the walk runs twice off the very same
+    // code: pass 0 counts the flushes, pass 1 draws them in the same
+    // order. `drawing` is the only difference, it is false for the
+    // whole of pass 0, and nothing about the walk itself branches on
+    // it - so the two passes cannot disagree, and the count is exact
+    // for any label, however many lines it wraps into. Pass 0 calls
+    // the measure the same number of times pass 1 would have: the fit
+    // tests are the only work, and they are cheap (advance sums, no
+    // allocation either way).
     int drawn = 0;
-    for (const std::string_view line : lines) {
-        const Rect rect = layout.next(max_w, line_h);
-        char buf[kLabelScratchBytes];
-        const std::size_t n = std::min(line.size(), kLabelScratchBytes - 1);
-        std::memcpy(buf, line.data(), n);
-        buf[n] = '\0';
-        // draw_label handles both faces: the font's glyphs at the
-        // snapped line top, or the fontless bar at the fitted advance
-        // (which a fontless theme answers per byte - the same
-        // estimate the wrap itself walked, so bar width and reserved
-        // row agree).
-        const LabelFit fit = fit_text(buf, -1.0f, theme, buf, sizeof(buf));
-        draw_label(rect.x, rect.y, rect.height, fit, theme.text, theme);
-        ++drawn;
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool drawing = pass != 0;
+        const std::string_view rest(label);
+        std::size_t line_begin = 0;
+        std::size_t scan = 0;  // the walk's position (a word start or a break)
+        // One line, either way: in pass 0 it only counts (nothing is
+        // drawn, so the stub records nothing and the cursor never
+        // moves); in pass 1 it reserves the line's row and paints the
+        // slice through the same draw_label every body row uses.
+        const auto emit = [&](std::size_t begin, std::size_t len) {
+            if (!drawing) {
+                ++drawn;  // pass 0: the count is the answer
+                return;
+            }
+            char buf[kLabelScratchBytes];
+            const std::size_t n = std::min(len, kLabelScratchBytes - 1);
+            std::memcpy(buf, rest.data() + begin, n);
+            buf[n] = '\0';
+            const Rect rect = layout.next(max_w, line_h);
+            // draw_label handles both faces: the font's glyphs at the
+            // snapped line top, or the fontless bar at the fitted
+            // advance (which a fontless theme answers per byte - the
+            // same estimate the wrap itself walked, so bar width and
+            // reserved row agree).
+            const LabelFit fit = fit_text(buf, -1.0f, theme, buf, sizeof(buf));
+            draw_label(rect.x, rect.y, rect.height, fit, theme.text, theme);
+            // NOT incremented: pass 0 already counted this line, and
+            // the count and the drawn set are the same lines in the
+            // same order - the walk guarantees it.
+        };
+        while (scan < rest.size()) {
+            if (rest[scan] == '\n') {
+                // A hard break: flush the standing line (maybe empty),
+                // the next line starts past the newline.
+                emit(line_begin, scan - line_begin);
+                line_begin = ++scan;
+                continue;
+            }
+            if (rest[scan] == ' ') {
+                // A separator: advance (the space stays INSIDE the
+                // joined run - substr spans it - and never begins a
+                // word's scan).
+                ++scan;
+                continue;
+            }
+            // A word at `scan`: its end (the next space or newline).
+            std::size_t word_end = scan;
+            while (word_end < rest.size() && rest[word_end] != ' ' &&
+                   rest[word_end] != '\n') {
+                ++word_end;
+            }
+            const std::string_view joined =
+                rest.substr(line_begin, word_end - line_begin);
+            const bool fits = scan == line_begin ||
+                              measure_view(joined) <= max_w;
+            if (fits) {
+                scan = word_end;  // keep the word
+                continue;
+            }
+            // The next word would overflow: flush the standing line,
+            // the new one starts at THIS word (the space it rode on
+            // stays out of the flush - the cut is before it).
+            emit(line_begin, scan - line_begin);
+            line_begin = scan;
+        }
+        // The tail: whatever stands after the last break, even just a
+        // lone word (an empty tail means the text ENDED on a '\n').
+        if (line_begin < rest.size()) {
+            emit(line_begin, rest.size() - line_begin);
+        }
     }
     return drawn;
 }

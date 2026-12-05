@@ -123,3 +123,47 @@ call any stock draw).
   tokens - the danger family derives in apply_accent and is checked
   like control_on (face 3:1 both backgrounds, the on-accent label on
   the face and its pressed rung, hover exempt).
+
+## The steady-state allocation caps (the T1 gate's three families)
+
+Three widget families reached their geometry through a per-frame heap
+allocation. T3 removed all three; each now carries a fixed inline
+capacity with a warn-once clamp, and the warn-once flags follow the
+existing seam in `gui.h` (reset by `GuiContext::reset_warn_once()`, so a
+test sees the warning once per test too):
+
+- `button_row_flow` (widgets_buttons.cpp): the packing pass reserved
+  `std::vector<Rect>`; it is now `std::array<Rect, kMaxFlowCells>` with
+  `kMaxFlowCells = 64`. A wider row draws only its first 64 cells and
+  warns once (`detail::flow_overflow_warned`). The cells' rects are
+  still computed line by line BEFORE any button draws - the cursor's
+  line bookkeeping needs every line reserved up front - and each cell is
+  rewound onto its line with `same_line()`.
+- `tab_bar`'s WRAP path (widgets_panels.cpp): `std::vector<int>`
+  line-breaks plus `std::vector<float>` floors are now an inline
+  `float floors[kMaxWrapTabs]` and a `std::uint32_t opens_line` bitmask
+  (bit i set = tab i opens a new line), with `kMaxWrapTabs = 32` - the
+  same 32 that makes the bitmask structural rather than a magic number.
+  A wrapping strip past 32 tabs warns once
+  (`detail::tab_overflow_warned`) and drops the rest. The caps live
+  INSIDE the `if (wrap)` branch: the fixed-pitch path keeps no packing
+  state at all, so it stays unbounded. Membership is now O(1) bit math
+  instead of `std::find` over a vector.
+- `text_wrapped` (widgets_basic.cpp): the greedy walk collected its line
+  breaks in a `std::vector<std::string_view>`; it now walks the SAME
+  view twice - pass 0 counts the lines, pass 1 emits them - so the count
+  is the answer and no break list is ever stored. Each emitted line is
+  copied into the `kLabelScratchBytes` scratch, fitted and drawn per
+  line, with the label's own fit budget unchanged.
+
+The measure all of them share is `Font::measure_text(std::string_view)`
+- a bounded walk: `font::utf8_next(const char*&, const char*)` reads no
+byte past the view's end, and the unbounded 1-arg form forwards to it
+with a null bound so the two spellings cannot drift. A label cut by
+`label_display` is a slice of the caller's buffer, so it measures in
+place - no `std::string` per label per frame.
+
+`libs/ui/tests/test_ui_gui_golden.cpp` pins what these three draw
+(stub-recorded text, rounded quads, plain quads and lines, read off the
+stub after T3), so a later rewrite (T5's measure.hpp, T6's AtomRow) has a
+byte-exact target instead of "it looked the same".

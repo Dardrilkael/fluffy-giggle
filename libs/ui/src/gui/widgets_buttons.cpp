@@ -10,11 +10,25 @@
 
 #include "widgets_detail.hpp"
 
+#include <ws/core/log.hpp>  // core::warn, the cap's one report
+
 #include <algorithm>
+#include <array>
 #include <cstdint>
-#include <vector>
 
 namespace ws::ui::gui {
+
+// The flow row's fixed cell capacity, and its warn-once flag: the
+// reserved cells' rects are inline (no vector, no heap), so a row of
+// more than cap buttons packs and draws only its first cap - the cap
+// warns once per process. Defined here (the owning TU), externed by
+// gui.h, re-armed by reset_warn_once - the seam the other overflow
+// flags ride.
+constexpr int kMaxFlowCells = 64;
+
+namespace detail {
+bool flow_overflow_warned = false;
+}  // namespace detail
 
 bool button(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
             const char* label, float width, r2d::Sprite icon, bool disabled,
@@ -41,6 +55,17 @@ int button_row_flow(GuiContext& gui, LayoutCursor& layout,
     if (labels == nullptr || count <= 0) {
         return -1;
     }
+    // The cap is the row's own: its reserved rects are inline, so a
+    // wider row packs and draws only its first kMaxFlowCells buttons.
+    if (count > kMaxFlowCells) {
+        if (!detail::flow_overflow_warned) {
+            detail::flow_overflow_warned = true;
+            core::warn("ui: gui button flow row clamped at {} cells - a "
+                       "wider row's extra buttons draw nothing",
+                       kMaxFlowCells);
+        }
+        count = kMaxFlowCells;
+    }
     const float avail = std::max(0.0f, layout.remaining_width());
     const float floor_w = std::max(8.0f, min_width);
     // How many floor-width buttons fit: avail / (n buttons + n-1
@@ -57,8 +82,7 @@ int button_row_flow(GuiContext& gui, LayoutCursor& layout,
     // Every cell is placed at its own true width and rewound onto the
     // line with same_line(), so the cursor's line bookkeeping and the
     // drawn rects agree exactly.
-    std::vector<Rect> cells;
-    cells.reserve(static_cast<std::size_t>(count));
+    std::array<Rect, static_cast<std::size_t>(kMaxFlowCells)> cells{};
     for (int first = 0; first < count; first += per_line) {
         const int on_line = std::min(per_line, count - first);
         const float gaps =
@@ -72,7 +96,8 @@ int button_row_flow(GuiContext& gui, LayoutCursor& layout,
             // The first cell of a line OPENS the line; the rest rewind
             // onto it (one spacing right of the previous cell - the
             // same_line contract the tabs ride too).
-            cells.push_back(layout.next(each, theme.control_height));
+            cells[static_cast<std::size_t>(first + k)] =
+                layout.next(each, theme.control_height);
             if (k + 1 < on_line) {
                 layout.same_line();
             }

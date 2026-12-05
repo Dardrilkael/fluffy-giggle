@@ -264,6 +264,23 @@ if(TARGET test_ui_gui_splits)
   target_include_directories(test_ui_gui_splits PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
+# The T3 golden suite: stub-recorded draw commands for the three widget
+# families T3 de-allocated (text_wrapped, tab_bar, button_row_flow),
+# pinned so a later rewrite (T5's measure.hpp, T6's AtomRow) has a
+# concrete target rather than "it looked the same". Same purity class as
+# test_ui_gui - the gui archive, the r2d stub, the real font bake; no
+# Vulkan or GLFW on the link line.
+ws_add_test(ui_gui_golden
+  SOURCES tests/test_ui_gui_golden.cpp
+          tests/ui_gui_r2d_stub.cpp
+          src/text/font.cpp
+          src/text/stb_impl.cpp
+  LINK ws::ui_gui
+  DEPENDS stb)
+if(TARGET test_ui_gui_golden)
+  target_include_directories(test_ui_gui_golden PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
 # The P1 font-bake quality suite (the ui-skin plan): the pure-CPU bake
 # + the embedded Inter arrays, nothing else on the link line - no gui
 # archive, no renderer, no window (the same purity class the font half

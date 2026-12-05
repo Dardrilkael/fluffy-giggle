@@ -24,6 +24,7 @@
 #include <cmath>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace ws::ui::r2d {
@@ -93,6 +94,29 @@ float Font::measure_text(const char* utf8_text) const {
     const char* s = utf8_text;
     for (std::uint32_t cp = font::utf8_next(s); cp != 0u;
          cp = font::utf8_next(s)) {
+        const Glyph* g = glyph(cp);
+        if (g != nullptr) {
+            width += g->advance;
+        }
+    }
+    return width;
+}
+
+float Font::measure_text(std::string_view utf8_text) const {
+    // The view form: the same walk, bounded by the view's end. A caller
+    // holding a slice of a longer buffer (a label_display cut, a
+    // wrapping word) measures it in place - no terminated scratch copy,
+    // no heap. A NUL byte inside the view ends the walk here too, so
+    // the two forms agree on the same bytes whichever spelling reaches
+    // them; an empty view measures 0, like a null C string.
+    if (utf8_text.empty()) {
+        return 0.0f;
+    }
+    float width = 0.0f;
+    const char* s = utf8_text.data();
+    const char* const end = s + utf8_text.size();
+    for (std::uint32_t cp = font::utf8_next(s, end); cp != 0u;
+         cp = font::utf8_next(s, end)) {
         const Glyph* g = glyph(cp);
         if (g != nullptr) {
             width += g->advance;
@@ -533,8 +557,13 @@ BakedGlyph rasterize_sdf_glyph(const stbtt_fontinfo& info,
 
 }  // namespace
 
-std::uint32_t utf8_next(const char*& s) {
+std::uint32_t utf8_next(const char*& s, const char* end) {
     const auto* p = reinterpret_cast<const unsigned char*>(s);
+    const auto* const bound =
+        reinterpret_cast<const unsigned char*>(end);  // null: unbounded
+    if (bound != nullptr && p >= bound) {
+        return 0u;  // the bound is this walk's own terminator
+    }
     const std::uint32_t lead = p[0];
     if (lead == 0u) {
         return 0u;  // the terminator: end of string, s not advanced
@@ -558,6 +587,10 @@ std::uint32_t utf8_next(const char*& s) {
         return 0xFFFDu;
     }
     for (std::uint32_t i = 1; i < len; ++i) {
+        if (bound != nullptr && p + i >= bound) {
+            s += 1;  // the continuation runs past the bound: same policy
+            return 0xFFFDu;
+        }
         if ((p[i] & 0xC0u) != 0x80u) {
             s += 1;  // broken continuation: same one-byte policy
             return 0xFFFDu;
@@ -572,6 +605,13 @@ std::uint32_t utf8_next(const char*& s) {
         return 0xFFFDu;
     }
     return cp;
+}
+
+std::uint32_t utf8_next(const char*& s) {
+    // The unbounded spelling: the bounded walk with no bound. One
+    // implementation, so the two forms can never drift apart on the
+    // same bytes (the null-end guards compile away here).
+    return utf8_next(s, nullptr);
 }
 
 BakedFont bake_file(const char* path, float pixel_height,

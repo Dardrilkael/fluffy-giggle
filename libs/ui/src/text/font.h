@@ -52,6 +52,16 @@ inline constexpr std::uint32_t kBakedCount = 95;
 // cleanly is taken as-is.
 std::uint32_t utf8_next(const char*& s);
 
+// The same decode bounded by `end` (a null `end` is the unbounded form
+// above - it walks to the NUL). The walk a caller holding a view over a
+// LONGER buffer needs: it reads no byte past `end`, so a slice measures
+// without first being copied to a terminated scratch. At the bound the
+// return is 0 with s == end, exactly as at a NUL; a NUL byte inside the
+// bound also ends the walk, the one rule both forms share. A sequence
+// whose continuation would run past `end` is the same broken
+// continuation the unbounded form reports - one byte eaten, U+FFFD back.
+std::uint32_t utf8_next(const char*& s, const char* end);
+
 // One glyph straight out of the rasterizer: its coverage bitmap as RGBA8
 // (RGB white, coverage in alpha - the rounded-mask convention, so the
 // vertex tint supplies the text color) plus the metrics, in px at the

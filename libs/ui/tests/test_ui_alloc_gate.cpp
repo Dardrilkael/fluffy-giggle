@@ -18,7 +18,8 @@
 // below - and every entry names the family whose lane asserts it. A
 // family that stops allocating has its entry DELETED here; a new
 // allocation found elsewhere gets added. No lane ever skips: a
-// pre-T3 failure is recorded, not hidden.
+// steady-state failure is recorded, never hidden. T3 emptied the list
+// and it has been empty since.
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
@@ -76,47 +77,36 @@ constexpr ws::ui::gui::Rect kPanel{0.0f, 0.0f, 420.0f, 640.0f};
 //
 // Each family runs its lane unconditionally. The entries below are the
 // families the gate ALREADY FAILS for, with the allocation they make and
-// the task that is taking it out. T3 is expected to empty this list.
-// Every number quoted here was measured, not guessed: the lane's note
-// prints the per-frame counts and each block's size tagged with the
-// frame that made it.
+// the task that is taking it out. T3 emptied it: every family asserted
+// here now runs at a zero allocation delta.
 //
-// WHAT A 16-BYTE BLOCK IS, on this toolchain: with -MDd's iterator
-// debugging (_ITERATOR_DEBUG_LEVEL=2) MSVC's STL gives every constructed
-// vector/string a 16-byte _Container_proxy at true operator new, so a
-// container DEFAULT-CONSTRUCTED and then (in that path) left empty costs
-// one allocation per construction. Release builds (_ITERATOR_DEBUG_LEVEL=0)
-// pay nothing for an empty container, so these entries are Debug-config
-// costs - recorded because the gate runs in the Debug preset and because
-// the fix is the same one either way.
+// THE RECORD (what T3 removed, for the next person reading a failure):
+// all five were Debug-config costs - one 16-byte _Container_proxy at
+// true operator new per std::vector/string CONSTRUCTED. With -MDd's
+// iterator debugging (_ITERATOR_DEBUG_LEVEL=2) every constructed
+// vector/string pays that, even one a path never fills; Release
+// (_ITERATOR_DEBUG_LEVEL=0) pays nothing for an empty container. The
+// fixes were the same either way.
 //
-//   button_row_flow - src/gui/widgets_buttons.cpp:60-62: per-call
-//     std::vector<Rect> cells + its reserve(count). One 16-byte proxy,
-//     then the data: 5 cells x 16 bytes = 80. T3.
-//   text_wrapped - src/gui/widgets_basic.cpp:365: per-call
-//     std::vector<std::string_view> lines holding the walk's breaks.
-//     One 16-byte proxy, then the geometric growth as the walk pushes
-//     breaks (16, 32, 48, 64 for four lines). T3.
-//   tab_bar (wrap path) - src/gui/widgets_panels.cpp:63-68: the wrap
-//     path's own two vectors: line_breaks' 16-byte proxy, floors'
-//     proxy, and floors' reserve data (5 tabs x 4 bytes = 20), plus a
-//     std::string built only to measure a tab's label
-//     (measure_text takes a C string and the display cut leaves a
-//     non-terminated view). T3 / T5.
-//   tab_bar (fixed width) - src/gui/widgets_panels.cpp:63: the SAME
-//     line_breaks vector, declared before `if (wrap)`, so the fixed
-//     path pays one 16-byte proxy for a vector it never pushes. T3.
-//   tab_bar (closable) - the same declaration, same single proxy. T3.
+//   button_row_flow - the per-call std::vector<Rect> cells and its
+//     reserve(count) (one proxy + count*16 data bytes) became a fixed
+//     std::array<Rect, 64> with a warn-once clamp at 64 cells.
+//   text_wrapped - the per-call std::vector<std::string_view> lines
+//     holding the walk's breaks (one proxy + the geometric growth as
+//     it pushed) became a two-pass walk off one copy of the break
+//     logic: pass 0 counts the flushes, pass 1 draws them. The font
+//     measure also stopped copying each word into a scratch buffer
+//     (Font::measure_text's new string_view overload).
+//   tab_bar - all three lanes - the wrap path's line_breaks and floors
+//     vectors, plus a std::string built only to measure a tab's label,
+//     became inline floats + one 32-bit line-break mask (warn-once
+//     clamp at 32 wrapping tabs), and the label measures through the
+//     new view overload.
 //
 // A family NOT in this list is asserted at zero allocations. Adding a
-// lane is adding a family, not an entry: the list only shrinks.
-const std::vector<const char*> kExpectedFailing = {
-    "button_row_flow",
-    "text_wrapped",
-    "tab_bar (wrap path)",
-    "tab_bar (fixed width)",
-    "tab_bar (closable)",
-};
+// lane is adding a family, not an entry: the list only grows back if a
+// NEW family allocates.
+const std::vector<const char*> kExpectedFailing = {};
 
 }  // namespace
 
@@ -462,8 +452,7 @@ TEST_CASE("gate: selectable and collapsing_header allocate nothing") {
                       kExpectedFailing);
 }
 
-TEST_CASE("gate: text, text_wrapped and heading allocate nothing except "
-          "the KNOWN text_wrapped") {
+TEST_CASE("gate: text, text_wrapped and heading allocate nothing") {
     GuiContext gui;
     LayoutCursor layout;
     const char* const para =
@@ -485,8 +474,7 @@ TEST_CASE("gate: text, text_wrapped and heading allocate nothing except "
     assert_zero_alloc(gate_frames(run), "text_wrapped", kExpectedFailing);
 }
 
-TEST_CASE("gate: button_row_flow allocates nothing (KNOWN: it does not "
-          "yet)") {
+TEST_CASE("gate: button_row_flow allocates nothing") {
     GuiContext gui;
     LayoutCursor layout;
     const char* const labels[] = {"one", "two", "three", nullptr, "five"};
@@ -524,8 +512,7 @@ TEST_CASE("gate: tab_bar at a fixed width allocates nothing") {
                       kExpectedFailing);
 }
 
-TEST_CASE("gate: tab_bar's wrap path allocates nothing (KNOWN: it does "
-          "not yet)") {
+TEST_CASE("gate: tab_bar's wrap path allocates nothing") {
     GuiContext gui;
     LayoutCursor layout;
     const char* const tabs[] = {"nodes", "wires", "labels", "properties",
@@ -975,11 +962,13 @@ TEST_CASE("gate: an empty panel allocates nothing") {
 }
 
 TEST_CASE("gate: the known-failing list is what the record says it is") {
-    // The one place the list is enumerated as an assertion: T3 deletes
-    // the entries it fixes, and this case fails until it does. A family
-    // that has stopped allocating MUST come off the list, or its own
-    // lane's WARN would mask a real regression.
-    CHECK(kExpectedFailing.size() == 5);
+    // The one place the list is enumerated as an assertion: T3 emptied
+    // it, and this case is what proves the list and the lanes agree.
+    // A family that has stopped allocating MUST come off the list, or
+    // its own lane's WARN would mask a real regression - and a family
+    // that starts allocating again MUST go on, or its lane would fail
+    // silently for someone who trusted this record.
+    CHECK(kExpectedFailing.size() == 0);
     for (const char* name : kExpectedFailing) {
         INFO("still-open family: ", name);
     }
