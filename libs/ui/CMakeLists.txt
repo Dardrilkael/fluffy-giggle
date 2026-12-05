@@ -298,6 +298,21 @@ if(TARGET test_ui_gui_golden)
   target_include_directories(test_ui_gui_golden PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
+# The T6 atom-row suite: the row's measure (pure, like measure.hpp's) and
+# the one painting walk the three stock painters now route through. Same
+# link line as the golden suite - the gui archive, the recording stub and
+# the real font bake, no renderer and no platform.
+ws_add_test(ui_atoms
+  SOURCES tests/test_ui_atoms.cpp
+          tests/ui_gui_r2d_stub.cpp
+          src/text/font.cpp
+          src/text/stb_impl.cpp
+  LINK ws::ui_gui
+  DEPENDS stb)
+if(TARGET test_ui_atoms)
+  target_include_directories(test_ui_atoms PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
 # The P1 font-bake quality suite (the ui-skin plan): the pure-CPU bake
 # + the embedded Inter arrays, nothing else on the link line - no gui
 # archive, no renderer, no window (the same purity class the font half

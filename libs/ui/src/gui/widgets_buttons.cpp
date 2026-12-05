@@ -219,9 +219,17 @@ inline std::uint32_t button_label_of(ButtonStyle style,
                : theme.text;
 }
 
-void button_draw(const Rect& rect, const ButtonResult& result,
-                 const ChromeTheme& theme, const char* label,
-                 r2d::Sprite icon) {
+// The button's look on an ATOM ROW (T6): the same pixels, with the label
+// spelled as a row rather than a label. The icon block stays INLINE - its
+// min(corner_radius, height*0.5f) / side / used arithmetic is
+// button-specific and frozen, and draw_icon's own centering is a different
+// shape, so routing it through the walk would be a second spelling. Only
+// the LABEL is a row's first atom, which is the byte-identity case T6
+// rides: one text atom at its natural width draws exactly what fit_text
+// over the same label answered before.
+void button_draw_atoms(const Rect& rect, const ButtonResult& result,
+                       const ChromeTheme& theme, const AtomRow& row,
+                       r2d::Sprite icon) {
     // The focus ring: the on-accent outline behind the face, so Tab
     // navigation is legible. Skipped for degenerate rects - a
     // zero-width face would show the ring with nothing in it.
@@ -259,19 +267,37 @@ void button_draw(const Rect& rect, const ButtonResult& result,
         label_room = std::max(0.0f, rect.width - used);
     }
 
-    // The label: fitted to the room the icon leaves (minus the face's
-    // padding each side), centered - the variant's label color, the
-    // draw_label origin snapped. A "##" suffix ids the button but
-    // never draws; a too-wide label truncates to "..." inside the face
+    // The row: fitted to the room the icon leaves (minus the face's padding
+    // each side), centered - the variant's label color, the draw_label
+    // origin snapped. A "##" suffix ids the button but never draws; a
+    // too-wide row truncates to "..." on its last text atom inside the face
     // instead of dropping.
+    AtomPlacement place;
+    place.x = label_x;
+    place.box_width = label_room;  // the alignment box
+    place.budget =
+        std::max(0.0f, label_room - 2.0f * theme.padding);  // what it must FIT
+    place.center = true;
+    place.row_top = rect.y;
+    place.row_height = rect.height;
+    place.color = dim(button_label_of(result.style, theme), dim_by);
+    // The same 128 every widget hands fit_text (widgets_basic.cpp's
+    // kLabelScratchBytes, private to that TU).
     char scratch[128];
-    const LabelFit fit =
-        fit_text(label, std::max(0.0f, label_room - 2.0f * theme.padding),
-                 theme, scratch, sizeof(scratch));
-    draw_label(label_x + (label_room - fit.advance) * 0.5f, rect.y,
-               rect.height, fit, dim(button_label_of(result.style, theme),
-                                     dim_by),
-               theme);
+    paint_atoms_at(row, place, theme, scratch, sizeof(scratch));
+}
+
+void button_draw(const Rect& rect, const ButtonResult& result,
+                 const ChromeTheme& theme, const char* label,
+                 r2d::Sprite icon) {
+    // The label-only spelling (the frozen painter row's own, and what
+    // kStockPainters pins): one text atom, no inter-atom spacing. It
+    // walks the same paint_atoms_at the row form does, so the stock pixels
+    // are the row path's own output rather than a second implementation.
+    AtomRow row;
+    row.spacing = 0.0f;
+    row.push(Atom{AtomKind::text, {}, label, 0.0f});
+    button_draw_atoms(rect, result, theme, row, icon);
 }
 
 bool checkbox(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,

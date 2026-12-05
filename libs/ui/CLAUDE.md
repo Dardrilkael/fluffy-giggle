@@ -36,7 +36,8 @@ libs/ui/
     app.hpp, render_command_queue.hpp, renderer2d.hpp, widgets.hpp
     gui/  command_views.hpp, gui_context.hpp, id_stack.hpp, job_progress.hpp,
           layout_cursor.hpp, property_grid.hpp, rect.hpp, theme.hpp, theme_color.hpp,
-          theme_data.hpp, theme_json.hpp, widgets.hpp, scoped.hpp
+          theme_data.hpp, theme_json.hpp, widgets.hpp, scoped.hpp,
+          atoms.hpp (T6: the AtomRow value type + measure_atoms, pure)
     canvas/  canvas2d.hpp, tessellation.hpp, view.hpp  (stage 14),
               grid.hpp  (stage 16: the one grid system - spec, math,
               pixel-snapped draw - shared by CanvasView and apps)
@@ -50,6 +51,7 @@ libs/ui/
     gui/        gui.h, gui_context.cpp, gui_id.cpp, gui_layout.cpp, widgets_detail.hpp,
                 widgets_{buttons,basic,jobs,sliders,panels,scroll,overlays,
                          dialogs,menus,toasts,combo,text_input,table,tree,plot}.cpp,
+                widgets_atoms.cpp (T6: AtomRow::push + paint_atoms_at),
                 command_{views,palette,keymap}.cpp, property_grid.cpp,
                 theme_{color,data,json}.cpp
     canvas/     canvas2d.cpp, tessellation.cpp, view.cpp  (stage 14),
@@ -313,6 +315,7 @@ ctest --preset debug -R ui
   - What the gate is NOT: a benchmark. It reports counts and block sizes per frame, nothing about time.
 - `test_ui_gui_golden` is the stub-recorded draw log, pinned: one case per de-allocated family (`text_wrapped`'s five lines in order, `tab_bar`'s fixed pitch / wrap path / closable strip, `button_row_flow`'s four cells), each asserting the exact text log plus every rounded and plain quad rect. The numbers were read off the stub and pasted in - nothing is derived from the implementation under test - so T5's `measure.hpp` rebuild (which landed green against it) and T6's `AtomRow` have a byte-level target, not "it looked the same". Every case resets the stub first (its logs clear in place, keeping capacity), so no value in the suite is another case's leftover.
 - `test_ui_measure` is the pure-arithmetic suite for `include/ws/ui/gui/measure.hpp` (T5): the font-or-estimate measure, the greedy wrap walk, the two flow packers. No GuiContext, no layout cursor, no draw, no r2d stub - only the real font bake, the one symbol `measure_text_line` calls into. Its synthetic font advances every ASCII glyph exactly 10 px, so an expected number is arithmetic (`"abcde"` measures 50) and a failure says "the rule broke", not "the font moved".
+- `test_ui_atoms` pins the T6 atom row directly: `measure_atoms`'s arithmetic (marker cuts included), the one-text-atom IDENTITY for all three stock painters on both a fonted and the fontless theme (same text log, same quad log, same rounded log, same last-text origin and color), the shrink rule (exactly one `...`, on the LAST text atom, the first kept whole), the 8-atom capacity clamp, and a multi-atom row's gap reservation and centering. Its placement cases run on the fontless theme because a fontless label is a plain quad the stub records per draw. The refactor itself is netted by `test_ui.cpp`'s `identical(stock, split)` memcmps, `test_ui_gui_golden`, `test_ui_tree` and `test_ui_painters` - those are the proof this moved no pixel.
 - Input tests live in `libs/input/tests/test_input.cpp` (`ctest --preset debug -R input`).
 - Demo apps:
   - `apps/playground`: full composition demo, net inspector, multi-touch demo, menu demo (`src/menu_demo.cpp`).

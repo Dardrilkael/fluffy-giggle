@@ -7,6 +7,7 @@
 // never under include/ - and inline, so the one spelling links from
 // every family TU.
 
+#include <ws/ui/gui/atoms.hpp>
 #include <ws/ui/gui/measure.hpp>
 #include <ws/ui/gui/painters.hpp>
 #include <ws/ui/gui/strings.hpp>
@@ -481,6 +482,43 @@ inline void draw_label(float x, float row_top, float row_height,
                        fit.advance, bar_height, color);
     }
 }
+
+// --- the atom row's walk (T6) ----------------------------------------------
+// Where a row paints into. `box_width` is what the row is
+// centered/left-aligned INSIDE; `budget` is what it must FIT. They are
+// different numbers in every one of the three callers - a button centers
+// its label in the room the icon leaves but truncates against that room
+// minus the face's padding - which is why they are separate fields with
+// separate names rather than one width.
+struct AtomPlacement {
+    float x = 0.0f;            // the box's left edge
+    float box_width = 0.0f;    // the alignment box
+    float budget = 0.0f;       // the shrink budget
+    bool center = false;       // false = left-aligned at x
+    float row_top = 0.0f;      // the row's vertical top
+    float row_height = 0.0f;   // the row's vertical height
+    std::uint32_t color = 0;   // the atoms' color
+};
+
+// Walks a row into `place`, fitted to its budget. Out of line
+// (widgets_atoms.cpp): it needs the private draw_label, and it is the one
+// spelling every painter's `*_draw_atoms` entry point ends at.
+//
+// THE SHRINK RULE - at most ONE ellipsis, on the LAST text atom only.
+// Everything else keeps its natural width and never calls fit_text, so at
+// most one atom ever writes `scratch`. That is what makes the walk safe
+// with a single shared scratch buffer, and what makes a row's truncation
+// legible (one "...", not one per atom).
+//
+// TWO PASSES. Pass 0 measures (no draw, no fit call unless shrinking, and
+// then ONE advance-only call); pass 1 paints left to right, fitting each
+// text atom at its own room and consuming the answer through draw_label
+// before the next atom can touch the scratch. The double call for the
+// shrink target is safe because fit_text is deterministic and nothing
+// painted after the last TEXT atom (icons/gaps only) writes the scratch.
+void paint_atoms_at(const AtomRow& row, const AtomPlacement& place,
+                    const ChromeTheme& theme, char* scratch,
+                    std::size_t scratch_bytes);
 
 // --- the split widgets' ladder and fold ------------------------------------
 // The behavior/draw seam's two shared spells. A split widget composes

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ws/ui/gui/atoms.hpp>
 #include <ws/ui/gui/gui_context.hpp>
 #include <ws/ui/gui/layout_cursor.hpp>
 #include <ws/ui/gui/rect.hpp>
@@ -181,6 +182,17 @@ void button_draw(const Rect& rect, const ButtonResult& result,
                  const ChromeTheme& theme, const char* label,
                  r2d::Sprite icon = {});
 
+// The same look with the label spelled as a ROW (T6): the face, ring and
+// icon block are button_draw's own, and the row walks the shared
+// paint_atoms_at the label-only form routes through - so a one-text-atom
+// row draws byte-identically to the label it stands for. measure_atoms
+// (atoms.hpp) is the row's extent; fit_text and draw_label stay the
+// frozen per-label primitives underneath. A skin wanting icon + label +
+// hint in a button drives this and its own row.
+void button_draw_atoms(const Rect& rect, const ButtonResult& result,
+                       const ChromeTheme& theme, const AtomRow& row,
+                       r2d::Sprite icon = {});
+
 // A checkbox: true on the frame a full click toggled `value` - the
 // caller's bool IS the state, the widget itself holds none. The box is a
 // control_height square (accent fill while on, corners rounded by
@@ -341,6 +353,13 @@ SelectableResult selectable_behavior(GuiContext& gui, WidgetId id,
 void selectable_draw(const Rect& rect, const SelectableResult& result,
                      const ChromeTheme& theme, const char* label,
                      bool selected);
+
+// The same look with the label as a ROW (T6): the row walks the shared
+// paint_atoms_at the label-only form routes through, so a one-text-atom
+// row is byte-identical to the label it stands for.
+void selectable_draw_atoms(const Rect& rect, const SelectableResult& result,
+                           const ChromeTheme& theme, const AtomRow& row,
+                           bool selected);
 
 // A flat visible-row tree primitive. The caller emits rows in preorder,
 // owns selection and expansion, and gates descendants on each branch's
@@ -668,6 +687,13 @@ TabResult tab_behavior(GuiContext& gui, WidgetId id, const Rect& rect,
                        bool disabled = false, const HitShape& hit_shape = {});
 void tab_draw(const Rect& rect, const TabResult& result,
               const ChromeTheme& theme, const char* label, bool selected);
+
+// The same look with the label as a ROW (T6): the row walks the shared
+// paint_atoms_at the label-only form routes through, so a one-text-atom
+// row is byte-identical to the label it stands for.
+void tab_draw_atoms(const Rect& rect, const TabResult& result,
+                    const ChromeTheme& theme, const AtomRow& row,
+                    bool selected);
 
 // A scrollable panel: the same chrome, clip and id scope begin_panel
 // pushes (and its theme.spacing item gaps - the virtual panel the

@@ -1594,6 +1594,7 @@ void reset_warn_once() {
     detail::menu_overflow_warned = false;
     detail::tab_overflow_warned = false;
     detail::flow_overflow_warned = false;
+    detail::atom_overflow_warned = false;
 }
 
 }  // namespace ws::ui::gui

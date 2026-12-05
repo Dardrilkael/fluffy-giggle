@@ -290,8 +290,12 @@ TabResult tab_behavior(GuiContext& gui, WidgetId id, const Rect& rect,
     return result;
 }
 
-void tab_draw(const Rect& rect, const TabResult& result,
-              const ChromeTheme& theme, const char* label, bool selected) {
+// The tab's look on an ATOM ROW (T6): the same pixels, the label spelled
+// as a row. One text atom at its natural width draws exactly what fit_text
+// over the same label answered before.
+void tab_draw_atoms(const Rect& rect, const TabResult& result,
+                    const ChromeTheme& theme, const AtomRow& row,
+                    bool selected) {
     // The focus ring: the on-accent as a 1px outline behind the tab, so
     // Tab navigation is legible. Skipped for degenerate rows.
     ring_draw(result.focused, rect, theme);
@@ -356,15 +360,29 @@ void tab_draw(const Rect& rect, const TabResult& result,
     // fronts. Tab labels never id (the strip ids by
     // INDEX), so a "##" in a tab label is pure display sugar: it
     // cuts and keys nothing.
-    char scratch[128];
-    const LabelFit fit =
-        fit_text(label,
-                 std::max(0.0f, rect.width - 2.0f * theme.padding), theme,
-                 scratch, sizeof(scratch));
     const std::uint32_t label_color =
         selected ? theme.text : theme.text_muted;
-    draw_label(rect.x + (rect.width - fit.advance) * 0.5f, rect.y,
-               rect.height, fit, dim(label_color, dim_by), theme);
+    AtomPlacement place;
+    place.x = rect.x;
+    place.box_width = rect.width;  // centered in the tab
+    place.budget = std::max(0.0f, rect.width - 2.0f * theme.padding);
+    place.center = true;
+    place.row_top = rect.y;
+    place.row_height = rect.height;
+    place.color = dim(label_color, dim_by);
+    char scratch[128];
+    paint_atoms_at(row, place, theme, scratch, sizeof(scratch));
+}
+
+void tab_draw(const Rect& rect, const TabResult& result,
+              const ChromeTheme& theme, const char* label, bool selected) {
+    // The label-only spelling (the frozen painter row's own): one text
+    // atom, no inter-atom spacing, through the same walk the row form
+    // takes - so the stock pixels are the row path's own output.
+    AtomRow row;
+    row.spacing = 0.0f;
+    row.push(Atom{AtomKind::text, {}, label, 0.0f});
+    tab_draw_atoms(rect, result, theme, row, selected);
 }
 
 Rect begin_panel(GuiContext& gui, LayoutCursor& layout,

@@ -253,9 +253,13 @@ SelectableResult selectable_behavior(GuiContext& gui, WidgetId id,
     return result;
 }
 
-void selectable_draw(const Rect& rect, const SelectableResult& result,
-                     const ChromeTheme& theme, const char* label,
-                     bool selected) {
+// The selectable's look on an ATOM ROW (T6): the same pixels, the label
+// spelled as a row. One text atom at its natural width walks to exactly
+// what fit_text over the same label answered before, which is the
+// byte-identity case the golden suite pins.
+void selectable_draw_atoms(const Rect& rect, const SelectableResult& result,
+                           const ChromeTheme& theme, const AtomRow& row,
+                           bool selected) {
     // The focus ring: the on-accent as a 1px outline behind the row.
     // Skipped for degenerate rows.
     ring_draw(result.focused, rect, theme, theme.control_radius());
@@ -285,13 +289,29 @@ void selectable_draw(const Rect& rect, const SelectableResult& result,
 
     // The label, left-aligned past the bar's room (selected and
     // unselected rows align).
+    AtomPlacement place;
+    place.x = rect.x + theme.check_inset;
+    place.box_width = 0.0f;  // left-aligned at x, not centered
+    place.budget = std::max(0.0f, rect.width - theme.check_inset -
+                                      theme.label_inset);
+    place.center = false;
+    place.row_top = rect.y;
+    place.row_height = rect.height;
+    place.color = dim(theme.text, dim_by);
     char scratch[kLabelScratchBytes];
-    const LabelFit fit =
-        fit_text(label, std::max(0.0f, rect.width - theme.check_inset -
-                                          theme.label_inset),
-                 theme, scratch, sizeof(scratch));
-    draw_label(rect.x + theme.check_inset, rect.y, rect.height, fit,
-               dim(theme.text, dim_by), theme);
+    paint_atoms_at(row, place, theme, scratch, sizeof(scratch));
+}
+
+void selectable_draw(const Rect& rect, const SelectableResult& result,
+                     const ChromeTheme& theme, const char* label,
+                     bool selected) {
+    // The label-only spelling (the frozen painter row's own): one text
+    // atom, no inter-atom spacing, through the same walk the row form
+    // takes - so the stock pixels are the row path's own output.
+    AtomRow row;
+    row.spacing = 0.0f;
+    row.push(Atom{AtomKind::text, {}, label, 0.0f});
+    selectable_draw_atoms(rect, result, theme, row, selected);
 }
 
 void text(LayoutCursor& layout, const ChromeTheme& theme,

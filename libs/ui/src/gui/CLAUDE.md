@@ -3,6 +3,11 @@
 - widgets_buttons.cpp: button, checkbox, radio, toggle_switch
 - widgets_basic.cpp: collapsing_header, selectable, text, separator, progress,
   spinner, progress_indeterminate, status_bar (+ fit_text)
+- widgets_atoms.cpp: the atom row's out-of-line halves (T6) - AtomRow::push
+  (the 8-atom clamp, warn-once) and paint_atoms_at, the one walk every
+  `*_draw_atoms` entry point ends at. Neither is a widget; the public
+  include/ws/ui/gui/atoms.hpp holds the row's value type and its measure,
+  which stay pure
 - widgets_sliders.cpp: slider_float/int, drag_float
 - widgets_tree.cpp: tree_node, the flat visible-row hierarchy primitive
   (caller-owned preorder rows, selection and branch expansion)
@@ -228,6 +233,104 @@ an expected number is arithmetic (a 5-character label measures 50),
 and one case pins the exact arithmetic the three families carry
 individually (the button floor, the closable tab floor, the wrap's
 budget-to-lines mapping).
+
+## atoms.hpp: the atom row (T6)
+
+`include/ws/ui/gui/atoms.hpp` is the row a label is ONE case of: an
+ordered, fixed-capacity run of text / icon / gap atoms a painter can
+measure and walk. It exists because the three stock painters each
+spelled "fit a label into a box and draw it" privately, and because a
+future item row (a menu entry, a list cell) is icon + label + hint
+rather than a label. One spelling, exercised today by the three stock
+painters, instead of a new path sitting dead until then.
+
+- `Atom{kind, icon, text, width}` - `width` is the atom's own extent for
+  `gap` and `icon` (the square's side); a `text` atom's extent is always
+  its measure, so `width` is ignored there.
+- `AtomRow{kMaxAtoms = 8, atoms, count, spacing, push}` - inline storage
+  (8 x 24 bytes), so a row never allocates and a caller wanting more
+  composes several. `spacing` is the gap BETWEEN two atoms of the row;
+  a `gap` atom is an extra slot, not the inter-atom spacing. `push` is
+  out-of-line (widgets_atoms.cpp) because it clamps and reports: a ninth
+  atom is dropped, not written over an eighth, and named once
+  (`detail::atom_overflow_warned`, the gui.h warn-once seam).
+- `measure_atoms(row, theme)` - pure: the sum of the per-atom extents
+  (text rides `measure_text_line(label_display(a.text), theme)`, so a
+  `##` cut is measured rather than the whole label) plus
+  `spacing * (count - 1)`.
+
+The walk itself, `paint_atoms_at(row, place, theme, scratch,
+scratch_bytes)`, is private (widgets_detail.hpp declares it,
+widgets_atoms.cpp defines it, because it needs the private `draw_label`).
+`AtomPlacement` carries TWO widths on purpose: `box_width` is what the
+row aligns INSIDE (centered or left), `budget` is what it must FIT. All
+three callers have different numbers for the two - a button centers in
+the room its icon leaves but truncates against that room minus the
+face's padding - which is why one width would have been a bug.
+
+**THE SHRINK RULE: at most ONE ellipsis, on the LAST text atom only.**
+Everything else keeps its natural width and never calls `fit_text`, so
+at most one atom ever writes the caller's scratch. That is what makes a
+single shared buffer safe for a whole row, and what makes a row's
+truncation legible (one "...", not one per atom). A row with no text
+atom (icons and gaps only) never shrinks; a negative budget shrinks and
+the residual clamps at 0, which is `fit_text`'s own "nothing drawable"
+answer. Two text atoms can never both shrink.
+
+The walk is TWO passes: pass 0 measures and makes at most ONE fit call
+(keeping only its advance, to know what to center on); pass 1 paints
+left to right, fitting each text atom at its own room and consuming the
+`LabelFit` through `draw_label` IMMEDIATELY - before the next atom can
+touch the scratch. The double call for the shrink target is safe because
+`fit_text` is deterministic, and nothing painted after the last TEXT
+atom (icons/gaps only) writes the scratch.
+
+**THE IDENTITY ARGUMENT (why this moved no pixel).** `measure_atoms`
+measures a text atom with the same function over the same bytes
+`fit_text` measures its `whole` with, so for every `budget >= whole`
+`fit_text` answers `{text, whole}` with the caller's own bytes - exactly
+what the old direct `fit_text(label, budget)` answered. The shrink case
+passes the identical budget the painter passed before. That is
+byte-identity by construction, and `test_ui.cpp`'s `identical(stock,
+split)` memcmps, `test_ui_gui_golden.cpp`'s pasted values,
+`test_ui_tree.cpp`'s absolute quad pins and `test_ui_painters.cpp`'s row
+checks are the proof, not the intent.
+
+**`*_draw_atoms`, NOT overloads - a recorded deviation.** The task asked
+for overloads. It cannot be done here: `paint()`
+(widgets_detail.hpp:35-46) takes its stock draw as a DEDUCED template
+parameter pinned by `static_assert(std::is_same_v<Row, Stock>)`, so an
+overload set has no target type at its five call sites
+(widgets_buttons.cpp:40 and :122, widgets_basic.cpp:239,
+widgets_panels.cpp:200, command_views.cpp:255) and each would need an
+explicit `static_cast` to the row's exact function type. Distinctly
+named entry points avoid all five and follow the repo's own idiom
+(`menu_item_draw`, `toast_draw`, `scrollbar_draw`, `panel_draw`). No
+frozen signature changed and no painter row was added, which is what
+the ground rules protect; the label-only `*_draw` becomes a thin
+wrapper building a one-text-atom row, so `&button_draw` at those five
+sites and in `kStockPainters` resolves exactly as it does today.
+
+Per-family notes on the three that route through it:
+`button_draw_atoms` keeps the icon block INLINE (its
+`min(corner_radius, height*0.5f)` / `side` / `used` arithmetic is
+button-specific and frozen, and `draw_icon`'s own centering is a
+different shape - routing it would be a second spelling);
+`selectable_draw_atoms` left-aligns at `rect.x + check_inset` with
+`box_width = 0`; `tab_draw_atoms` centers in `rect.width`. tab_bar's
+closable pre-fit (widgets_panels.cpp:185-199) is untouched - it still
+truncates before calling `tab_draw`, and the wrapper then walks one
+already-truncated text atom, which is the single-atom case again.
+
+`libs/ui/tests/test_ui_atoms.cpp` pins the new path directly:
+`measure_atoms`'s arithmetic (including a marker-cut label), the
+one-atom identity for all three painters on both themes, the shrink rule
+(one "...", on the last text atom, the first kept whole), the capacity
+clamp, and a multi-atom row's gap reservation and centering. Its
+placement cases run on the FONTLESS theme on purpose: without a font a
+label paints as a plain quad whose x the stub records per draw, so a
+row's cursor is observable directly - on the flat face a label is a text
+draw whose log carries the string but only the LAST draw's origin.
 
 ## The persistent-state slot lookup (T4: measured, then built)
 
