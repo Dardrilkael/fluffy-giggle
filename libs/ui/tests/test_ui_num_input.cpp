@@ -1475,6 +1475,14 @@ TEST_CASE("property_grid: a steady frame allocates NOTHING - the schema walk, "
     ws::ui::gui::PropertyGridState pg;
 
     const auto run = [&]() {
+        // The recording seam per frame, as a renderer's command buffer:
+        // its logs clear in place (capacity retained), so the grid's own
+        // draw traffic is not billed for the instrument's vector growth.
+        // Without this the FIRST steady frame pays for the stub's
+        // geometry reaching a new plateau, and the gate's stability pair
+        // (frame1 == frame2) reported a 12966-byte frame against a
+        // 224-byte one - the stub's growth, not the grid's.
+        ws::ui::gui_test::stub.reset();
         gui.begin_frame(snap());
         (void)ws::ui::gui::begin_panel(gui, layout, kDefaultChrome, "panel",
                                        {0.0f, 0.0f, 400.0f, 600.0f});
@@ -1542,6 +1550,13 @@ TEST_CASE("property_grid: a steady frame allocates NOTHING - the schema walk, "
     }).has_value());
     ws::settings::SettingsStore store_b{std::move(other)};
     const auto run_on = [&](ws::settings::SettingsStore& s) {
+        // The recording seam per frame here too - the same rule as
+        // run() above, and the reason this pair is a real measurement:
+        // a bigger schema's first steady frame on the SMALLER one pays
+        // ONE 456-byte block for the stub's text_log crossing its next
+        // capacity, and the gate then reports 504 bytes against a
+        // 48-byte frame - the instrument's growth, not the grid's.
+        ws::ui::gui_test::stub.reset();
         gui.begin_frame(snap());
         (void)ws::ui::gui::begin_panel(gui, layout, kDefaultChrome, "panel",
                                        {0.0f, 0.0f, 400.0f, 600.0f});

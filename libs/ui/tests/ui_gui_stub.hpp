@@ -102,9 +102,51 @@ struct StubDraws {
     bool record_vertex_quads = false;
     std::vector<std::array<float, 8>> vertex_quads;
 
+    // The per-frame reset, mirroring what the real renderer does to its
+    // command buffer: the recorded logs are cleared IN PLACE, so their
+    // CAPACITY survives. `*this = StubDraws{}` would free every vector
+    // and make the next frame pay for it again - under the debug CRT's
+    // iterator checks that is one 16-byte proxy per container per frame,
+    // and a recording seam that charges the frame it only observes is
+    // measuring itself, not the gui. Value members keep exactly the
+    // defaults `*this = StubDraws{}` gave them (verified against the
+    // initializers above), so every existing assertion reads unchanged.
     void reset() {
-        *this = StubDraws{};
+        quads = 0;
+        rounded = 0;
+        sprites = 0;
+        texts = 0;
+        clip_pushes = 0;
+        clip_pops = 0;
+        layer_sets = 0;
+        last_layer = 0;
+        max_layer = 0;
+        tint_pushes = 0;
+        tint_pops = 0;
+        last_tint = 0xFFFFFFFFu;
+        last_text_advance = -1.0f;
+        last_text.clear();
+        text_log.clear();
+        last_text_color = 0u;
+        last_text_font = nullptr;
+        outlines = 0;
+        shadows = 0;
+        lines = 0;
+        last_line_thickness = -1.0f;
+        last_line_color = 0u;
+        last_rounded_color = 0u;
+        last_quad_color = 0u;
+        last_text_x = 0.0f;
+        last_text_y = 0.0f;
+        last_sprite_x = 0.0f;
+        last_sprite_y = 0.0f;
+        last_sprite_size = 0.0f;
+        quad_log.clear();
+        rounded_log.clear();
+        last_rounded_radius = -1.0f;
         first_rounded_radius = -1.0f;
+        record_vertex_quads = false;
+        vertex_quads.clear();
     }
 };
 

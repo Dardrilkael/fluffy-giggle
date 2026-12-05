@@ -180,6 +180,26 @@ if(TARGET test_ui_text_edit)
   target_include_directories(test_ui_text_edit PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
+# The widget allocation gate (T1): every widget family a bare screen
+# composes, driven through a real GuiContext frame with hand-built
+# input, with the global operator new replaced so a steady frame's
+# heap DELTA is asserted at zero. Its own binary because the counting
+# is binary-wide (test_ui_num_input.cpp already does it for the
+# property grid's own gate), so the families cannot join the gui
+# acceptance suite without gating every other case in it too. Same
+# purity class as test_ui_gui: the gui archive, the r2d stub, the real
+# font bake - no Vulkan or GLFW on the link line.
+ws_add_test(ui_alloc_gate
+  SOURCES tests/test_ui_alloc_gate.cpp
+          tests/ui_gui_r2d_stub.cpp
+          src/text/font.cpp
+          src/text/stb_impl.cpp
+  LINK ws::ui_gui
+  DEPENDS stb)
+if(TARGET test_ui_alloc_gate)
+  target_include_directories(test_ui_alloc_gate PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
 # The stage-14 canvas suite: the pure tessellation half (stroke/fill/
 # flatten/dash) over the same gui archive + r2d stub. Same purity class
 # as test_ui_gui - no Vulkan or GLFW on the link line. The canvas
