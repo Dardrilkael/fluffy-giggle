@@ -10,6 +10,7 @@
 #include <ws/ui/gui/atoms.hpp>
 #include <ws/ui/gui/measure.hpp>
 #include <ws/ui/gui/painters.hpp>
+#include <ws/ui/gui/semantics.hpp>
 #include <ws/ui/gui/strings.hpp>
 #include <ws/ui/gui/widgets.hpp>
 
@@ -903,6 +904,75 @@ inline TextFieldKeysResult text_field_keys(GuiContext& gui, EditBuffer& eb,
         }
     }
     return out;
+}
+
+// --- the semantic annotation emission (T7) -----------------------------------
+// One spelling for every widget's annotation, macro-gated so an app
+// that ships no a11y consumer compiles the whole layer away: with
+// WS_UI_SEMANTICS off the call sites expand to `((void)0)` - no branch,
+// no store, and no evaluation of the arguments either, which is what
+// makes the off build genuinely free rather than cheap. With it on, the
+// runtime switch (set_semantics_enabled) still decides per context.
+//
+// WHY A MACRO AND NOT AN EMPTY INLINE FUNCTION. An empty inline
+// function still evaluates its arguments and still costs a call at
+// /Od; ~25 call sites across ~15 files would each need an #if to
+// escape that, and #if around a call in every family file is noise a
+// reader has to skip past. One macro in the shared private header is
+// the single place the switch is visible.
+//
+// WHY THE PUSH IS NOT INSIDE `<widget>_behavior`. The behavior halves
+// are deliberately label-free and theme-free (RowLayout is {id, rect},
+// and begin_widget_paint takes neither) - that is the P0 split contract
+// that lets a widget's interaction be tested and re-skinned without its
+// look. A semantic node's NAME is the one field a screen reader cannot
+// do without, so the push belongs where the label and the behavior's
+// answer meet: the composed widget's fold line, one line before its
+// paint. Every push below therefore sits beside a paint(...) call, and a
+// widget's annotation can never disagree with what it drew.
+#if WS_UI_SEMANTICS
+#define WS_GUI_NOTE_SEMANTICS(...) \
+    ::ws::ui::gui::note_semantic(__VA_ARGS__)
+#else
+#define WS_GUI_NOTE_SEMANTICS(...) ((void)0)
+#endif
+
+// The two bits every WidgetPaint-carrying result contributes. A state
+// the result does not carry (a button has no checked) is a bit the
+// caller adds through `extra` below, so the fold is one place rather
+// than a per-widget spelling of "is it focused".
+inline SemanticState paint_state(const WidgetPaint& paint) {
+    SemanticState state = SemanticState::none;
+    if (paint.focused) {
+        state |= SemanticState::focused;
+    }
+    if (paint.state == WidgetState::Disabled) {
+        state |= SemanticState::disabled;
+    }
+    return state;
+}
+
+// The push, three ways in: with a WidgetPaint to fold (the ordinary
+// citizen), with an explicit state (a row whose result is not a
+// WidgetPaint - a table row's paint, a menu's own fold), or with
+// neither (a node with nothing dynamic to say - a panel, a busy
+// indicator). They never overlap: a 6th argument that is a WidgetPaint
+// binds the first, one that is a SemanticState binds the second, and a
+// 5-argument call only the second can take.
+inline void note_semantic(GuiContext& gui, Role role, WidgetId id,
+                          const Rect& rect, const char* label,
+                          const WidgetPaint& paint,
+                          SemanticState extra = SemanticState::none,
+                          const char* value = nullptr) {
+    gui.push_semantic(role, id, rect, label, paint_state(paint) | extra,
+                      value);
+}
+
+inline void note_semantic(GuiContext& gui, Role role, WidgetId id,
+                          const Rect& rect, const char* label,
+                          SemanticState state = SemanticState::none,
+                          const char* value = nullptr) {
+    gui.push_semantic(role, id, rect, label, state, value);
 }
 
 }  // namespace ws::ui::gui

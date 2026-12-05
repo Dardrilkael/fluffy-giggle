@@ -26,6 +26,7 @@ bool slider_float(GuiContext& gui, LayoutCursor& layout,
         slider_behavior(gui, row.id, row.rect, value, min, max,
                         (max - min) / 100.0f, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    WS_GUI_NOTE_SEMANTICS(gui, Role::slider, row.id, row.rect, label, result);
     paint(theme, &WidgetPainters::slider, &slider_draw, row.rect,
           result, theme, label, value, min, max);
     return result.changed;
@@ -41,6 +42,7 @@ bool slider_int(GuiContext& gui, LayoutCursor& layout,
         slider_behavior(gui, row.id, row.rect, v, static_cast<float>(min),
                         static_cast<float>(max), 1.0f, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    WS_GUI_NOTE_SEMANTICS(gui, Role::slider, row.id, row.rect, label, result);
     paint(theme, &WidgetPainters::slider, &slider_draw, row.rect, result,
           theme, label, v, static_cast<float>(min),
                 static_cast<float>(max));
@@ -201,6 +203,8 @@ bool drag_float(GuiContext& gui, LayoutCursor& layout,
         drag_float_behavior(gui, row.id, row.rect, value, min, max, speed,
                             disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    WS_GUI_NOTE_SEMANTICS(gui, Role::drag_value, row.id, row.rect, label,
+                          result);
     paint(theme, &WidgetPainters::drag_float, &drag_float_draw, row.rect,
           result, theme, label, value);
     return result.changed;

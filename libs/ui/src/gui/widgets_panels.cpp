@@ -197,6 +197,9 @@ bool tab_bar(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
                                           label_scratch, sizeof(label_scratch));
             tab_label = fit.text;
         }
+        WS_GUI_NOTE_SEMANTICS(gui, Role::tab, tab_id, rect, tab_label, result,
+                              i == active ? SemanticState::selected
+                                          : SemanticState::none);
         paint(theme, &WidgetPainters::tab, &tab_draw, rect, result, theme,
               tab_label, i == active);
         // A full click or the focused tab's Enter/Space moves the
@@ -256,6 +259,8 @@ bool tab_bar(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
             ring_draw(close.focused, close_rect, theme, kCloseHit * 0.5f);
             tooltip_text(gui, layout, theme, "close", close_rect,
                          theme_str(theme, Str::close_tab));
+            WS_GUI_NOTE_SEMANTICS(gui, Role::button, close_id, close_rect,
+                                  theme_str(theme, Str::close_tab), close);
             if (close.activated()) {
                 *closed = i;
             }
@@ -392,6 +397,13 @@ Rect begin_panel(GuiContext& gui, LayoutCursor& layout,
     // against the content rect they contain (see panel_chrome) - through
     // the painter seam, so a skin's panel row restyles every surface.
     paint(theme, &WidgetPainters::panel, &panel_draw, bounds, theme);
+    // The panel itself is a region: its label is the region's name, and it
+    // carries no state bits (a panel holds no value, is not disabled as a
+    // whole - a disabled scope inside dims its own children). The node is
+    // the region's bounds, NOT the content rect: a consumer that wants what
+    // is reachable intersects with the hit clip itself.
+    WS_GUI_NOTE_SEMANTICS(gui, Role::panel, kInvalidWidgetId, bounds, label,
+                          SemanticState::none);
 
     // Then the four pushes: the layout panel (it computes the content
     // rect), the clip at that rect and its hit-testing twin (children

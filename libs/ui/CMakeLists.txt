@@ -36,6 +36,18 @@ target_include_directories(ws_ui_gui
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(ws_ui_gui PUBLIC cxx_std_20)
 ws_set_warnings(ws_ui_gui)
+# T7's semantic annotation layer. OFF is the default and costs nothing:
+# with the switch off, every widget's annotation call expands to
+# `((void)0)` - no branch, no store, no memory - which is what an app
+# shipping no a11y consumer pays for the layer. The switch is
+# BUILD-WIDE (it guards emission sites inside this archive, so the
+# consumer TU and the widget TUs must agree), which is why it is an
+# option on the library and test_ui_semantics reads the same flag
+# rather than a per-target #define.
+option(WS_UI_SEMANTICS "Compile the gui semantic (accessibility) annotation layer in" OFF)
+if(WS_UI_SEMANTICS)
+  target_compile_definitions(ws_ui_gui PUBLIC WS_UI_SEMANTICS=1)
+endif()
 target_link_libraries(ws_ui_gui PUBLIC ws::core ws::math ws::input ws::jobs ws::settings ws::app ws::platform ws::plotmath)
 target_link_libraries(ws_ui PRIVATE ws_ui_gui)
 
@@ -311,6 +323,29 @@ ws_add_test(ui_atoms
   DEPENDS stb)
 if(TARGET test_ui_atoms)
   target_include_directories(test_ui_atoms PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
+# The T7 semantics suite. Same link line as test_ui_atoms (the gui
+# archive + the r2d stub + the font bake; no renderer, no window), and
+# it READS WS_UI_SEMANTICS rather than defining its own: the switch is
+# build-wide, so the emission cases inside it compile only when the
+# archive's widget TUs were built with the definition too. OFF (the
+# default), the suite still runs every case in its first half - the
+# frame table, the lazy allocation, the cap, the window - because the
+# machinery itself exists in every configuration; the second half
+# compiles out with a case that records WHY.
+ws_add_test(ui_semantics
+  SOURCES tests/test_ui_semantics.cpp
+          tests/ui_gui_r2d_stub.cpp
+          src/text/font.cpp
+          src/text/stb_impl.cpp
+  LINK ws::ui_gui
+  DEPENDS stb)
+if(TARGET test_ui_semantics AND WS_UI_SEMANTICS)
+  target_compile_definitions(test_ui_semantics PRIVATE WS_UI_SEMANTICS=1)
+endif()
+if(TARGET test_ui_semantics)
+  target_include_directories(test_ui_semantics PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
 # The P1 font-bake quality suite (the ui-skin plan): the pure-CPU bake

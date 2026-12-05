@@ -156,6 +156,8 @@ bool collapsing_header(GuiContext& gui, LayoutCursor& layout,
     CollapsingHeaderResult result =
         collapsing_header_behavior(gui, row.id, row.rect, open, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    WS_GUI_NOTE_SEMANTICS(gui, Role::button, row.id, row.rect, label, result,
+                          open ? SemanticState::expanded : SemanticState::none);
     paint(theme, &WidgetPainters::collapsing_header,
           &collapsing_header_draw, row.rect, result, theme, label, open);
     // The answer is the state AFTER the flip: the caller's `if` places
@@ -236,6 +238,13 @@ bool selectable(GuiContext& gui, LayoutCursor& layout,
     result.selection_t =
         gui.animate_toward(row.id, selected ? 1.0f : 0.0f,
                            motion_duration(theme));
+    // A list row, not a bare button: the row's own label plus whether
+    // it is the picked one - the fields a list a11y consumer needs and a
+    // pressable button does not carry.
+    WS_GUI_NOTE_SEMANTICS(gui, Role::list_item, row.id, row.rect, label,
+                          result,
+                          selected ? SemanticState::selected
+                                   : SemanticState::none);
     paint(theme, &WidgetPainters::selectable, &selectable_draw,
           row.rect, result, theme, label, selected);
     return result.clicked;
@@ -480,7 +489,15 @@ void spinner(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
     }
     size = std::max(size, 0.0f);
     const Rect rect = layout.next(size, size);
-    const SpinnerResult result = spinner_behavior(gui, gui.ids().id(label));
+    const WidgetId id = gui.ids().id(label);
+    const SpinnerResult result = spinner_behavior(gui, id);
+    // A busy progress bar: `label` never draws (progress's own label
+    // discipline - the caller composes the caption beside it) but it IDS
+    // the bar, which is exactly what an annotation wants it for. The
+    // busy bit is the difference between "40% done" and "working", and a
+    // consumer that can only see one bar shape needs it.
+    WS_GUI_NOTE_SEMANTICS(gui, Role::progress_bar, id, rect, label,
+                          SemanticState::busy);
     paint(theme, &WidgetPainters::spinner, &spinner_draw, rect, result,
           theme);
 }
@@ -536,8 +553,10 @@ void progress_indeterminate(GuiContext& gui, LayoutCursor& layout,
     // for its phase and never draws, progress's own label discipline.
     resolve_width(width, layout);
     const Rect rect = layout.next(width, theme.control_height);
-    const IndeterminateResult result =
-        progress_indeterminate_behavior(gui, gui.ids().id(label));
+    const WidgetId id = gui.ids().id(label);
+    const IndeterminateResult result = progress_indeterminate_behavior(gui, id);
+    WS_GUI_NOTE_SEMANTICS(gui, Role::progress_bar, id, rect, label,
+                          SemanticState::busy);
     paint(theme, &WidgetPainters::progress_indeterminate,
           &progress_indeterminate_draw, rect, result, theme);
 }

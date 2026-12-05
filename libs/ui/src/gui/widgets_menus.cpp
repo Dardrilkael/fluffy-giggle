@@ -501,6 +501,12 @@ void lay_menu_chain(GuiContext& gui, LayoutCursor& layout,
         }
         push_overlay_panel(gui, layout, theme, level_label, state.bounds[l],
                            0.0f);  // flush rows: the menu's own spacing
+        // One node per open LEVEL, over the window's bounds. A menu
+        // level is a container its rows publish into (and a child level
+        // is its own node under its own anchor), so a consumer sees the
+        // chain as nested regions rather than one flat list.
+        WS_GUI_NOTE_SEMANTICS(gui, Role::menu, kInvalidWidgetId,
+                              state.bounds[l], level_label);
 
         // The rows' shared geometry - the measurement pass above folded
         // into the split draw's carrier, so menu_item_draw walks the
@@ -549,6 +555,22 @@ void lay_menu_chain(GuiContext& gui, LayoutCursor& layout,
             // menu's keyboard, and Tab walks only the bar's titles.
             const WidgetResult result = gui.state(id, rect, item.disabled);
             const HitTest& hit = result.hit;
+            // The row's own node. The label is the caller's RAW string
+            // - mnemonic ampersands and all: the adapter strips the
+            // "&x" spelling itself, exactly as the draw does, because
+            // the label here is the caller's buffer and the strip is
+            // its own work. An open child reports expanded; a disabled
+            // row reports disabled through the state fold.
+            [[maybe_unused]] SemanticState item_state =
+                (l + 1 < MenuState::kDepth && state.open[l + 1] &&
+                 state.parent[l + 1] == i)
+                    ? SemanticState::expanded
+                    : SemanticState::none;
+            if (result.state == WidgetState::Disabled) {
+                item_state |= SemanticState::disabled;
+            }
+            WS_GUI_NOTE_SEMANTICS(gui, Role::menu_item, id, rect, item.label,
+                                  item_state);
             const bool is_parent =
                 item.submenu != nullptr && item.submenu_count > 0;
 

@@ -1045,6 +1045,13 @@ PlotResult plot(GuiContext& gui, LayoutCursor& layout,
     const PlotResult result =
         plot_behavior(gui, rect, xs, series, series_count, sample_count,
                       frame, state);
+    // The chart's own node: the plot IS a citizen's bounds (its id is the
+    // one the gesture state keys) without the citizenship - no focus, no
+    // keys, the wheel and the three mouse gestures are its hands - so the
+    // node reports the zone and carries no state bits. It names the
+    // caller's label because a chart is a region a reader arrives AT, not
+    // a thing it operates on.
+    WS_GUI_NOTE_SEMANTICS(gui, Role::chart, id, rect, label);
     paint(theme, &WidgetPainters::plot, &plot_draw, rect, frame, series,
           series_count, sample_count, xs, x_name, result, state, theme);
     return result;

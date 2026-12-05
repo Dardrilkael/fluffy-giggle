@@ -212,6 +212,16 @@ int draw_toasts(GuiContext& gui, const ChromeTheme& theme, Toasts& toasts,
             continue;  // past the frame top: aged, never drawn
         }
 
+        // The toast's own node, over the panel's bounds. The label is the
+        // FULL text, never the drawing's truncation - a reader speaks the
+        // message, not the clip that framed it - and it is borrowed from
+        // the slot's own string, which outlives the frame. No id and no
+        // state: a toast claims nothing, and the only interactive thing
+        // inside it (the caller's action button) is a citizen of its own
+        // pushing its own node below.
+        WS_GUI_NOTE_SEMANTICS(gui, Role::toast, kInvalidWidgetId, bounds,
+                              s.text.c_str());
+
         // --- the scope ----------------------------------------------------
         // Hand-rolled, not push_overlay_panel: a toast blocks nothing
         // (no wheel claim), and the severity band must paint the

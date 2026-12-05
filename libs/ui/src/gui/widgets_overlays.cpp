@@ -144,6 +144,11 @@ bool begin_popup(GuiContext& gui, LayoutCursor& layout,
     const float t =
         gui.animate_toward(pid, 1.0f, motion_duration(theme));
     r2d::push_tint(fade_tint(t));
+    // The region's own node, over the window's bounds: a popup is a
+    // named floating surface, and its children push their own nodes
+    // inside the scope it just opened.
+    WS_GUI_NOTE_SEMANTICS(gui, Role::popup, kInvalidWidgetId, bounds, label,
+                          SemanticState::none);
     push_overlay_panel(gui, layout, theme, label, bounds, theme.spacing);
     return open;
 }
@@ -244,6 +249,12 @@ bool begin_tooltip(GuiContext& gui, LayoutCursor& layout,
     // hint rect without painting past the host panel.
     const Rect escape = shadow_bounds(bounds, theme);
     r2d::push_clip_escape(escape.x, escape.y, escape.width, escape.height);
+    // A tooltip is chrome only, but a screen reader should still know it
+    // is on screen: the hint's own text rides the label slot, and the
+    // node's bounds are the hint's (an adapter that wants what it covers
+    // uses the anchor's node instead).
+    WS_GUI_NOTE_SEMANTICS(gui, Role::tooltip, kInvalidWidgetId, bounds,
+                          label);
     paint(theme, &WidgetPainters::popup_frame, &popup_frame_draw, bounds,
           theme);
     layout.begin_panel(bounds, theme.padding, theme.spacing);
@@ -284,6 +295,11 @@ bool begin_modal(GuiContext& gui, LayoutCursor& layout,
     r2d::push_clip_escape(0.0f, 0.0f, frame.width, frame.height);
     r2d::draw_quad(0.0f, 0.0f, frame.width, frame.height, theme.veil);
     r2d::pop_clip();
+
+    // The dialog's own node, over the panel's bounds. The veil is not a
+    // node: it is paint, and a consumer wanting what the dialog blocks
+    // reads the dialog.
+    WS_GUI_NOTE_SEMANTICS(gui, Role::dialog, kInvalidWidgetId, bounds, label);
 
     // Then the shared overlay panel scope, the same shape as a popup's,
     // minus the close rules: blocking IS the point. The dialog's own

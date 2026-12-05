@@ -149,6 +149,10 @@ void GuiContext::begin_frame(const ws::input::InputFrame& input) {
     // end_frame is readable now, and only now), and the focus-rect
     // latch is stale until the focused widget runs state().
     wheel_claim_count_ = 0;
+    // The semantic annotation table starts empty with the rest: the
+    // frame's widgets re-publish as they run, and a list from a frame
+    // that published nothing must not linger as last frame's answer.
+    clear_semantics_for_frame();
     // The Escape claim table starts empty with it, and no widget has
     // spent this frame's Escape yet; end_frame re-publishes the winner
     // every frame, so a win nobody came back to read clears itself (a
@@ -1595,6 +1599,7 @@ void reset_warn_once() {
     detail::tab_overflow_warned = false;
     detail::flow_overflow_warned = false;
     detail::atom_overflow_warned = false;
+    detail::semantic_overflow_warned = false;
 }
 
 }  // namespace ws::ui::gui

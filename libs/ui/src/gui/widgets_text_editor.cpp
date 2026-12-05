@@ -45,6 +45,11 @@ bool text_editor(GuiContext& gui, LayoutCursor& layout,
         text_editor_behavior(gui, id, rect, buf, capacity, state, theme,
                              disabled);
     fold_hover_t(gui, id, result, theme);
+    // The multiline field's value is its buffer too: a text area's text
+    // is its content, newlines and all, and an adapter presenting it
+    // chooses how to flatten the breaks (they are the edit's own).
+    WS_GUI_NOTE_SEMANTICS(gui, Role::text_area, id, rect, label, result,
+                          SemanticState::none, buf);
     paint(theme, &WidgetPainters::text_editor, &text_editor_draw, rect,
           result, theme, label, buf, capacity);
     return result.edited;

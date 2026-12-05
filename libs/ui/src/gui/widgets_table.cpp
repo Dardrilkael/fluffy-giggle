@@ -160,6 +160,16 @@ bool table(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
     // geometry above computed, handed to the look halves whole.
     const TableGeometry geom{rect, row_h, columns, column_count, stretch_w};
 
+    // The grid's own node: ONE region over the whole table - header and
+    // body alike - opened before the rows push their own nodes inside
+    // it, so a consumer reads the table and then the rows it holds in
+    // the order they draw. No id and no state bits: a table is a region
+    // exactly like a panel, its own name the caller's label. The header
+    // row joins it rather than pushing its own node - a column header is
+    // chrome here (sorting is a future seam), not a citizen a reader
+    // reaches.
+    WS_GUI_NOTE_SEMANTICS(gui, Role::table, kInvalidWidgetId, rect, label);
+
     // The header: chrome, the split draw's half.
     paint(theme, &WidgetPainters::table_header, &table_header_draw, geom,
           gui.disabled(), theme);
@@ -240,6 +250,13 @@ bool table(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
             const char* const* row_cells =
                 cells + static_cast<std::size_t>(i) *
                             static_cast<std::size_t>(column_count);
+            // The row's own name is its FIRST cell - the left-column
+            // convention, borrowed from the caller's array for as long
+            // as the frame runs.
+            [[maybe_unused]] const char* const row_name =
+                row_cells != nullptr && row_cells[0] != nullptr
+                    ? row_cells[0]
+                    : nullptr;
             if (selected == nullptr) {
                 // The chrome path: the resting paint - no face, no ring,
                 // no selection bar (a null selected lays text on the
@@ -247,6 +264,17 @@ bool table(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
                 TableRowPaint rest;
                 rest.state = WidgetState::Normal;
                 rest.dimmed = gui.disabled();
+                // One node per row even on the read-only path: a grid
+                // with no selection still SHOWS its rows, and what
+                // shows is what a reader should speak. The node carries
+                // no id - these rows claim nothing, so there is no
+                // widget to name - and the scope's lock is its only
+                // state bit.
+                WS_GUI_NOTE_SEMANTICS(
+                    gui, Role::table_row, kInvalidWidgetId, row_rect,
+                    row_name,
+                    gui.disabled() ? SemanticState::disabled
+                                   : SemanticState::none);
                 paint(theme, &WidgetPainters::table_row, &table_row_draw,
                       row_rect, rest, row_cells, geom, theme);
                 continue;
@@ -310,6 +338,22 @@ bool table(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
             row_paint.hit = row.hit;
             row_paint.selected = *selected == i;  // out-of-range marks none
             row_paint.dimmed = gui.disabled();
+            // The row's node: the id is the citizen's own (the one the
+            // walk, the pick and the focus ladder already use), the name
+            // is its first cell, and the three state bits are the ones
+            // the row's own paint already carries - focus, the caller's
+            // selection and the scope's lock.
+            [[maybe_unused]] SemanticState row_state =
+                gui.disabled() ? SemanticState::disabled
+                               : SemanticState::none;
+            if (row_paint.focused) {
+                row_state |= SemanticState::focused;
+            }
+            if (row_paint.selected) {
+                row_state |= SemanticState::selected;
+            }
+            WS_GUI_NOTE_SEMANTICS(gui, Role::table_row, rid, row_rect,
+                                  row_name, row_state);
             paint(theme, &WidgetPainters::table_row, &table_row_draw,
                   row_rect, row_paint, row_cells, geom, theme);
 

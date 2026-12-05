@@ -404,10 +404,15 @@ bool input_float(GuiContext& gui, LayoutCursor& layout,
         gui, row.id, row.rect, value, min, max, step, significant, label,
         theme, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    // The value the node publishes is the FIELD'S OWN SPELLING, not the
+    // out-parameter: a consumer reading the value must see the characters
+    // the row shows (a mid-edit 3. in a committed 3.0 field), exactly as
+    // an adapter publishing a text field's buffer does.
+    const char* const value_text = gui.persistent_state<NumInputState>(row.id).buf;
+    WS_GUI_NOTE_SEMANTICS(gui, Role::spin_box, row.id, row.rect, label, result,
+                          SemanticState::none, value_text);
     paint(theme, &WidgetPainters::input_float, &input_float_draw, row.rect,
-          result, theme, label,
-          gui.persistent_state<NumInputState>(row.id).buf,
-          kNumInputCapacity);
+          result, theme, label, value_text, kNumInputCapacity);
     return result.changed;
 }
 
@@ -419,10 +424,11 @@ bool input_int(GuiContext& gui, LayoutCursor& layout,
         input_int_behavior(gui, row.id, row.rect, value, min, max, step,
                            label, theme, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    const char* const value_text = gui.persistent_state<NumInputState>(row.id).buf;
+    WS_GUI_NOTE_SEMANTICS(gui, Role::spin_box, row.id, row.rect, label, result,
+                          SemanticState::none, value_text);
     paint(theme, &WidgetPainters::input_float, &input_float_draw, row.rect,
-          result, theme, label,
-          gui.persistent_state<NumInputState>(row.id).buf,
-          kNumInputCapacity);
+          result, theme, label, value_text, kNumInputCapacity);
     return result.changed;
 }
 

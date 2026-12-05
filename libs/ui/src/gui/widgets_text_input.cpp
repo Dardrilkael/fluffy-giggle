@@ -56,6 +56,11 @@ bool text_input(GuiContext& gui, LayoutCursor& layout,
         {}, &is_insertable_font_aware, vertical_keys);
     g_text_input_font = nullptr;
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    // The value is the caller's own buffer, borrowed: a screen reader
+    // reads what the row holds, not what the value out-parameter will
+    // become. A field the caller left null stays unvalued.
+    WS_GUI_NOTE_SEMANTICS(gui, Role::text_input, row.id, row.rect, label,
+                          result, SemanticState::none, buf);
     paint(theme, &WidgetPainters::text_input, &text_input_draw, row.rect,
           result, theme, label, buf, capacity);
     return result.edited;

@@ -18,6 +18,14 @@ bool tree_node(GuiContext& gui, LayoutCursor& layout,
     TreeNodeResult result = tree_node_behavior(gui, row.id, row.rect, depth,
                                                selected, open, disabled);
     fold_hover_t(gui, row.id, result, theme);
+    // The state: a picked row reports selected, an open branch reports
+    // expanded, and a branch that is neither open nor selected is plain.
+    [[maybe_unused]] const SemanticState tree_state =
+        SemanticState::none |
+        (selected ? SemanticState::selected : SemanticState::none) |
+        (result.open ? SemanticState::expanded : SemanticState::none);
+    WS_GUI_NOTE_SEMANTICS(gui, Role::tree_item, row.id, row.rect, label,
+                          tree_state);
     result.selection_t =
         gui.animate_toward(row.id, selected ? 1.0f : 0.0f,
                            motion_duration(theme));

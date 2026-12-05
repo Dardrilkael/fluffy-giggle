@@ -3,6 +3,7 @@
 #include <ws/input/input.hpp>
 #include <ws/ui/gui/id_stack.hpp>
 #include <ws/ui/gui/rect.hpp>
+#include <ws/ui/gui/semantics.hpp>
 
 #include <array>
 #include <cstddef>
@@ -683,7 +684,48 @@ public:
     // one finger in two pointers, and a gesture that eats one eats both.
     void cancel_pointer(ws::input::PointerId pointer);
 
+    // --- the semantic annotation layer (semantics.hpp, T7) -------------------
+    // Everything below is compiled the same in every build; what the
+    // compile switch removes is the widgets' EMISSION (see
+    // semantics.hpp's WS_UI_SEMANTICS). So a context that never enables
+    // this holds a null pointer and a false flag, and the whole layer
+    // costs it a branch per push that never happens and an allocation
+    // that is never taken.
+    //
+    // Turns annotation on or off. The table is allocated at the FIRST
+    // enable and kept afterwards - a steady frame allocates nothing, so
+    // the allocation cannot land inside a frame, and an enable/disable
+    // cycle pays it once rather than per toggle. Legal anywhere; the
+    // per-frame list is published from the next frame on.
+    void set_semantics_enabled(bool on);
+    // Whether this context publishes. Off until set_semantics_enabled
+    // said otherwise - a context annotates only when asked.
+    [[nodiscard]] bool semantics_enabled() const;
+    // Publishes one node for this frame: role, id, bounds, label, state
+    // and an optional value string. Answers the node's index in this
+    // frame's list, or -1 when it recorded nothing - either because
+    // annotation is off, or because the table was already full (which
+    // warns ONCE per process through gui.h's seam and sets the frame's
+    // `overflowed`, so a consumer can tell a 512-widget frame from a
+    // truncated one). Legal only inside a frame.
+    //
+    // The widgets call this through the private note_semantic helper in
+    // widgets_detail.hpp; a host composing a custom widget calls it
+    // directly, which is the whole point of its being public.
+    int push_semantic(Role role, WidgetId id, const Rect& bounds,
+                      const char* label, SemanticState state,
+                      const char* value = nullptr);
+    // This frame's published list, valid from the first push until the
+    // next begin_frame empties it. An empty frame is a null pointer and
+    // a zero count - never a dangling one. The borrowed label and value
+    // pointers live as long as the widgets that passed them, which
+    // outlives the frame in every real case.
+    [[nodiscard]] SemanticView semantics() const;
+
 private:
+    // Empties this frame's node list. Called from begin_frame beside
+    // every other table's reset; out of line in src/gui/semantics.cpp.
+    void clear_semantics_for_frame();
     // The process-global counter the per-type slots are drawn from. A
     // slot is issued once per T (the caller's function-local static runs
     // its initialiser once, under its own guard), is never reused and
@@ -1002,6 +1044,15 @@ private:
                                   // sentinel, the first frame bumps to 1
     };
     HitCensus census_;
+
+    // --- the semantic annotation layer (T7) ---
+    // Off by default twice over (semantics.hpp spells both switches);
+    // this is the storage half, compiled in every build so the machinery
+    // is testable without a reconfigure. Null until the first
+    // set_semantics_enabled(true) - a context that never annotates owns
+    // no table at all, and begin_frame's clear is one null check.
+    std::unique_ptr<SemanticFrame> semantics_;
+    bool semantics_enabled_ = false;
 };
 
 // The gui's once-per-process warns (id/panel stack overflow, census

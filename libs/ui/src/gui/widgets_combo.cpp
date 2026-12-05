@@ -21,6 +21,22 @@ bool combo(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
     ComboResult result =
         combo_behavior(gui, row.id, row.rect, open, empty, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    // The row is a combo box; the chosen item's own text is the value, so
+    // a consumer reads the selection without matching labels by hand.
+    // An open row reports expanded.
+    // [[maybe_unused]]: the build that compiles the semantic layer OUT
+    // leaves this read by nothing at all, which is exactly the point of
+    // the switch - the value is only ever consumed by an annotation
+    // nobody asked for.
+    [[maybe_unused]] const char* const value_text =
+        (selected >= 0 && selected < count && items != nullptr)
+            ? items[static_cast<std::size_t>(selected)]
+            : nullptr;
+    WS_GUI_NOTE_SEMANTICS(gui, Role::combo_box, row.id, row.rect, label,
+                          result,
+                          open ? SemanticState::expanded
+                               : SemanticState::none,
+                          value_text);
     paint(theme, &WidgetPainters::combo, &combo_draw, row.rect, result,
           theme, label, items, count, selected, open);
 

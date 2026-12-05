@@ -37,6 +37,7 @@ bool button(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
     ButtonResult result =
         button_behavior(gui, row.id, row.rect, disabled, {}, style);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    WS_GUI_NOTE_SEMANTICS(gui, Role::button, row.id, row.rect, label, result);
     paint(theme, &WidgetPainters::button, &button_draw, row.rect,
           result, theme, label, icon);
     return result.activated();
@@ -316,6 +317,9 @@ bool checkbox(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
     CheckboxResult result =
         checkbox_behavior(gui, row.id, row.rect, value, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    WS_GUI_NOTE_SEMANTICS(gui, Role::check_box, row.id, row.rect, label,
+                          result,
+                          value ? SemanticState::checked : SemanticState::none);
     paint(theme, &WidgetPainters::checkbox, &checkbox_draw, row.rect,
           result, theme, label, value);
     return result.toggled;
@@ -404,6 +408,10 @@ bool radio(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
     RadioResult result =
         radio_behavior(gui, row.id, row.rect, value, this_option, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    WS_GUI_NOTE_SEMANTICS(gui, Role::radio_button, row.id, row.rect, label,
+                          result,
+                          value == this_option ? SemanticState::checked
+                                               : SemanticState::none);
     paint(theme, &WidgetPainters::radio, &radio_draw, row.rect, result,
           theme, label, value == this_option);
     return result.moved;
@@ -487,6 +495,9 @@ bool toggle_switch(GuiContext& gui, LayoutCursor& layout,
     // (a distinct side-table type; no collision with the face blend).
     result.travel = gui.animate_toward(row.id, value ? 1.0f : 0.0f,
                                        motion_duration(theme));
+    WS_GUI_NOTE_SEMANTICS(gui, Role::toggle_switch, row.id, row.rect, label,
+                          result,
+                          value ? SemanticState::checked : SemanticState::none);
     paint(theme, &WidgetPainters::toggle_switch, &toggle_switch_draw,
           row.rect, result, theme, label, value);
     return result.toggled;

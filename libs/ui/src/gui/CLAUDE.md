@@ -1,5 +1,14 @@
 ## ws::ui::gui widgets (src/gui/)
-- widgets_detail.hpp: shared helpers + per-widget state structs (private)
+- widgets_detail.hpp: shared helpers + per-widget state structs (private).
+  It also owns the T7 emission macro WS_GUI_NOTE_SEMANTICS and the
+  detail::note_semantic overloads that fold a widget's own WidgetPaint
+  into a SemanticState - see the semantics section below
+- semantics.cpp: the T7 layer's out-of-line half - the four GuiContext
+  bodies (set_semantics_enabled / semantics_enabled / push_semantic /
+  semantics / clear_semantics_for_frame) plus the
+  detail::semantic_overflow_warned flag. The public header
+  include/ws/ui/gui/semantics.hpp holds the value types
+  (SemanticNode / Role / SemanticState / SemanticFrame / SemanticView)
 - widgets_buttons.cpp: button, checkbox, radio, toggle_switch
 - widgets_basic.cpp: collapsing_header, selectable, text, separator, progress,
   spinner, progress_indeterminate, status_bar (+ fit_text)
@@ -371,3 +380,140 @@ allocates nothing` lane pins the one thing the change could plausibly
 break: 24 distinct types touched every frame, warm and counted alike, so
 the tables vector settles during warm-up and a mid-frame resize - or a
 table constructed inside the counted window - would show as a block.
+
+## semantics.hpp: the semantic annotation layer (T7)
+
+`include/ws/ui/gui/semantics.hpp` publishes what every widget on
+screen IS, for a consumer that cannot see the pixels - a screen
+reader, an automation driver, a test asserting "the dialog offered OK
+and Cancel". Widgets already carry everything such a consumer needs
+(an id, bounds, a state, a label); this layer publishes it as a flat
+per-frame list instead of leaving it to be re-derived.
+
+**TWO SWITCHES, BOTH OFF BY DEFAULT, and they are not redundant:**
+
+- `WS_UI_SEMANTICS` (compile-time, `option(WS_UI_SEMANTICS ... OFF)` in
+  libs/ui/CMakeLists.txt, applied to `ws_ui_gui`) decides whether the
+  EMISSION is compiled in at all. Off, every widget's annotation call
+  expands to `((void)0)` - no branch, no store, no memory, nothing to
+  measure. That is the whole point of a compile flag: an app shipping
+  no a11y consumer pays literally zero for the layer. It is verifiable
+  rather than asserted: in a default build, ZERO of the widget object
+  files in ws_ui_gui reference `push_semantic` at all (only
+  semantics.cpp.obj, the always-compiled machinery, does) - the
+  emission is compiled out, not switched off at runtime. The switch is
+  BUILD-WIDE rather than per-target: it guards emission sites inside
+  the gui archive, so the consumer TU and the widget TUs must agree,
+  and an app links a library built one way against headers read either
+  way (it guards ONLY the call sites - never a data member, never a
+  signature).
+- `GuiContext::set_semantics_enabled(bool)` (runtime) decides whether
+  a context that HAS the machinery compiled in publishes this frame.
+  It lets one app drive the gui twice - a context that annotates for
+  the screen reader, one that does not - and lets an app flip
+  annotation on for a screenshot or a test run.
+
+The storage is LAZY: a context that never enables it holds a null
+`unique_ptr` and nothing else, so turning the compile switch off costs
+no memory either. The table is 512 nodes of inline storage in ONE
+allocation taken at the first enable - never per frame - so an
+annotation frame allocates nothing, the same rule the widget set
+rides. `push_semantic` returns -1 when the layer is off, the table is
+null, or the cap is reached (a dropped push past the cap also sets
+`overflowed`, and warns once through `detail::semantic_overflow_warned`,
+the gui.h seam `reset_warn_once` re-arms).
+
+`SemanticView` (from `GuiContext::semantics()`) is a pointer + a count
+over the frame's nodes, range-for-able, null-and-zero when empty -
+never dangling. `begin_frame` clears the table.
+
+### The emission: a macro at the composed widget's fold line
+
+`WS_GUI_NOTE_SEMANTICS(...)` in widgets_detail.hpp is a MACRO, not an
+`inline` no-op function, because an empty inline function still makes
+its arguments evaluate - and the nodes borrow a label and a value,
+which means the hoisted locals that feed them would still be
+constructed. `((void)0)` at the call site is the only spelling that
+compiles away completely.
+
+The push sits at the COMPOSED widget's fold line - one line before
+`paint(...)` - and NOT inside `<widget>_behavior`. That is a recorded
+deviation from the task's "one node per `<widget>_behavior`": a
+`RowLayout` is only `{WidgetId id; Rect rect;}`, so the behavior half
+carries no label, and half the nodes need one. Putting the push at the
+fold keeps the P0 behavior/draw split contract intact (the behavior
+still draws nothing and stays free of a context it did not have) while
+reaching the label the composed widget does have. The three sites
+whose paint struct is not a `WidgetPaint` (the table row's
+`TableRowPaint`) use the explicit-`SemanticState` overload directly.
+
+`detail::note_semantic` folds a `WidgetPaint` into the state bits a
+screen reader cares about - `focused` from the paint's focus flag,
+`disabled` from `WidgetState::Disabled` - plus an `extra` mask at the
+call site for what the widget knows beyond its paint (`checked`,
+`selected`, `expanded`, `busy`). The composed widget's own state is
+the source of truth in every case: the layer ANNOTATES the behavior,
+it never re-derives it.
+
+### What is published, and what is not
+
+Published (31 sites across 15 files): button, check_box,
+radio_button, toggle_switch (widgets_buttons), collapsing_header and
+selectable (widgets_basic, plus spinner / progress_indeterminate as
+busy progress bars), slider and drag_value (widgets_sliders), tree_item
+(widgets_tree), input_float / input_int as one spin_box role with the
+field's own edit-buffer text as the value (widgets_num_input), tab and the strip's close
+button, panel and the panel region (widgets_panels), scroll_view
+(widgets_scroll), popup / tooltip / dialog (widgets_overlays), menu and
+menu_item (widgets_menus - the item's RAW label, mnemonic ampersands
+and all, since the adapter strips the "&x" spelling itself exactly as
+the draw does), toast (widgets_toasts), combo_box with the chosen
+item's text as the value (widgets_combo), text_input and text_area
+with the live buffer as the value (widgets_text_input /
+widgets_text_editor), table + table_row (widgets_table, the row's name
+its first cell), and chart (widgets_plot).
+
+NOT published: the containers whose children push their own nodes
+(`command_toolbar`, `keymap_editor`, `property_grid`) and the statics
+with no `GuiContext` (`text` / `separator` / `progress` / `status_bar`)
+- those are T13's opt-in `text(GuiContext&, ...)` overload and its
+neighbours, not T7's.
+
+### Borrow rules (the contract a consumer reads)
+
+- `label` and `value` are BORROWED `const char*`s: the widget's own
+  label pointer and its own buffer, valid at least until the next
+  `begin_frame`. A consumer that needs them longer copies.
+- `bounds` is the widget's plain, unclipped layout rect - the same
+  rect layout handed it, NOT the hit-clipped bounds. A consumer that
+  wants what the pointer can reach intersects with the hit clip.
+- One node per widget call per frame is the caller's contract, and it
+  holds because a composed widget runs once per frame. There is no
+  dedup: a scan per push would make the layer quadratic in the row
+  count for a mistake it cannot fix.
+- New `Role` values are additive (append, never renumber): an adapter
+  switches over them with a default that skips what it does not know.
+  Four roles and one state bit are declared and NOT yet published, on
+  purpose: `link` (a navigating row), `status` (the status bar), `label`
+  (T13's opt-in `text(GuiContext&, ...)` overload), `group` (a visual
+  grouping), and `readonly` (a field that shows but takes no keys).
+  They cost nothing - the enum is a value type - and they name the
+  next tasks rather than leaving a future one to renumber.
+
+WHAT THIS LAYER IS NOT: it is not a platform adapter. Windows UIA,
+Android's AccessibilityNodeProvider and AT-SPI are separate platform
+TUs that READ this list and re-publish it (T14). The header is
+deliberately platform-free - value types and one flat list, no COM,
+no JNI, no window - which is what keeps `test_ui_semantics` linkable
+headless and the workspace rule intact.
+
+`libs/ui/tests/test_ui_semantics.cpp` has two halves: the MACHINERY
+cases (the frame table, the lazy allocation, the per-frame reset, the
+512 cap and its overflow flag, the state-bit helpers, the warn-once
+seam) run in EVERY configuration through the public `push_semantic` /
+`semantics` API; the EMISSION cases (a button's node at its own row,
+a check box's `checked` bit, a disabled scope's `disabled` bit, the
+borrowed label, one node per frame) are `#if WS_UI_SEMANTICS`, so
+they compile only in a build configured with the switch - which is
+the same configuration the widget TUs were built in, since the switch
+is build-wide.

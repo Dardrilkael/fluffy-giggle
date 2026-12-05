@@ -19,6 +19,12 @@ Rect begin_scroll_panel(GuiContext& gui, LayoutCursor& layout,
     // The same chrome as begin_panel, before any clip.
     // The chrome through the painter seam, like every surface.
     paint(theme, &WidgetPainters::panel, &panel_draw, bounds, theme);
+    // The region's own node: a scroll view, over the panel's whole bounds
+    // (the viewport is what it shows, and a consumer wanting that
+    // intersects with the hit clip). push_semantic's own guard refuses an
+    // unenabled context, so a non-annotating frame pays one call.
+    WS_GUI_NOTE_SEMANTICS(gui, Role::scroll_view, kInvalidWidgetId, bounds,
+                          label, SemanticState::none);
 
     // The viewport: bounds inset by the padding, clamped empty when the
     // bounds cannot hold it (a backwards rect must not reach r2d). This
