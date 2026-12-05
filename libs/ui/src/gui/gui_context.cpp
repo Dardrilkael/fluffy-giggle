@@ -153,6 +153,12 @@ void GuiContext::begin_frame(const ws::input::InputFrame& input) {
     // frame's widgets re-publish as they run, and a list from a frame
     // that published nothing must not linger as last frame's answer.
     clear_semantics_for_frame();
+    // The debug overlay's ring starts empty with the rest: the frame's
+    // hit-tests re-record as they run, so a ring from a frame that
+    // hit-tested nothing must not linger as last frame's picture of the
+    // screen. One null check when recording was never turned on, which
+    // is the cost of the whole layer being off.
+    clear_debug_ring_for_frame();
     // The Escape claim table starts empty with it, and no widget has
     // spent this frame's Escape yet; end_frame re-publishes the winner
     // every frame, so a win nobody came back to read clears itself (a
@@ -1032,6 +1038,17 @@ HitTest GuiContext::hit_test(WidgetId id, const Rect& rect,
             hit.pointer = part.pointer;  // first slot with a claim sticks
         }
     }
+
+    // The debug overlay's ring (debug_overlay.hpp, T8). One branch, and
+    // with recording off it is a branch that never fires: no store, no
+    // call, no table. With it on, the entry is a few stores into a table
+    // that was allocated once at the first enable - the cost is debug
+    // time only, never steady state. It records AFTER the fold so the
+    // live claims (is_hot/is_active, which hit_test_pointer has just
+    // resolved for this very widget) are readable for the state bits.
+    if (debug_recording_) {
+        note_debug_ring(id, claimable);
+    }
     return hit;
 }
 
@@ -1600,6 +1617,7 @@ void reset_warn_once() {
     detail::flow_overflow_warned = false;
     detail::atom_overflow_warned = false;
     detail::semantic_overflow_warned = false;
+    detail::debug_ring_full_warned = false;
 }
 
 }  // namespace ws::ui::gui

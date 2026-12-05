@@ -38,6 +38,10 @@ libs/ui/
           layout_cursor.hpp, property_grid.hpp, rect.hpp, theme.hpp, theme_color.hpp,
           theme_data.hpp, theme_json.hpp, widgets.hpp, scoped.hpp,
           atoms.hpp (T6: the AtomRow value type + measure_atoms, pure),
+          debug_overlay.hpp (T8: the hit-census ring's value types -
+              DebugRingEntry/DebugRing/DebugRingView - and the one draw
+              entry point; value types, forward-declares GuiContext, no
+              renderer, no platform),
           semantics.hpp (T7: the semantic annotation layer's value types -
               SemanticNode/Role/SemanticState and the 512-node SemanticFrame,
               plus the compile switch; platform-free, no GuiContext)
@@ -55,6 +59,11 @@ libs/ui/
                 widgets_{buttons,basic,jobs,sliders,panels,scroll,overlays,
                          dialogs,menus,toasts,combo,text_input,table,tree,plot}.cpp,
                 widgets_atoms.cpp (T6: AtomRow::push + paint_atoms_at),
+                debug_overlay.cpp (T8: the overlay's out-of-line half -
+                    the four GuiContext bodies (set_debug_recording /
+                    debug_recording / clear_debug_ring_for_frame /
+                    note_debug_ring), the debug_ring view, and
+                    draw_debug_overlay; always compiled in, no switch),
                 semantics.cpp (T7: the annotation layer's out-of-line half -
                     the runtime switch, the push and the per-frame clear;
                     the emission sites in the widget TUs are compile-switched,
@@ -259,6 +268,7 @@ Widget functions hold no state; persistence lives in `GuiContext` side tables.
 - **Scope guards** (`scoped.hpp`): `ScopedLayer`, `ScopedDisabled`, `ScopedPanel`, `ScopedScrollPanel`, `ScopedPopup`, `ScopedTooltip`, `ScopedModal`. Header-only, copy and move deleted, and the overlay guards gate their end on the begin's answer.
 - **Everything is drop-safe headless**, so the whole gui tests without a window.
 - **The semantic annotation layer** (`semantics.hpp`, T7): every widget publishes what it IS onto a flat per-frame list - role, id, bounds, borrowed label, borrowed value, state bits - for a consumer that cannot see the pixels (a screen reader, an automation driver, a test asserting "the dialog offered OK and Cancel"). TWO switches, both off by default: `WS_UI_SEMANTICS` (compile-time, build-wide, OFF) decides whether the EMISSION is compiled in at all (off, every annotation call expands to `((void)0)` - no branch, no store, nothing to measure); `GuiContext::set_semantics_enabled` (runtime) decides whether a context that has it publishes. The storage is lazy (one null `unique_ptr` until the first enable, then one fixed 512-node allocation, never per frame), `push_semantic` returns -1 when off/full and warns once past the cap, and `SemanticView` is a pointer + a count, null-and-zero for an empty frame. `src/gui/CLAUDE.md` carries the full contract (the two switches, the borrow rules, the emission's fold-line placement, the 31 published sites and what is deliberately not published); the platform adapters that re-publish the list are a later task, not T7's.
+- **The debug overlay** (`debug_overlay.hpp`, T8): what the hit-testing actually DID this frame, for the questions the widget set cannot answer by looking at it - "why did the wrong row click", "where is my pointer landing", "what did the clip eat", "which widget has focus" - and the answer the playground's dead "debug overlay" menu item was already asking for (it toggled a bool nothing read). TWO halves, and the split is deliberate: the RING (`GuiContext::debug_ring`) records, and the DRAW (`draw_debug_overlay`, the host's own call) paints. Recording comes from `hit_test` rather than from the widgets because it is the ONE path every widget in the set takes - one call site covers every widget, including a custom one a host composes, instead of forty opt-ins that drift the moment someone adds a widget and forgets. **ONE SWITCH, runtime only**: `GuiContext::set_debug_recording` buys one lazy `unique_ptr<DebugRing>` (null - and the whole path unreachable - until the first enable, so an app that never asks pays one branch per hit_test and one null member) and the draw runs only when the host calls it, which is what holds a shipping app at zero. **No compile switch** (unlike T7): the machinery is always in, gated purely at runtime, because the number that matters is a disabled layer's cost and a runtime bool is the cheapest possible answer to it. Each entry is the id, the claimable rect (the padded bounds intersected with the innermost hit clip - a plain max/min, NOT a clamp, so a row scrolled clear lands with a negative height, the arithmetic form of "no overlap" every claim already tests) and the LIVE hot/active folded over every pointer slot, plus focus (a keyboard fact, not a claim). It draws EDGES only - four ribbons, no face - because an overlay paints over the screen it annotates and must not mask it, at `Layer::toast` so a modal cannot cover the overlay being used to debug it, in the theme's own faces so a skin carries it. NOT recorded: a widget inside a disabled scope never reaches `hit_test` (`state()` short-circuits, the M10 rule), which is correct - the overlay shows what the pointer can reach, and a locked row is not that. The hit-clip and focus rects, not being per-widget, are drawn from GuiContext's live accessors instead. `src/gui/CLAUDE.md` carries the full contract.
 
 ## Public API
 
@@ -323,6 +333,29 @@ ctest --preset debug -R ui
   - What the gate is NOT: a benchmark. It reports counts and block sizes per frame, nothing about time.
 - `test_ui_gui_golden` is the stub-recorded draw log, pinned: one case per de-allocated family (`text_wrapped`'s five lines in order, `tab_bar`'s fixed pitch / wrap path / closable strip, `button_row_flow`'s four cells), each asserting the exact text log plus every rounded and plain quad rect. The numbers were read off the stub and pasted in - nothing is derived from the implementation under test - so T5's `measure.hpp` rebuild (which landed green against it) and T6's `AtomRow` have a byte-level target, not "it looked the same". Every case resets the stub first (its logs clear in place, keeping capacity), so no value in the suite is another case's leftover.
 - `test_ui_measure` is the pure-arithmetic suite for `include/ws/ui/gui/measure.hpp` (T5): the font-or-estimate measure, the greedy wrap walk, the two flow packers. No GuiContext, no layout cursor, no draw, no r2d stub - only the real font bake, the one symbol `measure_text_line` calls into. Its synthetic font advances every ASCII glyph exactly 10 px, so an expected number is arithmetic (`"abcde"` measures 50) and a failure says "the rule broke", not "the font moved".
+- `test_ui_debug_overlay` is the T8 suite, also in two halves, and the COST
+  CONTRACT is the point of the first: recording is OFF by default and owns
+  nothing while off (a null `unique_ptr`, one never-taken branch per
+  hit_test, no allocation for a context that never enables it), the
+  per-frame clear is that same null check, and turning it off FREES the
+  table rather than emptying it. The recording half drives real
+  `GuiContext` frames - "the recording is the part that can lie" - and
+  pins one entry per hit-test in hit_test order, the claimable rect (the
+  padded bounds intersected with the innermost hit clip, so a clipped row
+  records its sliver and a row scrolled clear records nothing drawable),
+  the live hot/active flags folded over every pointer slot, focus as a
+  keyboard fact rather than a claim, and that a widget inside a disabled
+  scope never reaches the ring (`state()` short-circuits before hit_test).
+  The draw half runs against the recording stub: nothing recorded draws
+  nothing (no layer move at all), a recorded row draws four edges and no
+  face, it draws AT Layer::toast while `current_layer()` stays base, and
+  the focus rect draws even with recording off. Two caps degrade loudly
+  rather than silently: past `kMaxDebugRingEntries` (512) the tail is
+  dropped, `overflowed` is set, and one warn rides gui.h's
+  `detail::debug_ring_full_warned` warn-once seam
+  (`reset_warn_once` re-arms it). Its link line is `test_ui_atoms`'s, and
+  like T7 - and unlike nothing else here - it needs NO compile switch at
+  all: the machinery is always compiled in and gated purely at runtime.
 - `test_ui_semantics` is the T7 annotation suite, in two halves. The MACHINERY half runs in EVERY configuration through the public `GuiContext` API (off twice over by default, no allocation for a context that never enables, the node published verbatim, the borrowed value string, the per-frame reset, push order, the 512 cap with its warn-once flag and the seam that re-arms it, the null window over an empty frame, the state-bit helpers); the EMISSION half (`#if WS_UI_SEMANTICS`) drives real widgets and asserts one faithful node each - a button at its own row with its own id and its borrowed label, a check box's `checked` bit, a disabled scope's `disabled` bit, one node per frame across two frames - and the `#else` records why an emission cannot be observed in a default build. Its link line is `test_ui_atoms`'s (the gui archive + the r2d stub + the font bake; no renderer, no platform), and it READS the build-wide `WS_UI_SEMANTICS` flag rather than defining its own - configure a tree with `-DWS_UI_SEMANTICS=ON` to run the emission half.
 - `test_ui_atoms` pins the T6 atom row directly: `measure_atoms`'s arithmetic (marker cuts included), the one-text-atom IDENTITY for all three stock painters on both a fonted and the fontless theme (same text log, same quad log, same rounded log, same last-text origin and color), the shrink rule (exactly one `...`, on the LAST text atom, the first kept whole), the 8-atom capacity clamp, and a multi-atom row's gap reservation and centering. Its placement cases run on the fontless theme because a fontless label is a plain quad the stub records per draw. The refactor itself is netted by `test_ui.cpp`'s `identical(stock, split)` memcmps, `test_ui_gui_golden`, `test_ui_tree` and `test_ui_painters` - those are the proof this moved no pixel.
 - Input tests live in `libs/input/tests/test_input.cpp` (`ctest --preset debug -R input`).

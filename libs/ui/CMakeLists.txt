@@ -348,6 +348,26 @@ if(TARGET test_ui_semantics)
   target_include_directories(test_ui_semantics PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
+# The T8 debug overlay suite. Same link line as test_ui_atoms /
+# test_ui_semantics (the gui archive + the r2d stub + the font bake; no
+# renderer, no window, no platform) - and unlike T7 it needs no compile
+# switch at all: the overlay's machinery is compiled into every
+# configuration behind the runtime switch, which is exactly what lets
+# this suite drive a real frame through GuiContext and assert what hit_test
+# recorded. The DRAW half is asserted through the same recording stub the
+# golden suite uses (an edge per recorded rect, at the toast stratum, and
+# nothing at all when there is nothing to draw).
+ws_add_test(ui_debug_overlay
+  SOURCES tests/test_ui_debug_overlay.cpp
+          tests/ui_gui_r2d_stub.cpp
+          src/text/font.cpp
+          src/text/stb_impl.cpp
+  LINK ws::ui_gui
+  DEPENDS stb)
+if(TARGET test_ui_debug_overlay)
+  target_include_directories(test_ui_debug_overlay PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
 # The P1 font-bake quality suite (the ui-skin plan): the pure-CPU bake
 # + the embedded Inter arrays, nothing else on the link line - no gui
 # archive, no renderer, no window (the same purity class the font half

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ws/input/input.hpp>
+#include <ws/ui/gui/debug_overlay.hpp>
 #include <ws/ui/gui/id_stack.hpp>
 #include <ws/ui/gui/rect.hpp>
 #include <ws/ui/gui/semantics.hpp>
@@ -722,7 +723,47 @@ public:
     // outlives the frame in every real case.
     [[nodiscard]] SemanticView semantics() const;
 
+    // --- the debug overlay ring (debug_overlay.hpp, T8) ---------------------
+    // The recording half of the T8 debug overlay. Everything here is OFF
+    // by default, and the cost of its being off is ONE branch in
+    // hit_test: `debug_recording_` is false, the call is never made, no
+    // store lands and no table exists. Turning it on buys a handful of
+    // stores per widget hit-test per frame into a table that was
+    // allocated once at the first enable - never per frame, never
+    // mid-frame - and drawing it is a separate, explicit host call
+    // (draw_debug_overlay). A shipping app that never asks pays nothing
+    // and shows nothing; a developer who asks sees exactly what the
+    // hit-testing did.
+    //
+    // Turns recording on or off. The table is allocated at the first
+    // enable and FREED when recording goes back off, so a context that
+    // records for a while and stops keeps no table afterwards (the
+    // toggle is a developer's act, not a per-frame one, so the
+    // allocation lands once per recording session and never inside a
+    // frame). Legal anywhere; the ring publishes from the next frame on.
+    void set_debug_recording(bool on);
+    // Whether this context records. Off until set_debug_recording said
+    // otherwise - a context records only when asked.
+    [[nodiscard]] bool debug_recording() const;
+    // This frame's ring, valid from the first hit_test until the next
+    // begin_frame empties it. An empty frame - recording off, or a frame
+    // that hit-tested nothing - is a null pointer and a zero count, the
+    // same window semantics.hpp's SemanticView uses.
+    [[nodiscard]] DebugRingView debug_ring() const;
+
 private:
+    // Empties this frame's ring. Called from begin_frame beside every
+    // other table's reset; out of line in src/gui/debug_overlay.cpp.
+    void clear_debug_ring_for_frame();
+    // Records one hit_test in the ring. Called from hit_test behind the
+    // `debug_recording_` branch, so an off context never reaches it.
+    // Resolves the three live states (hot / active / focused) through
+    // the public accessors rather than through the fold's data, so the
+    // entry means the same thing wherever it was recorded from; warns
+    // ONCE per process through gui.h's seam and sets the ring's
+    // `overflowed` when the table is full. Out of line in
+    // src/gui/debug_overlay.cpp.
+    void note_debug_ring(WidgetId id, const Rect& claimable);
     // Empties this frame's node list. Called from begin_frame beside
     // every other table's reset; out of line in src/gui/semantics.cpp.
     void clear_semantics_for_frame();
@@ -1053,6 +1094,16 @@ private:
     // no table at all, and begin_frame's clear is one null check.
     std::unique_ptr<SemanticFrame> semantics_;
     bool semantics_enabled_ = false;
+
+    // --- the debug overlay ring (T8) ---
+    // Off by default twice over (debug_overlay.hpp spells the switch):
+    // this is the storage half, compiled in every build so the machinery
+    // is testable without a reconfigure. Null until the first
+    // set_debug_recording(true) and freed when it goes back off - a
+    // context that never records owns no table, and the recording site
+    // in hit_test is one branch that reads this flag.
+    std::unique_ptr<DebugRing> debug_ring_;
+    bool debug_recording_ = false;
 };
 
 // The gui's once-per-process warns (id/panel stack overflow, census

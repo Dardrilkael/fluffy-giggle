@@ -19,5 +19,6 @@ extern bool tab_overflow_warned;    // defined in widgets_panels.cpp
 extern bool flow_overflow_warned;   // defined in widgets_buttons.cpp
 extern bool atom_overflow_warned;   // defined in widgets_atoms.cpp
 extern bool semantic_overflow_warned;  // defined in semantics.cpp
+extern bool debug_ring_full_warned;  // defined in debug_overlay.cpp
 
 }  // namespace ws::ui::gui::detail

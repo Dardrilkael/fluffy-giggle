@@ -12,6 +12,16 @@
 - widgets_buttons.cpp: button, checkbox, radio, toggle_switch
 - widgets_basic.cpp: collapsing_header, selectable, text, separator, progress,
   spinner, progress_indeterminate, status_bar (+ fit_text)
+- debug_overlay.cpp: the T8 overlay's out-of-line half - the four
+  GuiContext bodies (set_debug_recording / debug_recording /
+  clear_debug_ring_for_frame / note_debug_ring), debug_ring's view, and
+  draw_debug_overlay. NOTHING here is macro-gated and nothing runs unless
+  asked: the four bodies are reachable only through the public switch and
+  the per-frame clear, the draw only through its own call site. The
+  detail::debug_ring_full_warned flag lives OUTSIDE this file's anonymous
+  namespace - it is gui.h's detail seam reset_warn_once re-arms, the
+  contract every other gui warn rides. The value types and the public
+  entry point are in include/ws/ui/gui/debug_overlay.hpp
 - widgets_atoms.cpp: the atom row's out-of-line halves (T6) - AtomRow::push
   (the 8-atom clamp, warn-once) and paint_atoms_at, the one walk every
   `*_draw_atoms` entry point ends at. Neither is a widget; the public
@@ -517,3 +527,122 @@ borrowed label, one node per frame) are `#if WS_UI_SEMANTICS`, so
 they compile only in a build configured with the switch - which is
 the same configuration the widget TUs were built in, since the switch
 is build-wide.
+
+## debug_overlay.hpp: the hit census (T8)
+
+What the hit-testing actually DID this frame, drawn over everything so
+a developer can see it while the app runs. It exists for the questions
+the widget set cannot answer by looking at it - "why did the wrong row
+click", "where is my pointer actually landing", "what did the clip
+eat", "which widget has focus" - and it is the answer the playground's
+dead "debug overlay" menu item was already asking for (it toggled a bool
+nothing read; the View menu's check now drives the real switch, and
+main.cpp draws the overlay at the toast stratum beside draw_toasts).
+
+**TWO HALVES, and the split is deliberate.**
+
+- The RING (`GuiContext::debug_ring`, `DebugRingView`) records what
+  hit_test did: one entry per widget hit-test per frame, in hit-test
+  order. It is OFF by default behind `set_debug_recording`; off, the
+  recording path is one branch that is never taken and the context
+  owns no table at all - the same lazy-storage rule semantics.hpp
+  rides, because the same rule applies: a table a normal app never
+  looks at must not cost it. The table is a fixed 512-entry block
+  bought ONCE at the first enable, so turning the overlay on does not
+  make the frame a load-bearing allocator either.
+- The DRAW (`draw_debug_overlay`) paints the recorded frame, and runs
+  only when the host calls it. That call is what holds a shipping app
+  at zero: no recording, no call, nothing on screen.
+
+**THE COST CONTRACT, and it is the point of the task.** "Recording in
+hit_test is a few stores per widget. It's off by default, and the
+overlay only draws when you turn it on, so cost applies only while
+debugging." Each clause is pinned by `test_ui_debug_overlay.cpp`, as
+observable state rather than as a promise:
+
+- "a few stores per widget" - the recording branch writes an id, a
+  rect and three bools and nothing else; no lookup, no formatting,
+  no allocation.
+- "off by default" - a fresh context records nothing, owns nothing
+  (`debug_ring_.entries == nullptr`), and the ring view is null.
+- "cost applies only while debugging" - the per-frame clear
+  (`clear_debug_ring_for_frame`, called from begin_frame) is ONE NULL
+  CHECK when off, and `note_debug_ring` is one null check on top.
+- "the overlay only draws when you turn it on" - with the ring empty
+  and no focus and no clip, `draw_debug_overlay` returns BEFORE it
+  moves the layer: no lines, no quads, no `layer_sets`, nothing.
+- turning it back OFF frees the table (`debug_ring_.reset()`), rather
+  than leaving a 512-entry block alive for a view nobody asks for.
+- the focus and clip facts are NOT behind the switch - they cost the
+  host nothing to ask for, so `draw_debug_overlay` paints them even
+  with recording off (and then draws nothing at all if there is
+  neither).
+
+**WHY hit_test, and not the widgets.** hit_test is the ONE path every
+widget in the set takes, so recording there covers every widget - and
+any custom widget a host composes - with one call site, instead of
+forty opt-ins that drift the moment someone adds a widget and forgets.
+The three live states are resolved through the public accessors
+(`is_hot`/`is_active`) over EVERY pointer slot, because "any finger
+holds one" is the question an overlay is asked; a two-finger frame
+must not show whichever finger happened to land in slot zero.
+`focused` is not a claim at all - it is the keyboard's resting hot,
+carried across frames.
+
+**WHAT IS RECORDED, and what is not.** The entry carries the rect its
+claims ran against - the padded bounds intersected with the innermost
+hit clip, which is the question an overlay is usually asked. One thing
+to know walking it: `intersect_rects` is a plain max/min, NOT a clamp,
+so a row scrolled entirely clear of its viewport lands in the ring
+with a NEGATIVE height - the arithmetic form of "no overlap" that
+every claim tests and the draw guards on. Test the area, not one axis.
+A widget inside a disabled scope is NOT recorded: it never reaches
+hit_test (`state()` short-circuits before it, the M10 rule that a
+locked widget claims nothing). That is correct rather than
+incomplete - the overlay shows what the pointer can reach, and a
+disabled row is not that. The hit-clip and focus rects are not
+per-widget, so they are drawn from GuiContext's live accessors
+(`current_hit_clip`, `focused_bounds`) instead of from the ring.
+
+**THE DRAW.** Four ribbons per rect through `r2d::draw_line`, with NO
+face colour - `r2d::draw_rounded_outline` is a pair whose inner quad
+masks the middle in the surface colour, and an overlay draws over
+whatever is already there; masking each widget's middle would erase the
+screen it is annotating. The rect snaps first (the stock painters'
+alignment): a fractional row must not smear its box across a pixel
+boundary. Colour priority is the same transient-first order the widget
+faces use - active, then focused, then hot, then idle - so the loudest
+state a row is in is the colour it wears, and the palette is the
+theme's own faces so a skin carries the overlay rather than the
+overlay inventing colours a skin cannot correct. It draws at
+`Layer::toast` through `gui.begin_layer`/`end_layer`, so it
+participates in the one layer concept instead of sorting by hand and a
+modal cannot cover it; because `end_layer` restores the enclosing
+stratum, the honest reading of where it drew is the stub's MAX layer,
+not its last. No text: formatting an id would allocate, and the
+theme's font may be null.
+
+**THE CAP degrades loudly, not silently.** Past 512 the tail is
+dropped, `DebugRing::overflowed` is set, and one warn rides gui.h's
+`detail::debug_ring_full_warned` seam (reset_warn_once re-arms it).
+Growing the table would put an allocation back inside the debug path,
+which is the one thing the fixed capacity exists to prevent; a
+512-widget frame loses the tail of the picture rather than the frame.
+
+**WHERE IT RUNS IN AN APP.** At the toast stratum, AFTER the panels
+have hit-tested and BEFORE `end_frame` - the census is only complete
+once every widget has run, which is a whole-frame fact, not a panel
+one. The recording switch has to be set at the START of the frame:
+`note_debug_ring` is a guarded branch on a pointer the switch buys, so
+enabling after the fact would record nothing, and disabling mid-frame
+would free the table the entries point into. main.cpp does exactly
+that ordering, with the reasons recorded at the call site.
+
+**PLATFORM-FREE by construction** - the header includes only
+id_stack.hpp, rect.hpp and theme.hpp and forward-declares
+GuiContext, so `test_ui_debug_overlay` links headless like every gui
+suite and the workspace rule is untouched. No COMPILE switch either
+(unlike T7's build-wide `WS_UI_SEMANTICS`): the number that matters
+here is a disabled layer's cost, a runtime bool is the cheapest
+possible answer, and there is no emission to strip - the whole layer
+is one call site the host already owns.

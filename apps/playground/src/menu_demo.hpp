@@ -31,6 +31,14 @@ public:
     // follow-up - the push/fired round trip in two lines of app code.
     void toast_fired(int slot);
 
+    // The view menu's "debug overlay" check, wired to the real thing
+    // (ws::ui::gui's T8 hit-test overlay). The DEMO owns the switch and
+    // main.cpp owns the DRAW, the same split draw_toasts rides: the
+    // overlay has to run after every panel has hit-tested, which is a
+    // whole-frame fact, not a panel one.
+    [[nodiscard]] bool debug_overlay() const { return debug_overlay_; }
+    void set_debug_overlay(bool on) { debug_overlay_ = on; }
+
 private:
     // All caller-owned, per the contracts: the menus only report.
     int bar_open_ = -1;        // menu_bar's open menu index
@@ -38,7 +46,7 @@ private:
     bool dialog_open_ = false;
     // The view menu's display state (the menu fires; the app flips).
     bool view_grid_ = true;
-    bool view_debug_ = false;
+    bool debug_overlay_ = false;  // T8: the hit-test overlay's switch
     int detail_ = 1;           // the radio trio's selection
     // The context menu's display state.
     bool ctx_snap_ = true;

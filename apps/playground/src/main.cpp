@@ -13,6 +13,7 @@
 #include <ws/ui/app.hpp>
 #include <ws/input/event.hpp>
 #include <ws/ui/gui/gui_context.hpp>
+#include <ws/ui/gui/debug_overlay.hpp>
 #include <ws/ui/gui/layout_cursor.hpp>
 #include <ws/ui/gui/theme.hpp>
 #include <ws/ui/gui/widgets.hpp>
@@ -280,6 +281,16 @@ void PlaygroundApp::on_update() {
 
     gui_.begin_frame(ws::input::frame_input());
 
+    // The T8 hit census's switch, driven by the View menu's "debug
+    // overlay" check. It has to be set HERE, before the panels hit-test:
+    // note_debug_ring is a guarded branch on a pointer the switch buys,
+    // so a frame enabled after the fact would record nothing, and a frame
+    // disabled mid-way would free the table the entries point into. Off
+    // (the default), this is a store of false into a bool that is already
+    // false and the per-frame clear is one null check. The DRAW, which
+    // needs the census complete, lives at the toast stratum below.
+    gui_.set_debug_recording(menu_.debug_overlay());
+
     // Gui block: panels first so draw_panel can publish net_.panel_bounds()
     // for the layout query below.
     r2d::begin();
@@ -296,6 +307,19 @@ void PlaygroundApp::on_update() {
         gui_, chrome_, menu_.toasts(), 156.0f * ui_scale_);
     if (toast_fired >= 0) {
         menu_.toast_fired(toast_fired);
+    }
+    // The T8 debug overlay, at the same toast stratum and for the same
+    // reason it is HERE and not inside a panel: the census has to be
+    // complete, and it only is once every panel has hit-tested this
+    // frame. Off (the default until the View menu's "debug overlay" check
+    // is ticked) the draw is one empty-ring check and nothing else, so a
+    // shipping app pays no pixels for a layer it never turns on. It runs
+    // BEFORE end_frame, which is the only half of the pulse it needs:
+    // the entries' rects and the live hot/active flags are settled as the
+    // widgets hit-test, and end_frame - not the draw - resolves the click
+    // publications the overlay never looks at.
+    if (menu_.debug_overlay()) {
+        ws::ui::gui::draw_debug_overlay(gui_, chrome_);
     }
     r2d::end();
     r2d::set_layer(0);

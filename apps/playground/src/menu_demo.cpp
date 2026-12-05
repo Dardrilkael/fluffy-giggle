@@ -86,7 +86,7 @@ void MenuDemo::draw_panel(ws::ui::gui::GuiContext& gui,
         {.label = "grid lines", .kind = gui_ns::MenuItemKind::check,
          .checked = view_grid_},
         {.label = "debug overlay", .kind = gui_ns::MenuItemKind::check,
-         .checked = view_debug_},
+         .checked = debug_overlay_},
         {.kind = gui_ns::MenuItemKind::separator},
         {.label = "low detail", .kind = gui_ns::MenuItemKind::radio,
          .checked = detail_ == 0},
@@ -138,7 +138,10 @@ void MenuDemo::draw_panel(ws::ui::gui::GuiContext& gui,
         } else if (ev.item == &view_items[0]) {
             view_grid_ = !view_grid_;
         } else if (ev.item == &view_items[1]) {
-            view_debug_ = !view_debug_;
+            // The dead check becomes live: the demo flags the switch and
+            // main.cpp feeds it to ws::ui::gui's T8 recording switch and
+            // draws the overlay once a frame, beside draw_toasts.
+            debug_overlay_ = !debug_overlay_;
         } else if (ev.item >= &view_items[3] && ev.item <= &view_items[5]) {
             detail_ = static_cast<int>(ev.item - &view_items[3]);
         }
