@@ -216,6 +216,23 @@ if(TARGET test_ui_canvas)
   target_include_directories(test_ui_canvas PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
+# The T5 measure suite: include/ws/ui/gui/measure.hpp - the pure arithmetic
+# tab_bar's wrap path, button_row_flow's packing pass, text_wrapped's word
+# walk, fit_text's truncation measure and the menus' label advance were
+# rebuilt on. No GuiContext, no draw, no stub: it needs only the real font
+# bake (the one symbol measure_text_line calls into) and the theme header,
+# so the r2d stub is not even linked. Same purity class as test_ui_gui -
+# no Vulkan, no GLFW on the link line.
+ws_add_test(ui_measure
+  SOURCES tests/test_ui_measure.cpp
+          src/text/font.cpp
+          src/text/stb_impl.cpp
+  LINK ws::ui_gui
+  DEPENDS stb)
+if(TARGET test_ui_measure)
+  target_include_directories(test_ui_measure PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
 # The stage-16 grid suite: the x5 level ladder, the no-pop fade
 # contract, the index math at fractional centers/zooms, the mark cap
 # and the pixel-snapped draw - the gui archive + the r2d stub, the

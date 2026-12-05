@@ -161,12 +161,73 @@ The measure all of them share is `Font::measure_text(std::string_view)`
 byte past the view's end, and the unbounded 1-arg form forwards to it
 with a null bound so the two spellings cannot drift. A label cut by
 `label_display` is a slice of the caller's buffer, so it measures in
-place - no `std::string` per label per frame.
+place - no `std::string` per label per frame. T5 collected that one
+spelling (plus the wrap walk and the flow packings) into
+`include/ws/ui/gui/measure.hpp`; see below.
 
 `libs/ui/tests/test_ui_gui_golden.cpp` pins what these three draw
 (stub-recorded text, rounded quads, plain quads and lines, read off the
 stub after T3), so a later rewrite (T5's measure.hpp, T6's AtomRow) has a
 byte-exact target instead of "it looked the same".
+
+## measure.hpp: the shared measurement layer (T5)
+
+`include/ws/ui/gui/measure.hpp` is the pure arithmetic the
+layout-bearing widgets share. Before T5 the same rules were spelled
+four times over: the font-or-per-byte measure appeared inline in
+tab_bar's wrap path, in text_wrapped's walk, in fit_text's truncation
+pass and in the menus' `text_advance`; the greedy word walk was
+text_wrapped's private copy; and the two flow packings were private to
+button_row_flow and tab_bar. Four spellings of one rule is four places
+it can drift, and these are the rules a golden test only catches after
+the pixels have moved.
+
+What lives there, and who now walks it:
+
+- `measure_text_line(std::string_view, const ChromeTheme&)` - the
+  advance of one line: the theme font's honest measure, or the v1
+  per-BYTE estimate when the theme has no font (an empty view measures
+  0 either way, and a fontless theme never enters the font). All five
+  former spellings route through it: tab_bar's floors,
+  text_wrapped's fit test, fit_text's whole-display and per-prefix
+  truncation measures, and menus' `text_advance` (whose null guard
+  stays at the call site - a C string can be null, a view cannot be).
+- `count_wrapped_lines` / `each_wrapped_line` - the greedy word walk
+  as a count and as a VISITOR. The visitor is what keeps the no-break-list rule:
+  text_wrapped counts and draws in ONE walk now (the
+  caller reads the count back after it returns, so the old two-pass
+  shape bought nothing over passing a drawing visitor), and the count
+  it hands back is the number of times the visitor was called - the
+  same walk, two answers, so they cannot disagree.
+- `plan_flow` (uniform floors: `per_line`, `lines`, `each_on_line`)
+  and `plan_wrap` (variable floors: the `opens_line` bits, `lines`,
+  `widest`, `pitch`) - button_row_flow and tab_bar's wrap path.
+  **Two packers, not one**: the button row is uniform, so its breaks
+  come from a closed form; the tab strip's floors are each tab's own
+  label measure, so its breaks come from a greedy walk. A mode flag
+  would lie about the arithmetic, and the closed form is not safely
+  replacable by the walk either - see the note in the header.
+
+ARITHMETIC IS FROZEN, deliberately, and `test_ui_gui_golden.cpp` is
+the arbiter: float addition is not associative, so the same sum in
+another order can differ in the last bit, and the last bit is a pixel.
+`plan_flow`'s doc comment records why its closed form stays even
+though the greedy walk reaches the same answer algebraically.
+
+Where a family's call shape was private it stays private:
+`button_row_flow` still reserves every cell's rect before it draws any
+button (the cursor's line bookkeeping needs the whole grid up front),
+and tab_bar's cap still lives INSIDE its `if (wrap)` branch - the
+fixed-pitch path packs nothing, so it stays unbounded.
+
+`libs/ui/tests/test_ui_measure.cpp` tests the header as the pure
+arithmetic it is: no GuiContext, no layout cursor, no draw, no r2d
+stub - just the real font bake, the one symbol `measure_text_line`
+calls into. Its expectations use a synthetic 10-px-per-glyph font so
+an expected number is arithmetic (a 5-character label measures 50),
+and one case pins the exact arithmetic the three families carry
+individually (the button floor, the closable tab floor, the wrap's
+budget-to-lines mapping).
 
 ## The persistent-state slot lookup (T4: measured, then built)
 

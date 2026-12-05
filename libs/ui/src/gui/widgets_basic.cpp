@@ -102,15 +102,12 @@ LabelFit fit_text(const char* label, float max_width,
         text = scratch;
     }
 
-    // The advance of the display as it stands: the font's measure, or
-    // (fontless) the estimate - per byte, the v1 bar's arithmetic.
-    const auto measure = [&](const char* s, std::size_t bytes) {
-        if (theme.font != nullptr) {
-            return theme.font->measure_text(s);
-        }
-        return static_cast<float>(bytes) * theme.label_char_width;
-    };
-    const float whole = measure(text, display.size());
+    // The advance of the display as it stands: measure.hpp's own
+    // measure - the font's glyph advance, or (fontless) the per-byte
+    // estimate the v1 bars size from. Both candidates are the caller's
+    // own bytes (the label or the scratch), so they measure in place.
+    const float whole =
+        measure_text_line(std::string_view(text, display.size()), theme);
     if (max_width < 0.0f || whole <= max_width) {
         return {text, whole};  // fits (or nobody asked for a width)
     }
@@ -139,7 +136,8 @@ LabelFit fit_text(const char* label, float max_width,
         scratch[k + 1] = '.';
         scratch[k + 2] = '.';
         scratch[k + 3] = '\0';
-        const float advance = measure(scratch, k + 3);
+        const float advance =
+            measure_text_line(std::string_view(scratch, k + 3), theme);
         if (advance > 0.0f && advance <= max_width) {
             return {scratch, advance};
         }
@@ -317,15 +315,15 @@ void text(LayoutCursor& layout, const ChromeTheme& theme,
 
 int text_wrapped(LayoutCursor& layout, const ChromeTheme& theme,
                  const char* label, float width) {
-    // The truncation-free face of text(): the word wrap. The breaks
-    // are computed first (the flow needs the count before it reserves
-    // anything), then one line-height row per line draws its slice
-    // through the same draw_label every body row uses. Breaks land at
-    // spaces only; a hard '\n' always breaks; a word wider than the
-    // whole width rides its own line whole rather than splitting
-    // mid-word - THE rule this widget exists to keep. Fontless: the
-    // estimate's arithmetic (per byte, label_char_width) walks the
-    // same ladder, so the flow reserves honest room either way.
+    // The truncation-free face of text(): the word wrap. One
+    // line-height row per line, each drawing its slice through the same
+    // draw_label every body row uses, and the line count handed back to
+    // the caller out of the same walk. Breaks land at spaces only; a
+    // hard '\n' always breaks; a word wider than the whole width rides
+    // its own line whole rather than splitting mid-word - THE rule this
+    // widget exists to keep. Fontless: the estimate's arithmetic (per
+    // byte, label_char_width) walks the same ladder, so the flow
+    // reserves honest room either way.
     if (label == nullptr || *label == '\0') {
         return 0;
     }
@@ -336,113 +334,47 @@ int text_wrapped(LayoutCursor& layout, const ChromeTheme& theme,
                                  theme.font->line_height() > 0.0f
                              ? theme.font->line_height() + 2.0f
                              : theme.control_height;
-    // The measure the wrap walks: the font's honest advance, or the
-    // fontless per-byte estimate. Both take a VIEW - the font's own
-    // string_view overload measures a slice of this label in place, so
-    // a word's fit test copies nothing.
-    const auto measure_view = [&](std::string_view s) {
-        if (s.empty()) {
-            return 0.0f;
-        }
-        if (theme.font == nullptr) {
-            return static_cast<float>(s.size()) * theme.label_char_width;
-        }
-        return theme.font->measure_text(s);
-    };
-
     // The wrap, greedy: walk to the next WORD (spaces and newlines
     // never stall the walk - a space between words is consumed by the
     // next word's advance), keep the word when the joined run still
     // fits, flush at '\n' or when the next word would overflow. A word
     // that starts a line ALWAYS rides (`scan == line_begin`: a word
     // wider than the whole line stands alone, whole - never split
-    // mid-word).
+    // mid-word). That walk now lives in measure.hpp
+    // (each_wrapped_line), one spelling for every wrapped label, and its
+    // fit test rides measure.hpp's own measure over a VIEW - the
+    // label_display cut is a slice of this label, so a word's fit test
+    // copies nothing.
     //
-    // TWO PASSES, one walk each. The flow needs every line's row
-    // reserved before the first draw, and reserving means knowing the
-    // breaks; holding the breaks would mean a vector (one heap block
-    // per frame per label). So the walk runs twice off the very same
-    // code: pass 0 counts the flushes, pass 1 draws them in the same
-    // order. `drawing` is the only difference, it is false for the
-    // whole of pass 0, and nothing about the walk itself branches on
-    // it - so the two passes cannot disagree, and the count is exact
-    // for any label, however many lines it wraps into. Pass 0 calls
-    // the measure the same number of times pass 1 would have: the fit
-    // tests are the only work, and they are cheap (advance sums, no
-    // allocation either way).
-    int drawn = 0;
-    for (int pass = 0; pass < 2; ++pass) {
-        const bool drawing = pass != 0;
-        const std::string_view rest(label);
-        std::size_t line_begin = 0;
-        std::size_t scan = 0;  // the walk's position (a word start or a break)
-        // One line, either way: in pass 0 it only counts (nothing is
-        // drawn, so the stub records nothing and the cursor never
-        // moves); in pass 1 it reserves the line's row and paints the
-        // slice through the same draw_label every body row uses.
-        const auto emit = [&](std::size_t begin, std::size_t len) {
-            if (!drawing) {
-                ++drawn;  // pass 0: the count is the answer
-                return;
-            }
-            char buf[kLabelScratchBytes];
-            const std::size_t n = std::min(len, kLabelScratchBytes - 1);
-            std::memcpy(buf, rest.data() + begin, n);
-            buf[n] = '\0';
-            const Rect rect = layout.next(max_w, line_h);
-            // draw_label handles both faces: the font's glyphs at the
-            // snapped line top, or the fontless bar at the fitted
-            // advance (which a fontless theme answers per byte - the
-            // same estimate the wrap itself walked, so bar width and
-            // reserved row agree).
-            const LabelFit fit = fit_text(buf, -1.0f, theme, buf, sizeof(buf));
-            draw_label(rect.x, rect.y, rect.height, fit, theme.text, theme);
-            // NOT incremented: pass 0 already counted this line, and
-            // the count and the drawn set are the same lines in the
-            // same order - the walk guarantees it.
-        };
-        while (scan < rest.size()) {
-            if (rest[scan] == '\n') {
-                // A hard break: flush the standing line (maybe empty),
-                // the next line starts past the newline.
-                emit(line_begin, scan - line_begin);
-                line_begin = ++scan;
-                continue;
-            }
-            if (rest[scan] == ' ') {
-                // A separator: advance (the space stays INSIDE the
-                // joined run - substr spans it - and never begins a
-                // word's scan).
-                ++scan;
-                continue;
-            }
-            // A word at `scan`: its end (the next space or newline).
-            std::size_t word_end = scan;
-            while (word_end < rest.size() && rest[word_end] != ' ' &&
-                   rest[word_end] != '\n') {
-                ++word_end;
-            }
-            const std::string_view joined =
-                rest.substr(line_begin, word_end - line_begin);
-            const bool fits = scan == line_begin ||
-                              measure_view(joined) <= max_w;
-            if (fits) {
-                scan = word_end;  // keep the word
-                continue;
-            }
-            // The next word would overflow: flush the standing line,
-            // the new one starts at THIS word (the space it rode on
-            // stays out of the flush - the cut is before it).
-            emit(line_begin, scan - line_begin);
-            line_begin = scan;
-        }
-        // The tail: whatever stands after the last break, even just a
-        // lone word (an empty tail means the text ENDED on a '\n').
-        if (line_begin < rest.size()) {
-            emit(line_begin, rest.size() - line_begin);
-        }
-    }
-    return drawn;
+    // ONE walk, counting as it draws. The caller reads the line count
+    // back AFTER this returns, so there is nothing the count buys that
+    // the walk cannot hand over on its way out - and holding the breaks
+    // to count them first would mean a vector (one heap block per label
+    // per frame), which is exactly the allocation T3 removed. The walk
+    // is measure.hpp's (each_wrapped_line) and its fit test rides
+    // measure.hpp's own measure over a VIEW - the label_display cut is
+    // a slice of this label, so a word's fit test copies nothing.
+    const std::string_view rest(label);
+    // One line's pixels: its slice copied into the scratch, its row
+    // reserved from the flow, its label fitted and drawn through the
+    // same draw_label every body row uses.
+    const auto emit = [&](std::size_t begin, std::size_t len) {
+        char buf[kLabelScratchBytes];
+        const std::size_t n = std::min(len, kLabelScratchBytes - 1);
+        std::memcpy(buf, rest.data() + begin, n);
+        buf[n] = '\0';
+        const Rect rect = layout.next(max_w, line_h);
+        // draw_label handles both faces: the font's glyphs at the
+        // snapped line top, or the fontless bar at the fitted
+        // advance (which a fontless theme answers per byte - the
+        // same estimate the wrap itself walked, so bar width and
+        // reserved row agree).
+        const LabelFit fit = fit_text(buf, -1.0f, theme, buf, sizeof(buf));
+        draw_label(rect.x, rect.y, rect.height, fit, theme.text, theme);
+    };
+    // The count and the drawn lines are the one walk: the visitor is
+    // called once per line, in draw order, and returns how many.
+    return each_wrapped_line(rest, max_w, theme, emit);
 }
 
 void heading(LayoutCursor& layout, const ChromeTheme& theme,

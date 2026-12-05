@@ -7,9 +7,10 @@
 // never under include/ - and inline, so the one spelling links from
 // every family TU.
 
-#include <ws/ui/gui/widgets.hpp>
+#include <ws/ui/gui/measure.hpp>
 #include <ws/ui/gui/painters.hpp>
 #include <ws/ui/gui/strings.hpp>
+#include <ws/ui/gui/widgets.hpp>
 
 #include <ws/ui/renderer2d.hpp>
 

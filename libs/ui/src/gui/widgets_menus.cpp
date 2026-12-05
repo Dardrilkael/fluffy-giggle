@@ -162,17 +162,15 @@ int next_walkable(const MenuLevel& level, int from, int step) {
     return -1;  // a list of nothing-but-dead rows
 }
 
-// The advance of `text` in the theme's own terms: the font's measure,
-// or (fontless) the v1 per-byte estimate - the same measure fit_text
-// sizes by.
+// The advance of `text` in the theme's own terms: measure.hpp's own
+// measure - the font's glyph advance, or (fontless) the v1 per-byte
+// estimate - the same measure fit_text sizes by. The null guard stays
+// here (a C string can be null, a view cannot be) and does nothing else.
 float text_advance(const char* text, const ChromeTheme& theme) {
-    if (text == nullptr || text[0] == '\0') {
+    if (text == nullptr) {
         return 0.0f;
     }
-    if (theme.font != nullptr) {
-        return theme.font->measure_text(text);
-    }
-    return static_cast<float>(std::strlen(text)) * theme.label_char_width;
+    return measure_text_line(std::string_view(text), theme);
 }
 
 // The '&' mnemonic spelling, parsed: the stripped text (always built

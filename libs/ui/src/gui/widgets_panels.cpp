@@ -98,44 +98,26 @@ bool tab_bar(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
             const char* tab_label = tabs != nullptr ? tabs[i] : nullptr;
             const std::string_view display =
                 label_display(tab_label != nullptr ? tab_label : "");
-            // The view form of the measure - the label_display cut is a
-            // slice of the caller's buffer, measured in place: no
-            // std::string per tab per frame.
-            const float advance =
-                display.empty() || theme.font == nullptr
-                    ? static_cast<float>(display.size()) *
-                          theme.label_char_width
-                    : theme.font->measure_text(display);
-            // The floor: the label whole, the face's side air, and
-            // (a closable strip) the x's own reserved corner.
-            floors[i] = advance + 2.0f * theme.padding +
+            // The floor: the label whole (measure.hpp's measure - the
+            // font's advance or the fontless per-byte estimate, over the
+            // label_display cut in place, no std::string per tab per
+            // frame), the face's side air, and (a closable strip) the
+            // x's own reserved corner.
+            floors[i] = measure_text_line(display, theme) +
+                        2.0f * theme.padding +
                         (closed != nullptr ? theme.padding + 12.0f : 0.0f);
         }
-        // The greedy line packing: keep taking tabs while the line's
-        // total (floors + inter-tab spacing) stays within the line.
-        // The FIRST tab always rides (a tab wider than the whole line
-        // rides it alone, whole).
-        float used = 0.0f;
-        int on_line = 0;
-        for (int i = 0; i < count; ++i) {
-            const float w = floors[i];
-            if (on_line > 0 && used + theme.spacing + w > avail) {
-                opens_line |= 1u << static_cast<std::uint32_t>(i);
-                on_line = 0;
-                used = 0.0f;
-            }
-            used += on_line > 0 ? theme.spacing + w : w;
-            ++on_line;
-        }
-        // The pitch: the widest tab's floor across ALL lines (one
-        // pitch reads as one strip - mixed pitches would look like a
-        // broken row), capped by what a line can hold. A single tab
-        // takes the whole line.
-        float widest = 0.0f;
-        for (int i = 0; i < count; ++i) {
-            widest = std::max(widest, floors[i]);
-        }
-        per_tab_w = count > 0 ? std::min(widest, avail) : 0.0f;
+        // The packing: measure.hpp's greedy walk over those floors (keep
+        // taking tabs while the line's total stays within it; the FIRST
+        // tab always rides, so a tab wider than the whole line rides it
+        // alone, whole). It answers the per-tab line membership as the
+        // opens_line bits the trailing rewind below reads, and the pitch
+        // - the widest floor across ALL lines, capped by what a line can
+        // hold (one pitch reads as one strip; mixed pitches would look
+        // like a broken row).
+        const WrapPlan plan = plan_wrap(floors, count, theme.spacing, avail);
+        opens_line = plan.opens_line;
+        per_tab_w = plan.pitch;
     }
     const float tab_w = std::max(per_tab_w, 0.0f);  // like button: no
                                                     // mirrored quads

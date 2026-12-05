@@ -58,8 +58,8 @@ struct LabelFit {
 // boundary (the cut backs up over UTF-8 continuation bytes), ending in
 // ASCII "..." when anything was cut. A negative max_width skips the
 // width pass (marker-cut only - the spelling for a caller sizing a row
-// to its label). Measures through the theme font when one is set -
-// prefix by prefix, the honest glyph advances - or by
+// to its label). Measures through measure_text_line (measure.hpp): the
+// theme font's honest glyph advance prefix by prefix when one is set, or
 // theme.label_char_width per BYTE when it is not (the v1 bar's
 // arithmetic, so a multi-byte glyph costs more than one character's
 // worth). `scratch` (with its byte count) bounds the copy; it is

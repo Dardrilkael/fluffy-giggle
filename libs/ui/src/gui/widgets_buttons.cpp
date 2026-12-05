@@ -68,12 +68,15 @@ int button_row_flow(GuiContext& gui, LayoutCursor& layout,
     }
     const float avail = std::max(0.0f, layout.remaining_width());
     const float floor_w = std::max(8.0f, min_width);
-    // How many floor-width buttons fit: avail / (n buttons + n-1
-    // gaps). Solve for the largest n: n*floor + (n-1)*spacing <=
-    // avail -> n <= (avail + spacing) / (floor + spacing).
-    const int per_line = std::clamp(
-        static_cast<int>((avail + theme.spacing) / (floor_w + theme.spacing)),
-        1, count);
+    // How many floor-width buttons fit on the FIRST line: the closed form
+    // measure.hpp keeps - the largest n whose n floors and n-1 gaps fit
+    // inside avail is n <= (avail + spacing) / (floor + spacing), so
+    // per_line is that quotient truncated and clamped. Each packed line
+    // shares its width equally among its buttons, so a full line has no
+    // ragged right edge; the LAST cell on a line never shrinks below the
+    // floor (equal split of >= floor*count is >= floor).
+    const FlowPlan plan = plan_flow(avail, theme.spacing, floor_w, count);
+    const int per_line = plan.per_line;
 
     // The cells' rects, line by line, BEFORE any button draws: the row
     // must reserve every line up front (same_line rewinds between
@@ -85,13 +88,11 @@ int button_row_flow(GuiContext& gui, LayoutCursor& layout,
     std::array<Rect, static_cast<std::size_t>(kMaxFlowCells)> cells{};
     for (int first = 0; first < count; first += per_line) {
         const int on_line = std::min(per_line, count - first);
-        const float gaps =
-            static_cast<float>(on_line - 1) * theme.spacing;
-        const float each =
-            on_line > 0
-                ? std::max(floor_w * 0.5f,
-                           (avail - gaps) / static_cast<float>(on_line))
-                : floor_w;
+        // The line's shared cell width: the line's room minus its gaps,
+        // divided among its cells (measure.hpp's own arithmetic - a full
+        // line and the last partial one alike, never below half the
+        // floor).
+        const float each = plan.each_on_line(on_line);
         for (int k = 0; k < on_line; ++k) {
             // The first cell of a line OPENS the line; the rest rewind
             // onto it (one spacing right of the previous cell - the
