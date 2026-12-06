@@ -242,21 +242,14 @@ private:
     bool build_scene() {
         world_ = std::make_unique<voxel::World>();
         world_->generate(kSeed);
-        ws::physics3d::World3D::Desc desc{};
-        desc.gravity = {0.0f, -32.0f, 0.0f};
-        desc.fixed_dt = 1.0f / 60.0f;
-        desc.thread_count = 0;
-        desc.max_bodies = 8;  // just the player, nothing else lives here
-        auto phys = ws::physics3d::World3D::create(desc);
-        if (!phys.has_value()) {
-            return false;
-        }
+        // The swept-AABB controller queries the voxel grid directly;
+        // no physics world instance lives here at all.
         const int surface = world_->surface_height(kSpawnX, kSpawnZ);
         const ws::math::Vec3 spawn{
             static_cast<float>(kSpawnX) + 0.5f,
             static_cast<float>(surface) + 1.0f + player_.tuning_half_height(),
             static_cast<float>(kSpawnZ) + 0.5f};
-        if (!player_.spawn(*phys, spawn)) {
+        if (!player_.spawn(spawn)) {
             return false;
         }
         voxel_renderer_.rebuild_all(*world_);
@@ -565,16 +558,9 @@ TEST_CASE("gpu: the app's own frame - terrain, horizon, and the turn's direction
     // keeping them on-screen. look_dx = radians / sensitivity, the same
     // numbers the GLFW mouse path delivers to this exact function.
     {
-        ws::physics3d::World3D::Desc desc{};
-        desc.gravity = {0.0f, -32.0f, 0.0f};
-        desc.fixed_dt = 1.0f / 60.0f;
-        desc.thread_count = 0;
-        desc.max_bodies = 8;
-        auto phys = ws::physics3d::World3D::create(desc);
-        REQUIRE(phys.has_value());
         voxel::Player::MoveInput input;
         input.look_dx = static_cast<float>(0.1745f / 0.0025f);  // 10 deg
-        player.tick(input, 1.0f / 60.0f, *phys);
+        player.tick(input, 1.0f / 60.0f, rig.world().collision_grid());
         const ws::math::Vec3 look = player.look_direction();
         MESSAGE("look after 10-deg turn: ", look.x, ",", look.y, ",", look.z);
         CHECK(look.x > 0.17);   // sin(10 deg) ~ 0.1736

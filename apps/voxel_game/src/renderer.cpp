@@ -35,6 +35,62 @@ load_tile_textures() {
   return out;
 }
 
+ws::ui::r2d::Font load_hud_font() {
+  return ws::ui::r2d::load_default_font(
+      16.0f, ws::ui::r2d::FontBakeOptions::dark_chrome());
+}
+
+std::array<ws::ui::r2d::Texture, crack_atlas::kStageCount>
+load_crack_textures() {
+  // Same pattern as the tile atlas: the embedded destroy-stage PNGs
+  // through the engine's memory decoder, no filesystem seam.
+  std::array<ws::ui::r2d::Texture, crack_atlas::kStageCount> out{};
+  for (int i = 0; i < crack_atlas::kStageCount; ++i) {
+    std::size_t bytes = 0;
+    const std::uint8_t* png = crack_atlas::stage_png(i, bytes);
+    out[static_cast<std::size_t>(i)] =
+        ws::ui::r2d::load_texture_from_memory(png, bytes);
+  }
+  return out;
+}
+
+ws::ui::r3d::Mesh create_crack_mesh() {
+  // The crack overlay mesh: a unit cube, scaled slightly larger at draw
+  // time so the stage texture never z-fights the block it covers.
+  const auto cube = ws::ui::r3d::generate_cube(1.0f);
+  const auto crack = ws::ui::r3d::create_mesh(cube);
+  return crack.has_value() ? *crack : ws::ui::r3d::Mesh{};
+}
+
+void draw_crack_overlay(
+    const ws::ui::r3d::Mesh& mesh,
+    const std::array<ws::ui::r2d::Texture, crack_atlas::kStageCount>&
+        textures,
+    const ws::gameplay::MiningSession& mining,
+    const World::RayHit& target) {
+  // Crack overlay: textured cube at the mining target, advancing
+  // through the destroy stages as the session progresses. Hidden when
+  // idle, when the mesh never materialized, or when a stage texture
+  // fell back to white.
+  const int crack = mining.crack_stage(10);
+  if (crack < 0 || !target.hit || mesh.id == 0 ||
+      textures[static_cast<std::size_t>(crack)].id == 0) {
+    return;
+  }
+  ws::ui::r3d::Transform3D xform{};
+  xform.translation[0] = static_cast<float>(target.cell.x) + 0.5f;
+  xform.translation[1] = -static_cast<float>(target.cell.y) - 0.5f;
+  xform.translation[2] = -static_cast<float>(target.cell.z) - 0.5f;
+  xform.scale = 1.004f;
+  ws::ui::r3d::MeshMaterial material;
+  material.texture = textures[static_cast<std::size_t>(crack)];
+  material.casts_shadow = false;
+  material.receives_shadow = false;
+  material.depth_write = false;
+  ws::ui::r3d::draw_mesh(mesh, xform, material);
+}
+
+
 
 namespace {
 

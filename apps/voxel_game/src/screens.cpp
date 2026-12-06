@@ -1,0 +1,309 @@
+// apps/voxel_game - screens.cpp: the per-state frame bodies. See
+// screens.hpp.
+#include "screens.hpp"
+
+#include <chrono>
+#include <stdexcept>
+#include <utility>
+
+#include <ws/core/log.hpp>
+
+#include "audio_bridge.hpp"
+#include "terrain_world_io.hpp"
+
+namespace voxel::screens {
+namespace r2d = ws::ui::r2d;
+namespace r3d = ws::ui::r3d;
+
+namespace {
+
+void draw_world_behind_ui(const Context& context, float frame_width,
+                          float frame_height) {
+  r2d::begin();  // the 2D epoch: records first, paints first
+  r2d::set_layer(0);
+  r2d::draw_quad(0.0f, 0.0f, frame_width, frame_height,
+                 r2d::rgba(135, 196, 250));
+  r2d::end();
+  const auto cam = voxel::begin_scene(
+      context.session->player(), context.settings->fov_degrees,
+      context.settings->render_distance, context.shadow_flags->cast);
+  voxel::draw_world(*context.renderer, *context.tiles, cam,
+                    frame_width / frame_height, nullptr,
+                    context.shadow_flags->cast,
+                    context.shadow_flags->receive);
+  r2d::end();
+}
+
+void draw_hud_layer(const hud::HudContext& hud, const r2d::Font& font,
+                    float frame_width, float frame_height) {
+  r2d::begin();
+  r2d::set_layer(10);
+  hud::draw(hud, font, frame_width, frame_height);
+  r2d::end();
+}
+
+// --- the entry screen's own pieces -------------------------------------------
+
+void refresh_preview_texture(const Context& context) {
+  const auto files = terrain_world_io::generated_map_files();
+  const auto& selected_path = *context.combined_rgb ? files.rgb_preview
+                                                   : files.channel_preview;
+  const auto new_texture =
+      r2d::load_texture(selected_path.string().c_str());
+  if (new_texture.id == 0) {
+    throw std::runtime_error(
+        "could not upload selected terrain preview texture");
+  }
+  if (context.preview_texture->id != 0) {
+    r2d::destroy_texture(*context.preview_texture);
+  }
+  *context.preview_texture = new_texture;
+}
+
+void enter_current_world(const Context& context) {
+  if (!*context.preview_loaded) {
+    context.loader->set_status(
+        "Load or generate a PNG preview before playing.");
+    return;
+  }
+  if (!*context.world_loaded) {
+    try {
+      context.loader->import_map(context.session->world());
+      context.session->spawn();
+      perf::FrameTimings rebuild_metrics{};
+      context.renderer->rebuild_all(context.session->world(),
+                                    &rebuild_metrics);
+      *context.world_loaded = true;
+    } catch (const std::exception& exception) {
+      context.loader->set_status(std::string("Could not load world: ") +
+                                 exception.what());
+      ws::core::error("voxel: {}", context.loader->status());
+      return;
+    }
+  }
+  context.state->enter_world();
+  (void)context.input->take_click();
+  context.input->reset_look();
+  // The shell sets the hidden cursor mode itself (the app hook).
+}
+
+void execute_entry_action(const Context& context,
+                           menu_ui::EntryAction action) {
+  using Kind = menu_ui::EntryAction::Kind;
+  switch (action.kind) {
+    case Kind::TabRaw:
+    case Kind::TabRgb:
+      *context.combined_rgb = action.kind == Kind::TabRgb;
+      if (*context.preview_loaded) {
+        try {
+          refresh_preview_texture(context);
+        } catch (const std::exception& exception) {
+          context.loader->set_status(std::string("Preview switch failed: ") +
+                                     exception.what());
+        }
+      }
+      break;
+    case Kind::SeedDec: context.loader->nudge_seed(-1); break;
+    case Kind::SeedInc: context.loader->nudge_seed(+1); break;
+    case Kind::SeedRandom: context.loader->randomize_seed(); break;
+    case Kind::Generate: context.loader->start_generation(); break;
+    case Kind::LoadSaved:
+      try {
+        load_saved_preview(
+            context, "Saved PNG preview loaded. Press PLAY WORLD to enter.");
+      } catch (const std::exception& exception) {
+        context.loader->set_status(std::string("Could not load saved map: ") +
+                                   exception.what());
+      }
+      break;
+    case Kind::Play: enter_current_world(context); break;
+    case Kind::Quit: *context.quit_requested = true; break;
+    case Kind::None: break;
+  }
+}
+
+}  // namespace
+
+void load_saved_preview(const Context& context, const char* ready_status) {
+  context.loader->build_previews();
+  refresh_preview_texture(context);
+  *context.preview_loaded = true;
+  context.loader->set_status(ready_status);
+  ws::core::info("voxel: showing {} preview",
+                 *context.combined_rgb ? "combined RGB"
+                                       : "raw RGBA channels");
+}
+
+bool apply_overlay_keys(const Context& context, const input::Intents& intents) {
+  const bool any = intents.toggle_pause || intents.toggle_settings ||
+                   intents.toggle_inventory || intents.toggle_crafting;
+  if (!any) return false;
+  if (intents.toggle_pause) context.state->esc_pressed();
+  if (intents.toggle_settings) context.state->toggle_settings();
+  if (intents.toggle_inventory) context.state->toggle_inventory();
+  if (intents.toggle_crafting) context.state->toggle_crafting();
+  // Re-anchor the look accumulator ONLY on the pause toggle: while
+  // paused, deltas were not accumulated but events kept arriving -
+  // drop any motion the resume could otherwise read as one giant turn.
+  if (intents.toggle_pause) context.input->reset_look();
+  (void)context.input->take_click();
+  return true;
+}
+
+void poll_generation(const Context& context) {
+  using State = loader::WorldLoader::State;
+  if (context.loader->poll() != State::PreviewReady) return;
+  try {
+    refresh_preview_texture(context);
+    *context.preview_loaded = true;
+  } catch (const std::exception& exception) {
+    context.loader->set_status(std::string("Preview failed: ") +
+                               exception.what());
+  }
+}
+
+void run_entry(const Context& context, float frame_width, float frame_height) {
+  const auto& status = context.loader->status();
+  const menu_ui::EntryModel model{
+      context.loader->generating(), *context.preview_loaded,
+      *context.combined_rgb, context.loader->saved_map_available(),
+      context.loader->seed(), &status};
+  if (context.input->take_click()) {
+    execute_entry_action(
+        context, menu_ui::entry_click(model, frame_width, frame_height,
+                                      context.input->mouse_x(),
+                                      context.input->mouse_y()));
+  }
+  r2d::begin();
+  r2d::set_layer(0);
+  menu_ui::draw_entry_background(*context.preview_loaded, frame_width,
+                                 frame_height);
+  r2d::end();
+  // The title screen is a 2D data-map viewer: no voxel world is
+  // imported or rendered until the player selects PLAY WORLD.
+  r2d::begin();
+  r2d::set_layer(10);
+  menu_ui::draw_entry(model, *context.font, *context.preview_texture,
+                      frame_width, frame_height, context.input->mouse_x(),
+                      context.input->mouse_y());
+  r2d::end();
+}
+
+void run_settings(const Context& context, const hud::HudContext& hud,
+                  float frame_width, float frame_height) {
+  if (context.input->take_click()) {
+    const auto click = menu_ui::settings_click(
+        frame_width, frame_height, context.input->mouse_x(),
+        context.input->mouse_y());
+    if (click.index == 0) {
+      context.settings->mouse_sensitivity = click.value;
+      context.session->player().set_mouse_sensitivity(click.value);
+    } else if (click.index == 1) {
+      context.settings->fov_degrees = click.value;
+    } else if (click.index == 2) {
+      context.settings->render_distance = click.value;
+    }
+  }
+  draw_world_behind_ui(context, frame_width, frame_height);
+  draw_hud_layer(hud, *context.font, frame_width, frame_height);
+  const menu_ui::SettingsValues values{
+      context.settings->mouse_sensitivity, context.settings->fov_degrees,
+      context.settings->render_distance};
+  r2d::begin();
+  r2d::set_layer(10);
+  menu_ui::draw_settings(values, frame_width, frame_height, *context.font);
+  r2d::end();
+}
+
+void run_paused(const Context& context, const hud::HudContext& hud,
+                float frame_width, float frame_height) {
+  // Consumes the menu frame's click (if any) against the layout.
+  if (context.input->take_click()) {
+    const int action = menu::click_action(frame_width, frame_height,
+                                          context.input->mouse_x(),
+                                          context.input->mouse_y());
+    if (action == 0) {  // resume: the ESC-toggle path, shared verbatim
+      context.state->resume();
+      context.input->reset_look();
+    } else if (action == 1) {  // quit
+      *context.quit_requested = true;
+    }
+  }
+  draw_world_behind_ui(context, frame_width, frame_height);
+  draw_hud_layer(hud, *context.font, frame_width, frame_height);
+  r2d::begin();
+  r2d::set_layer(10);
+  menu_ui::draw_pause(frame_width, frame_height, context.input->mouse_x(),
+                      context.input->mouse_y(), *context.font);
+  r2d::end();
+}
+
+void run_inventory(const Context& context, const input::Intents& intents,
+                   const hud::HudContext& hud, float frame_width,
+                   float frame_height) {
+  const bool inventory_view =
+      context.state->current() == game::GameState::Inventory;
+  if (context.state->current() == game::GameState::Crafting &&
+      intents.craft_shortcut >= 0) {
+    // F-key shortcuts cover the first 12 recipes (F1-F12); the rest are
+    // click-only (the panel shows the hint only when one exists).
+    (void)context.session->craft(
+        static_cast<std::size_t>(intents.craft_shortcut));
+  }
+  if (context.input->take_click()) {
+    const auto click = menu_ui::inventory_click(
+        inventory_view, frame_width, frame_height,
+        context.input->mouse_x(), context.input->mouse_y());
+    using Kind = menu_ui::InventoryAction::Kind;
+    if (click.kind == Kind::SelectHotbar) {
+      context.session->select_hotbar(click.index);
+    } else if (click.kind == Kind::SwapSlot) {
+      context.session->inventory().swap_slots(
+          static_cast<std::size_t>(context.session->hotbar()),
+          static_cast<std::size_t>(click.index));
+    } else if (click.kind == Kind::Craft) {
+      (void)context.session->craft(static_cast<std::size_t>(click.index));
+    }
+  }
+  // The panels are modal: do not move or edit the world while open.
+  draw_world_behind_ui(context, frame_width, frame_height);
+  draw_hud_layer(hud, *context.font, frame_width, frame_height);
+  r2d::begin();
+  r2d::set_layer(10);
+  menu_ui::draw_inventory(context.session->inventory(),
+                          context.session->hotbar(), inventory_view,
+                          *context.font, *context.tiles, frame_width,
+                          frame_height, context.input->mouse_x(),
+                          context.input->mouse_y());
+  r2d::end();
+}
+
+float draw_world_frame(const Context& context, float frame_width,
+                       float frame_height, perf::Counters* counters) {
+  // --- the frame: sky (epoch 1) -> world (epoch 2) -> HUD (layer 10) ----
+  r2d::begin();  // the 2D epoch: records first, paints first
+  r2d::set_layer(0);
+  r2d::draw_quad(0.0f, 0.0f, frame_width, frame_height,
+                 r2d::rgba(135, 196, 250));
+  r2d::end();
+
+  const auto cam = voxel::begin_scene(
+      context.session->player(), context.settings->fov_degrees,
+      context.settings->render_distance, context.shadow_flags->cast);
+  const auto draw_t0 = std::chrono::steady_clock::now();
+  voxel::draw_world(*context.renderer, *context.tiles, cam,
+                    frame_width / frame_height, counters,
+                    context.shadow_flags->cast,
+                    context.shadow_flags->receive);
+  voxel::draw_target_outline(*context.target_outline,
+                             context.session->target());
+  voxel::draw_crack_overlay(context.renderer->crack_overlay(),
+                            context.renderer->crack_textures(),
+                            context.session->mining(),
+                            context.session->target());
+  const auto draw_t1 = std::chrono::steady_clock::now();
+  r2d::end();
+  return perf::ms_since(draw_t0, draw_t1);
+}
+
+}  // namespace voxel::screens

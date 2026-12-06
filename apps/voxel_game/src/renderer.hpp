@@ -24,7 +24,10 @@
 #include <ws/ui/renderer2d.hpp>  // Camera3D
 #include <ws/ui/renderer3d.hpp>  // draw_mesh, set_light
 
+#include <ws/gameplay/tool_capabilities.hpp>
+
 #include "async_mesher.hpp"
+#include "crack_atlas.hpp"
 #include "perf.hpp"
 #include "player.hpp"
 #include "texture_atlas.hpp"
@@ -63,6 +66,25 @@ void draw_target_outline(ws::ui::r3d::Mesh mesh,
 [[nodiscard]] std::array<ws::ui::r2d::Texture, atlas::kTileCount>
 load_tile_textures();
 
+// The HUD's baked font (the shell loads it once at setup).
+[[nodiscard]] ws::ui::r2d::Font load_hud_font();
+
+// The crack overlay's assets (crack_atlas.hpp's destroy-stage PNGs):
+// one texture per stage plus the slightly-oversized unit cube the
+// overlay draws at the mining target.
+[[nodiscard]] std::array<ws::ui::r2d::Texture,
+                            crack_atlas::kStageCount>
+load_crack_textures();
+[[nodiscard]] ws::ui::r3d::Mesh create_crack_mesh();
+// Draws the overlay when the mining clock is mid-dig: the cube at the
+// target cell wearing the current destroy stage, hidden when idle.
+void draw_crack_overlay(
+    const ws::ui::r3d::Mesh& mesh,
+    const std::array<ws::ui::r2d::Texture, crack_atlas::kStageCount>&
+        textures,
+    const ws::gameplay::MiningSession& mining,
+    const World::RayHit& target);
+
 class VoxelRenderer {
  public:
   struct ChunkMesh {
@@ -88,6 +110,22 @@ class VoxelRenderer {
                    perf::FrameTimings* timings = nullptr);
   void destroy_all();
 
+  // The crack overlay's assets: loaded once (on_setup, when the GPU
+  // context exists - never in the constructor) and drawn by the
+  // playing frame through draw_crack_overlay.
+  void load_crack_overlay() {
+    crack_overlay_mesh_ = create_crack_mesh();
+    crack_overlay_textures_ = load_crack_textures();
+  }
+  [[nodiscard]] const ws::ui::r3d::Mesh& crack_overlay() const noexcept {
+    return crack_overlay_mesh_;
+  }
+  [[nodiscard]] const std::array<ws::ui::r2d::Texture,
+                                 crack_atlas::kStageCount>&
+  crack_textures() const noexcept {
+    return crack_overlay_textures_;
+  }
+
   [[nodiscard]] const std::vector<ChunkMesh>& chunk_meshes() const noexcept {
     return chunk_meshes_;
   }
@@ -106,6 +144,9 @@ class VoxelRenderer {
   std::vector<ChunkMesh> replacement_scratch_;
   std::size_t upload_cursor_=0;
   AsyncChunkMesher async_mesher_;
+  ws::ui::r3d::Mesh crack_overlay_mesh_{};
+  std::array<ws::ui::r2d::Texture, crack_atlas::kStageCount>
+      crack_overlay_textures_{};
 };
 
 void draw_world(const VoxelRenderer& renderer,

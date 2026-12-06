@@ -285,9 +285,10 @@ production-plan task that changes ownership or behavior edits this list
 - UI strings are hard-coded English; there is no string table yet.
 
 **Engineering**
-- `src/main.cpp` is still a large `VoxelApp` monolith mixing menus,
-  input, world IO, gameplay, HUD and audio; plan Phase 1 decomposes it
-  into testable modules.
+- The shell is decomposed (plan Phase 1): `main.cpp` composes the
+  app-owned modules (`gameplay_session`, `input_mapper`, `hud`,
+  `menus`, `screens`, `world_loader`, `audio_bridge`) with the
+  gameplay loop headless-testable via `test_voxel_session`.
 - The GPU frame harness (`WS_VOXEL_GPU_TESTS`) runs only where a Vulkan
   device exists: CI has none, so it is exercised on Windows GPU hardware
   and smoke-tested on software Vulkan (llvmpipe).

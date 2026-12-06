@@ -313,4 +313,28 @@ inline bool bench_vsync_from_env(bool fallback) {
     return fallback;
 }
 
+// Starts a scripted/scale run and prints its config line (the T0.3
+// protocol's capture anchor). The shell owns the ShadowFlags and the
+// settings' render distance; bench_seconds came from the env.
+inline void begin_run(Driver& driver, ShadowFlags& shadow_flags,
+                      float render_distance, float seconds,
+                      float frame_width, float frame_height) {
+  shadow_flags = bench_shadow_flags_from_env();
+  Config cfg{};
+  cfg.seconds = seconds;
+  cfg.fixed_scene = bench_fixed_scene_from_env();
+  cfg.warmup_seconds = 3.0f;
+  driver.start(cfg);
+  std::printf(
+      "bench:config,mode=%s,seed=%u,render_distance=%.1f,"
+      "width=%.0f,height=%.0f,warmup_s=%.1f,total_s=%.1f,"
+      "shadow_mode=%s\n",
+      cfg.fixed_scene ? "scale" : "scripted",
+      0xC0FFEEu /* the game's fixed seed, printed for the protocol */,
+      render_distance, frame_width, frame_height,
+      cfg.fixed_scene ? cfg.warmup_seconds : 0.0f, seconds,
+      shadow_mode_name(shadow_flags));
+  std::fflush(stdout);
+}
+
 }  // namespace voxel::bench

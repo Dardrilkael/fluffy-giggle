@@ -4,12 +4,28 @@ The app is a composition layer. Algorithms and policies that can stand alone
 live in the workspace libraries; the app retains the block vocabulary,
 resource pack, world rules, and rendering composition.
 
-The desktop title screen is app-owned: seed controls and menu hit testing
-stay in `main.cpp`; `terrain_world_io.cpp` owns the game's RGBA v2 map
-generation and PNG import adapter. CPU terrain sampling and PNG/sidecar
-writing run on a background future. The main thread polls its completion,
-reconstructs the voxel volume from the saved PNG + metadata, replaces the
-world, respawns the player and rebuilds GPU chunk meshes. No renderer or
+The desktop shell is a thin composition (`main.cpp`, the T1.2
+decomposition): the ws::ui App hooks wire eight app-owned modules, each
+owning one seam:
+
+| Module | Owns |
+|---|---|
+| `input_mapper.hpp` | events + raw key state into one frame's semantic intents; the look accumulator and the modal click latch |
+| `gameplay_session.hpp/.cpp` | world + player + inventory + hotbar + mining; edits and sounds queue out as plain events (no UI, no GPU, no audio device) |
+| `game_state.hpp` | the UI state machine; the one place deciding cursor and gameplay-input ownership |
+| `hud.hpp/.cpp` | crosshair, mining bar, hotbar and stats painting, plus the fps counter |
+| `menus.hpp/.cpp` | entry/pause/settings/inventory painting and the engine-free click resolution |
+| `screens.hpp/.cpp` | the per-state frame bodies over the module bundle |
+| `world_loader.hpp/.cpp` | the title screen's map lifecycle: seed, async PNG generation, previews, the env-var terrain import |
+| `audio_bridge.hpp/.cpp` | the session's sound events to the device (early reflections through `voxel_audio.hpp`) |
+
+The headless session suite (`test_voxel_session`) drives the gameplay
+session by scripted intents with no window or GPU.
+`terrain_world_io.cpp` still owns the game's RGBA v2 map generation and
+PNG import adapter. CPU terrain sampling and PNG/sidecar writing run on
+a background future; the main thread polls its completion, reconstructs
+the voxel volume from the saved PNG + metadata, replaces the world,
+respawns the player and rebuilds GPU chunk meshes. No renderer or
 world-storage object is accessed by the worker.
 
 The voxel world's ownership boundary is CPU-only: `World` owns block storage

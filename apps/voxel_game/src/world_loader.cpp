@@ -1,0 +1,168 @@
+// apps/voxel_game - world_loader.cpp: see world_loader.hpp.
+#include "world_loader.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <chrono>
+#include <filesystem>
+#include <format>
+#include <stdexcept>
+#include <system_error>
+
+#include <ws/core/log.hpp>
+#include <ws/rgba_terrain_core/metadata.hpp>
+#include <ws/rgba_terrain_core/rgba_terrain.hpp>
+#include <ws/rgba_terrain_core/voxel_file.hpp>
+#include <ws/rgba_terrain_core/voxel_validation.hpp>
+
+#include "terrain_import.hpp"
+
+namespace voxel::loader {
+
+WorldLoader::WorldLoader()
+    : generation_status_(
+          "No world loaded. Load a saved PNG or generate a new map.") {}
+
+void WorldLoader::randomize_seed() {
+  const auto ticks =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  world_seed_ = static_cast<std::uint32_t>(
+      static_cast<std::uint64_t>(ticks) ^
+      (static_cast<std::uint64_t>(ticks) >> 32u) ^
+      (static_cast<std::uint64_t>(world_seed_) * 0x9E3779B97F4A7C15ull));
+}
+
+bool WorldLoader::saved_map_available() const {
+  const auto files = terrain_world_io::generated_map_files();
+  std::error_code error;
+  const bool png = std::filesystem::is_regular_file(files.png, error);
+  if (error || !png) return false;
+  error.clear();
+  return std::filesystem::is_regular_file(files.metadata, error) &&
+         !error;
+}
+
+void WorldLoader::build_previews() {
+  const auto files = terrain_world_io::generated_map_files();
+  terrain_world_io::generate_channel_preview_png(files);
+  terrain_world_io::generate_combined_rgb_preview_png(files);
+}
+
+void WorldLoader::start_generation() {
+  if (generation_in_progress_) return;
+  const auto files = terrain_world_io::generated_map_files();
+  const std::uint32_t seed = world_seed_;
+  generation_status_ = "Generating 256 x 256 world data...";
+  generation_in_progress_ = true;
+  try {
+    generation_job_ = std::async(std::launch::async, [files, seed]() {
+      terrain_world_io::generate_png_map(files, seed);
+    });
+  } catch (const std::exception& exception) {
+    generation_in_progress_ = false;
+    generation_status_ = std::string("Could not start generation: ") +
+                         exception.what();
+  }
+}
+
+WorldLoader::State WorldLoader::poll() {
+  if (!generation_in_progress_ || !generation_job_.valid()) {
+    return State::Idle;
+  }
+  if (generation_job_.wait_for(std::chrono::seconds(0)) !=
+      std::future_status::ready) {
+    return State::Running;
+  }
+
+  generation_in_progress_ = false;
+  try {
+    generation_job_.get();
+    build_previews();
+    generation_status_ = "New PNG preview ready. Press PLAY WORLD to enter.";
+    return State::PreviewReady;
+  } catch (const std::exception& exception) {
+    generation_status_ = std::string("Generation/load failed: ") +
+                         exception.what();
+    ws::core::error("voxel: {}", generation_status_);
+    return State::Failed;
+  }
+}
+
+void WorldLoader::import_map(World& world) const {
+  const auto files = terrain_world_io::generated_map_files();
+  (void)terrain_world_io::import_png_map(world, files);
+}
+
+bool WorldLoader::env_terrain_requested(const char* png_var,
+                                        const char* meta_var,
+                                        const char* voxels_var) {
+  const char* png = std::getenv(png_var);
+  const char* meta = std::getenv(meta_var);
+  const char* voxels = std::getenv(voxels_var);
+  return (png != nullptr && png[0] != '\0') ||
+         (meta != nullptr && meta[0] != '\0') ||
+         (voxels != nullptr && voxels[0] != '\0');
+}
+
+std::string WorldLoader::import_env_terrain(World& world,
+                                            const char* png_path,
+                                            const char* meta_path,
+                                            const char* voxels_path) {
+  const bool has_png = png_path != nullptr && png_path[0] != '\0';
+  const bool has_meta = meta_path != nullptr && meta_path[0] != '\0';
+  const bool has_voxels =
+      voxels_path != nullptr && voxels_path[0] != '\0';
+  if (!has_png || !has_meta) {
+    return std::string("RGBA terrain import requires "
+                       "WS_VOXEL_TERRAIN_PNG and WS_VOXEL_TERRAIN_META; "
+                       "WS_VOXEL_TERRAIN_VOXELS is optional for validation");
+  }
+  try {
+    const auto metadata = ws::rgba_terrain_core::load_metadata(meta_path);
+    const auto image =
+        ws::rgba_terrain_core::load_rgba_image(png_path);
+    const auto terrain = ws::rgba_terrain_core::generate_voxel_volume(
+        image, metadata.layout, metadata.settings);
+
+    // PNG + metadata are authoritative. The persisted voxel file is
+    // only an optional validation artifact; it never supplies the world.
+    if (has_voxels) {
+      const auto stored =
+          ws::rgba_terrain_core::read_voxel_file(voxels_path);
+      if (!stored) {
+        throw std::runtime_error(stored.error().message);
+      }
+      const auto validation =
+          ws::rgba_terrain_core::compare_voxel_volumes(terrain, *stored);
+      if (!validation.exact_match()) {
+        throw std::runtime_error(
+            std::format("optional voxel artifact does not exactly match "
+                        "PNG + metadata (mismatched voxels: {0})",
+                        validation.mismatched_voxels));
+      }
+      ws::core::info(
+          "voxel: optional voxel artifact validated ({0} voxels)",
+          validation.compared_voxels);
+    }
+
+    const auto imported = import_terrain_volume(world, terrain);
+    if (!imported) {
+      throw std::runtime_error(imported.error().message);
+    }
+    ws::core::info(
+        "voxel: reconstructed and imported RGBA terrain {0}x{1}x{2} "
+        "from PNG + metadata ({3} voxels, {4} columns)",
+        terrain.width, terrain.depth, terrain.height,
+        imported->voxel_count, imported->column_count);
+    const auto populated_biome_types = std::count_if(
+        imported->biome_columns.begin(), imported->biome_columns.end(),
+        [](std::uint64_t columns) { return columns != 0; });
+    ws::core::info("voxel: imported {0} populated biome types",
+                   populated_biome_types);
+    return {};
+  } catch (const std::exception& exception) {
+    return std::string("RGBA terrain import failed: ") + exception.what();
+  }
+}
+
+}  // namespace voxel::loader

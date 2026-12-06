@@ -5,8 +5,13 @@
 # translates generic voxel IDs into this game's block and biome vocabulary.
 find_package(Threads REQUIRED)
 ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::rgba_terrain_core ws::image)
-target_sources(voxel_game PRIVATE src/terrain_import.cpp src/terrain_world_io.cpp)
+target_sources(voxel_game PRIVATE
+  src/terrain_import.cpp src/terrain_world_io.cpp
+  src/gameplay_session.cpp src/screens.cpp src/menus.cpp src/hud.cpp
+  src/world_loader.cpp src/audio_bridge.cpp)
 target_link_libraries(voxel_game PRIVATE Threads::Threads)
+
+
 
 # The headless logic suite: worldgen determinism, independent frustum
 # oracles, DDA raycasts, direct-grid movement, deterministic player replay,
