@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>  // std::fabs - the pair's pixel window
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -561,6 +562,23 @@ inline WidgetPaint begin_widget_paint(GuiContext& gui, WidgetId id,
     paint.state = fold.state;
     paint.hit = fold.hit;
     paint.focused = gui.is_focused(id);
+    // T9's edge pair, folded here because this is the ONE place every
+    // widget in the set opens its paint - so every widget reports its
+    // focus transition, including a custom one a host composes off the
+    // behavior seam, instead of forty widgets each remembering to ask.
+    // The focus read above is deliberately AFTER state() (a press's
+    // claim latches inside it) and so is this pair, which is what makes
+    // the press that takes the focus report an ARRIVAL on the same frame
+    // it happened rather than the next one. The deferred movers - Tab,
+    // the arrows, the press-elsewhere clear - land at end_frame, where
+    // no widget runs, so their edge rides one frame and every row sees
+    // it on the frame it actually runs. A disabled row never gets
+    // either: it registered no focusable, so it never held the focus and
+    // never can.
+    if (!disabled) {
+        paint.focus_gained = gui.focus_arrived(id);
+        paint.focus_lost = gui.focus_left(id);
+    }
     return paint;
 }
 
@@ -581,6 +599,99 @@ inline void fold_hover_t(GuiContext& gui, WidgetId id, WidgetPaint& paint,
             ? 1.0f
             : 0.0f,
         motion_duration(theme));
+}
+
+// --- T9: the click-pair clock ------------------------------------------------
+//
+// The "two presses soon, near the same spot" detector behind
+// WidgetPaint::double_clicked - the gesture every desktop look answers
+// and the gui set never had, which is why widgets_plot had to hand-roll
+// its own pair (click_clock, from ws::plotmath's shared constants) to
+// reset a manual view.
+//
+// This lives in the WIDGET layer, not in GuiContext's hit-testing core,
+// and that placement is the whole design: a widget folds one of these out
+// of its own persistent_state, exactly as MenuState hand-rolls
+// watch/watch_age for the long press. The hit core stays untouched - it
+// still answers hover, press, click and nothing about pairs - so there is
+// no per-pointer gesture memory added to the one path every widget takes,
+// and no frame-time cost at all for a widget that never folds a clock.
+// The trade is that the clock is per WIDGET, so a widget that wants pairs
+// opts in by folding, not by default.
+//
+// Four scalars, one table slot, warm from the second frame: the age of the
+// last press on this id, where it landed, and whether it is still a
+// candidate. No allocation on any path after the first fold (the side
+// table's slot is per type and its value is per (context, id)).
+//
+// The age sentinel: a "never pressed" that cannot read as "just pressed".
+// A clock starts here and a spent pair returns to it, so the comparison
+// against the theme's window has one meaning rather than two (an unbounded
+// counter would eventually exceed any window too, and a fresh clock would
+// report a pair on its first press after a long idle).
+inline constexpr float kClickNeverPressed = 1.0e9f;
+
+struct ClickClock {
+    float age = kClickNeverPressed;
+    float x = 0.0f;  // the last press's screen point (drag_threshold's domain)
+    float y = 0.0f;
+};
+
+// The fold, at the composed widget where the theme lives (the same place
+// fold_hover_t runs): reads this frame's press edge, decides whether the
+// press landing on this row is the SECOND of a pair, and writes the one
+// flag a look reads. Sets paint.double_clicked and nothing else.
+//
+// The press edge is `mouse_pressed`, not HitTest - a HitTest answers
+// whether the pointer is down on the row, which stays true for the whole
+// hold, so it cannot tell the frame a press BEGAN. What identifies the row
+// under that press is `hit.pressed`: state() claims the press owner at the
+// edge, so a press that began on this row is active on it from the first
+// frame - which is why the pair reports on the press frame instead of
+// waiting for the release `clicked` waits for.
+//
+// A third press opens a NEW pair and reports false (it is the third press,
+// not a second), so a triple is "click, double, click" to a consumer
+// counting flags rather than one event plus a confused counter. A press
+// outside the pixel window re-arms instead of reporting, for the same
+// reason.
+//
+// The cost, stated plainly: one warm side-table entry per folded widget,
+// stamped every frame. It is NOT gated on hover, because gating it would
+// let a press, an excursion off the row and a return read as a pair
+// however long the excursion took - a time window must keep counting time
+// while the cursor is elsewhere. Bounded by the widget count, twelve bytes
+// an entry, and swept by sweep_persistent_state like any other state; a
+// widget that folds no clock keeps no entry.
+inline void fold_double_click(GuiContext& gui, WidgetId id, WidgetPaint& paint,
+                             const ChromeTheme& theme) {
+    if (paint.state == WidgetState::Disabled) {
+        return;  // a dead row takes no gesture, pair or otherwise
+    }
+    ClickClock& clock = gui.persistent_state<ClickClock>(id);
+    const ws::input::InputFrame& in = gui.input();
+    if (in.mouse_pressed[ws::input::mouse::kLeft] != 0 && paint.hit.pressed) {
+        if (clock.age <= theme.double_click_time &&
+            std::fabs(in.mouse_x - clock.x) <= theme.drag_threshold &&
+            std::fabs(in.mouse_y - clock.y) <= theme.drag_threshold) {
+            paint.double_clicked = true;
+            clock.age = kClickNeverPressed;  // the pair is spent
+            return;
+        }
+        clock.age = 0.0f;  // this press opens a window
+        clock.x = in.mouse_x;
+        clock.y = in.mouse_y;
+        return;
+    }
+    // Every other frame the open window ages, and closes when it passes
+    // the theme's metric - so the SECOND thing the metric decides is how
+    // long the first press stays pressable, which is the half a skin tunes
+    // when it tunes a double-click.
+    if (clock.age > theme.double_click_time) {
+        clock.age = kClickNeverPressed;
+    } else {
+        clock.age += in.dt_seconds;
+    }
 }
 
 // --- the shared text-field keyboard ------------------------------------------

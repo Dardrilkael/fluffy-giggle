@@ -169,6 +169,14 @@ struct ChromeTheme {
                                    // item before its submenu opens;
                                    // touch skips the delay - a tap
                                    // toggles
+    float double_click_time = 0.3f;  // s the second press of a pair must
+                                    // land within for WidgetPaint's
+                                    // double_clicked to say so, and how
+                                    // close in PIXELS it must sit (that
+                                    // half is drag_threshold, already the
+                                    // "did the cursor really come back"
+                                    // metric - a fresh number for it
+                                    // would only let the two disagree)
     float label_char_width = 6.0f;  // the fontless label estimate: px per
                                     // character (the v1 bar placeholder
                                     // and fit_text's no-font measure)

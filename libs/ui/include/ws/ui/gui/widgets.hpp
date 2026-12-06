@@ -79,6 +79,14 @@ LabelFit fit_text(const char* label, float max_width,
 // change. Every <widget>_behavior returns one of these (a widget's own
 // result derives from it); every <widget>_draw paints one. The default
 // is the inert row: a hand-built result paints dead, never hot.
+//
+// The struct grows by APPENDING only. A painter row's signature is
+// `(const Rect&, const XResult&, ...)` and XResult derives from this, so
+// a new member here changes no row and no WidgetPainters entry: an old
+// skin that never mentions it keeps compiling and keeps drawing exactly
+// what it drew. What a new member must never do is take a slot an
+// existing one owns - the order above is the frozen one, and the members
+// below were all appended in one task (T9) rather than dribbled in.
 struct WidgetPaint {
     WidgetState state = WidgetState::Disabled;
     bool focused = false;
@@ -92,6 +100,59 @@ struct WidgetPaint {
     // with a widget's own traveler under the same id); a custom painter
     // reads it to blend its own.
     float hover_t = -1.0f;
+
+    // --- T9: the gesture edges a look cannot see by looking ---------------
+    //
+    // A row's own state says what it IS; these say what just CHANGED.
+    // They are edges, not states: each is true on the one frame the
+    // transition happened and false on every frame after, so a painter
+    // can drive a one-shot reaction (a ring that flares, a highlight that
+    // slides in) without any widget having to track "was I hot last
+    // frame" itself. Every one defaults inert, so the frozen painters
+    // and every hand-built result are unchanged until something fills
+    // them.
+
+    // Focus arrived here THIS frame - Tab walked onto this row, a press
+    // claimed it, or set_focus named it. False while it keeps the focus
+    // (that is `focused`) and false on the frame it gives it up.
+    bool focus_gained = false;
+    // Focus left here THIS frame - the pointer pressed empty space, a
+    // veil rose, another row took it, or set_focus cleared it. The mirror
+    // of the above, so the pair covers the whole keyboard story: a
+    // painter wanting "on arrival" AND "on departure" reads both.
+    bool focus_lost = false;
+
+    // A drag began on this row THIS frame: the pointer went down on it
+    // and has since moved past theme.drag_threshold, which is what
+    // separates a drag from the tap a `clicked` reports. One frame, then
+    // false - the drag STOPS somewhere else.
+    bool drag_started = false;
+    // The drag that began above ended THIS frame (the pointer came up,
+    // or a cancel took the gesture). One frame, like its start.
+    bool drag_stopped = false;
+    // The pointer's travel since last frame while this row holds a drag:
+    // the PIXEL delta, positive right and positive down - the same
+    // convention InputFrame's own axes use, so a painter adds nothing to
+    // orient them. Zero when no drag is in flight, so a look that
+    // slides something by the delta never has to ask whether one is.
+    // Both are floats, not ints: sub-pixel travel is real at fractional
+    // scales and rounding it away would drop a slow drag to nothing.
+    float drag_dx = 0.0f;
+    float drag_dy = 0.0f;
+
+    // A second press landed inside theme.double_click_time of the first,
+    // within theme.drag_threshold of it in pixels - the "double click"
+    // every desktop look is expected to answer and none of the ws::ui
+    // widgets detected before T9. The pixel half is drag_threshold and not
+    // a number of its own on purpose: it is already the "did the cursor
+    // really come back" metric, and a second tolerance would only let the
+    // two disagree. Reported on the SAME frame the second press lands,
+    // while `clicked` still says false (the release has not happened yet),
+    // so a look that wants a double-click-only reaction reads this and
+    // one that wants both gets both. False every other frame, including
+    // the third press of a triple: the pair is the vocabulary, not a
+    // counter.
+    bool double_clicked = false;
 };
 
 // A push button: true on a full click inside it (press and release over

@@ -646,3 +646,104 @@ suite and the workspace rule is untouched. No COMPILE switch either
 here is a disabled layer's cost, a runtime bool is the cheapest
 possible answer, and there is no emission to strip - the whole layer
 is one call site the host already owns.
+
+## WidgetPaint's gesture edges (T9)
+
+`WidgetPaint` answers what a row IS; T9 appends the answer to "what
+just CHANGED" - seven members, all defaulted inert, all appended in
+one place so a painter row's signature never moved (a painter takes
+`(const Rect&, const XResult&, ...)` and `XResult` derives from
+`WidgetPaint`, so appending is the one edit that breaks no row).
+
+**THE STRUCT GROWS BY APPENDING ONLY.** The order of the four
+original members is frozen; T9's seven came after them, in one task,
+rather than dribbled in, and the header says so. A skin that spells
+its result field-by-field in the old order keeps compiling and keeps
+drawing exactly what it drew - `test_ui_gesture.cpp`'s second case
+pins that by building one.
+
+The seven, and who fills them:
+
+- `focus_gained` / `focus_lost` - the focus edge pair, filled for
+  EVERY widget at the one fold site (`begin_widget_paint`) because
+  that is the one place every widget in the set opens its paint,
+  a custom one included.
+- `double_clicked` - filled by `fold_double_click`, the composed
+  widget's fold beside `fold_hover_t`, so only the citizens that
+  opt into the fold carry the clock.
+- `drag_started` / `drag_stopped` / `drag_dx` / `drag_dy` - shipped
+  SURFACE-ONLY, deliberately: a producer needs per-pointer gesture
+  memory that `HitTest` does not have, and T9 is the additive task.
+  A test pins them inert so nobody reads an empty field as a live
+  one.
+
+**WHY AN EDGE IS A FLAG AND NOT A SNAPSHOT** - the one real design
+lesson in this task, and it was found by a failing test rather than
+by thinking it through first. A snapshot of `focused_` taken at
+`begin_frame` looks like the honest "before": it agrees with the
+focus a widget reads for the in-frame moves (a press claim latches
+inside `state()`, which runs before the read). It is silently WRONG
+for every deferred mover, which is most of them: Tab and the spatial
+arrows resolve at `end_frame`, and so does the press-elsewhere clear,
+and by then no widget is running. The landing lands in the dead zone
+between the widget phase and the resolve, so the next frame's
+begin_frame snapshot reads the NEW value and the new value agrees with
+it - the transition is gone before anyone could observe it.
+
+So the edge is stamped at the WRITE instead, through
+`GuiContext::note_focus_move`, the single private writer every mover
+of the focus goes through (a press claim, the press-elsewhere clear,
+Tab, the arrows, the veil's drop and restore, `set_focus`). It
+records the pre-move id and a "it moved" fact, `end_frame` clears the
+fact at the HEAD of its focus section - before the resolve runs, so a
+move made by the resolve survives into the next frame and rides
+exactly one frame past a move the widgets already saw - and the two
+public predicates read it. The arbitration is untouched: `note_focus_move`
+decides nothing about WHEN the focus moves, it only makes the move
+observable. A no-op write (re-claiming the focus already held) stamps
+nothing, which is what keeps a held drag from re-announcing.
+
+**THE FOLD SITE IS THE BEHAVIOR, NOT THE WIDGET.** The pair is read
+at `begin_widget_paint` after `state()`, which is what lets a press
+that takes the focus report its arrival on the SAME frame it
+happened rather than the next one - a look reacting to focus
+arriving cannot wait. The deferred movers report on the frame the row
+actually runs in instead.
+
+**THE CLOCK, and why it is not hover-gated.** `fold_double_click`
+holds a `ClickClock` per widget in the ordinary side table
+(`persistent_state<ClickClock>`), so it needs no new state machinery
+and evicts with the rest. A press starts the clock; a second press
+inside `theme.double_click_time` AND within `theme.drag_threshold`
+in pixels reports the pair; a third press opens the NEXT pair rather
+than reporting a triple (the pair is the vocabulary, not a counter).
+
+Three deliberate choices, each recorded because each is surprising:
+
+- it is reported on the press frame, while `clicked` still says false
+  (the release has not happened yet), so a look that wants a
+  double-click-only reaction reads `double_clicked` and one that wants
+  both gets both;
+- the aging is NOT gated on hover or on the pressed state. An early
+  draft gated it on `hit.hovered || state == Pressed`, which would let
+  a press, a long excursion off the row and a later return read as a
+  pair however long the excursion took - a window measured in
+  "frames spent over the row" is not a window measured in seconds.
+- a disabled row takes no gesture at all: the guard is the fold's
+  first line, and the test drives a press on a dead row to prove
+  neither edge nor pair can rise there.
+
+`ChromeTheme::double_click_time` (0.3 s) is the metric, and its pixel
+half is `drag_threshold` on purpose - that is already the "did the
+cursor really come back" number, and a second tolerance would only
+let the two disagree. It is a timing, so `scaled()` carries it
+as-is rather than multiplying it by the UI scale (the same rule the
+other timings follow).
+
+`test_ui_gesture.cpp` is the suite, in four halves: the surface (a
+hand-built paint, an old aggregate initializer, the metric, the JSON
+round trip, `scaled`), the focus edges through real frames (every
+mover of the focus driven), the pair clock (the window is the
+theme's metric, the pixel tolerance is `drag_threshold`, a press on
+another row, a spent pair, a long idle) and the drag bits staying
+inert. Its link line is `test_ui_atoms`'s.

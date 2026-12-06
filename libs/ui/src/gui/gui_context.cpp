@@ -139,6 +139,13 @@ void GuiContext::begin_frame(const ws::input::InputFrame& input) {
     // focus is state, not a claim. Registration starts empty (widgets
     // re-register as they run), no press has landed on a focusable yet,
     // and no nav move is queued.
+    //
+    // T9's focus edge is NOT snapshotted here - see focus_edge_ in the
+    // header: the deferred moves (Tab, the arrows, the press-elsewhere
+    // clear) land at end_frame, where no widget is running to see them,
+    // so a "what it was at frame open" snapshot would agree with the new
+    // value by the time any row asked and report nothing. The edge is
+    // stamped at the write instead, and rides one frame past it.
     focusable_count_ = 0;
     hover_only_count_ = 0;
     press_focused_ = false;
@@ -259,13 +266,24 @@ void GuiContext::end_frame() {
     // elsewhere": the focus clears. The press EDGE decides, not the
     // completed click - a press on a focusable that slips off without
     // clicking keeps the focus it took at the edge.
+    //
+    // T9's edge is cleared HERE, at the head of the focus section and
+    // BEFORE any of the moves below: a move made while widgets ran this
+    // frame has now been read by every widget that could read it (and the
+    // rows after it in this frame have already answered), so it is spent;
+    // a move made by the resolve below sets it again and rides into the
+    // next frame, which is the frame those rows run in. Clearing at
+    // begin_frame instead would erase the deferred move before any row
+    // could see it, which is the whole reason this is a flag and not a
+    // snapshot.
+    focus_edge_ = false;
     bool any_press = false;
     for (int p = 0; p < count; ++p) {
         any_press = any_press ||
                     frame_pointers_[static_cast<std::size_t>(p)].pressed;
     }
     if (any_press && !press_focused_) {
-        focused_ = kInvalidWidgetId;
+        note_focus_move(kInvalidWidgetId);
     }
     // Tab / Shift+Tab cycle this frame's registrations in order, wrapping.
     // nav_next()/nav_previous() queued the same moves during the frame;
@@ -295,7 +313,7 @@ void GuiContext::end_frame() {
             idx = pending_nav_ > 0 ? n - 1 : 0;
         }
         idx = ((idx + pending_nav_) % n + n) % n;
-        focused_ = focusables_[static_cast<std::size_t>(idx)].id;
+        note_focus_move(focusables_[static_cast<std::size_t>(idx)].id);
         if (focused_ != before) {
             // The keyboard arrived somewhere new without the pointer -
             // queue the into-view request for the frame the widget runs
@@ -394,7 +412,7 @@ void GuiContext::end_frame() {
             const WidgetId landed =
                 focusables_[static_cast<std::size_t>(target)].id;
             if (landed != focused_) {
-                focused_ = landed;
+                note_focus_move(landed);
                 focused_rect_known_ = false;  // latched next frame by state()
                 focus_into_view_next_ = true;
             }
@@ -412,7 +430,7 @@ void GuiContext::end_frame() {
     // into-view request a Tab landing does.
     if (veil_upon_entry_ && modal_layer_ == 0 && !any_press &&
         pending_nav_ == 0 && !directional_request) {
-        focused_ = pre_modal_focus_;
+        note_focus_move(pre_modal_focus_);
         focus_into_view_next_ = true;
     }
 
@@ -1111,7 +1129,7 @@ WidgetResult GuiContext::state(WidgetId id, const Rect& bounds, bool disabled,
             }
         }
         if (focused_ == id) {
-            focused_ = kInvalidWidgetId;
+            note_focus_move(kInvalidWidgetId);
             focused_rect_known_ = false;
         }
         result.state = WidgetState::Disabled;
@@ -1134,7 +1152,7 @@ WidgetResult GuiContext::state(WidgetId id, const Rect& bounds, bool disabled,
     // Enter that would click through the modal.
     if (is_focused(id) && modal_layer_ > 0 &&
         current_layer_value() < modal_layer_) {
-        focused_ = kInvalidWidgetId;
+        note_focus_move(kInvalidWidgetId);
     }
     // The focused widget's bounds, latched as the widget runs: the
     // scroll panel containing it reads them the same frame for the
@@ -1152,7 +1170,7 @@ WidgetResult GuiContext::state(WidgetId id, const Rect& bounds, bool disabled,
         const ws::input::PointerView* view = pointer(result.hit.pointer);
         if (view != nullptr && view->pressed &&
             is_registered_focusable(id)) {
-            focused_ = id;
+            note_focus_move(id);
             press_focused_ = true;
         }
     }
@@ -1442,11 +1460,44 @@ bool GuiContext::is_focused(WidgetId id) const {
     return id != kInvalidWidgetId && focused_ == id;
 }
 
+bool GuiContext::focus_arrived(WidgetId id) const {
+    // T9's edge, the "arrival" half: the focus moved and now it is
+    // mine. The sentinel pin is what keeps a frame where nothing was ever
+    // focused from claiming the first row gained it - nothing was there
+    // to gain. No snapshot is consulted (see the members): an edge is a
+    // move, and a move is knowable only where `focused_` is written.
+    return id != kInvalidWidgetId && focus_edge_ && focused_ == id;
+}
+
+bool GuiContext::focus_left(WidgetId id) const {
+    // The "departure" half: the focus moved and it left ME. Reads the
+    // pre-move value the write stamped, so it answers to the row that
+    // HAD it - exactly one id per clear, including a full one where every
+    // other id answers false.
+    return id != kInvalidWidgetId && focus_edge_ && focus_edge_prev_ == id &&
+           focused_ != id;
+}
+
+void GuiContext::note_focus_move(WidgetId new_focus) {
+    // The one writer of `focused_`. It changes nothing about the
+    // arbitration - every caller's own condition still decides whether
+    // and when the focus moves; it records that it DID, because an edge
+    // cannot be reconstructed from the state afterwards. Idempotent on a
+    // no-op write: a re-claim of the focus already held is not a
+    // transition, so it stamps nothing and the row that kept it keeps
+    // its "no edge".
+    if (focused_ != new_focus) {
+        focus_edge_prev_ = focused_;
+        focus_edge_ = true;
+    }
+    focused_ = new_focus;
+}
+
 void GuiContext::set_focus(WidgetId id) {
     if (focused_ == id) {
         return;  // reselecting the same id requests no reveal
     }
-    focused_ = id;  // kInvalidWidgetId is the clear
+    note_focus_move(id);  // kInvalidWidgetId is the clear
     focused_rect_known_ = false;  // never reveal the previous widget's rect
     if (id == kInvalidWidgetId) {
         return;

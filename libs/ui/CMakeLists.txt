@@ -368,6 +368,26 @@ if(TARGET test_ui_debug_overlay)
   target_include_directories(test_ui_debug_overlay PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
+# The T9 gesture suite: the additive WidgetPaint flag bits and the theme's
+# double_click_time metric. It drives REAL GuiContext frames (an edge is a
+# change, so nothing about one can be seen without two frames) and reaches
+# into the src tree for the two folds the composed widgets themselves call -
+# begin_widget_paint is exercised through button_behavior, and
+# fold_double_click is called exactly where button() calls it - so the
+# shipped path is what is measured. The font bake rides along because
+# widgets.hpp pulls the font types in; no renderer and no window, the same
+# purity class as test_ui_gui_golden.
+ws_add_test(ui_gesture
+  SOURCES tests/test_ui_gesture.cpp
+          tests/ui_gui_r2d_stub.cpp
+          src/text/font.cpp
+          src/text/stb_impl.cpp
+  LINK ws::ui_gui
+  DEPENDS stb)
+if(TARGET test_ui_gesture)
+  target_include_directories(test_ui_gesture PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
 # The P1 font-bake quality suite (the ui-skin plan): the pure-CPU bake
 # + the embedded Inter arrays, nothing else on the link line - no gui
 # archive, no renderer, no window (the same purity class the font half

@@ -69,6 +69,7 @@ constexpr MetricEntry kMetricEntries[] = {
     {"tooltip_delay", &ChromeTheme::tooltip_delay},
     {"long_press_time", &ChromeTheme::long_press_time},
     {"menu_open_delay", &ChromeTheme::menu_open_delay},
+    {"double_click_time", &ChromeTheme::double_click_time},
     {"label_char_width", &ChromeTheme::label_char_width},
     {"label_inset", &ChromeTheme::label_inset},
     {"check_inset", &ChromeTheme::check_inset},

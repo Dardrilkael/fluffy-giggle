@@ -484,6 +484,28 @@ public:
     // True when `id` holds the keyboard focus. kInvalidWidgetId is pinned
     // false, like is_hot/is_active.
     bool is_focused(WidgetId id) const;
+    // --- T9: the focus edges --------------------------------------------
+    // The pair that says a row's focus just arrived or just left, which
+    // no amount of looking at `focused` can tell you: a row either has
+    // the focus or it does not, and BOTH of those are true on the frame
+    // after it landed. Between them they cover every way the focus moves
+    // (Tab, a press claim, press-elsewhere, a veil, set_focus) without
+    // any of those sites needing to announce itself - the writers go
+    // through note_focus_move, which is the only place an edge can be
+    // seen, because an edge is a WRITE and not a state.
+    //
+    // focus_arrived: the focus moved this frame and `id` holds it now.
+    // kInvalidWidgetId is pinned false - the sentinel never holds the
+    // focus. A frame in which the focus never moved is false for every
+    // id, INCLUDING the one that kept it: an edge is a change.
+    bool focus_arrived(WidgetId id) const;
+    // focus_left: the mirror - the focus moved this frame, away from `id`
+    // (which held it). Reports on the frame the focus GOES, which is the
+    // frame the row that lost it runs in - the deferred moves land at
+    // end_frame, so that is the NEXT frame's widgets, not the frame the
+    // key arrived in. A clear (kInvalidWidgetId) reports once, to
+    // whoever had it.
+    bool focus_left(WidgetId id) const;
     // Moves the keyboard focus to `id` - kInvalidWidgetId clears it. No
     // registration check: focus is just the id; the next press-elsewhere
     // or Tab move applies the rules. A changed, valid id requests reveal
@@ -840,6 +862,14 @@ private:
     // press-to-focus reads). Registration is a handful of ids, so the
     // linear walk is the whole story.
     bool is_registered_focusable(WidgetId id) const;
+    // The ONE writer of `focused_`. Every mover of the focus - a press
+    // claim, the press-elsewhere clear, Tab, the spatial arrows, the
+    // veil's drop and restore, set_focus - goes through here, because an
+    // edge is only knowable at the write and a snapshot is not: see the
+    // focus_edge_ / focus_edge_prev_ members. It does not decide WHEN the
+    // focus moves (that arbitration is untouched); it records that it
+    // did, so a row can be told exactly once.
+    void note_focus_move(WidgetId new_focus);
 
     IdStack ids_;
     ws::input::InputFrame input_;  // copied in by begin_frame - the frame's snapshot
@@ -905,6 +935,25 @@ private:
     // claim); moved by a press on a focusable, cleared by a press
     // elsewhere or a modal veil, cycled by Tab.
     WidgetId focused_ = kInvalidWidgetId;
+    // T9's edge pair, and the reason it is a FLAG rather than a snapshot:
+    // most moves of the focus in this gui are DEFERRED - Tab and the
+    // spatial arrows resolve at end_frame, after every widget has run, and
+    // so does the press-elsewhere clear. A snapshot taken at begin_frame
+    // answers "nothing changed" to the deferred landing: by the time the
+    // row runs, `focused_` already reads as the new value AND the snapshot
+    // reads the new value with it, so the two agree and the transition is
+    // gone. An edge remembered at the write is the only thing that
+    // survives that boundary, and it survives exactly one frame: cleared at
+    // end_frame's focus section, so a move made while widgets ran reports
+    // to the widgets after it in the SAME frame, and a move made by the
+    // end_frame resolve reports to the next frame's widgets - which is the
+    // frame they actually run in.
+    //
+    // `focus_edge_prev_` is what `focused_` held before that move: the one
+    // row the focus left. `focus_edge_` is the "it moved" fact, valid until
+    // the next end_frame clears it.
+    WidgetId focus_edge_prev_ = kInvalidWidgetId;
+    bool focus_edge_ = false;
     // This frame's press landed on a focusable (state() latches it at
     // the press edge) - end_frame's press-elsewhere clear holds its fire.
     bool press_focused_ = false;

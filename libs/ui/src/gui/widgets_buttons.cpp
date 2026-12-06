@@ -37,6 +37,13 @@ bool button(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
     ButtonResult result =
         button_behavior(gui, row.id, row.rect, disabled, {}, style);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    // T9: the click-pair clock, folded in the composed widget for the same
+    // reason fold_hover_t is - the behavior half is theme-free by contract
+    // and the window it needs is a theme metric. Sets
+    // result.double_clicked (the WidgetPaint bit the whole set now carries),
+    // which the convenience return below does not surface; an app that wants
+    // it reads the split API's ButtonResult.
+    fold_double_click(gui, row.id, result, theme);
     WS_GUI_NOTE_SEMANTICS(gui, Role::button, row.id, row.rect, label, result);
     paint(theme, &WidgetPainters::button, &button_draw, row.rect,
           result, theme, label, icon);
