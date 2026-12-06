@@ -1377,10 +1377,25 @@ TEST_CASE("the palette's compact header draws no heading at all") {
     // The 2026 redesign: the palette carries NO heading - the tool row
     // and the search are the panel's own chrome (every row a compact
     // select or input, no section title to shout over the symbols).
-    // With a strong face installed the palette still draws zero
-    // strong-face texts, and the fontless stock draws zero texts at
-    // all - the seam's count is the absence's own proof.
-    CHECK(ws::ui::gui_test::stub.texts == 0u);
+    // What the strong face draws is the five SHELVES' titles and
+    // nothing else. A shelf labels the parts it holds and belongs
+    // above them; a heading would sit above the shelves and shout, and
+    // the redesign's whole point is that it does not. The STRINGS are
+    // the proof, not the count: any five rows would satisfy "five",
+    // and a bare "zero strong-face texts" was already wrong the moment
+    // the shelves grew titles - which is why this case failed.
+    const auto shelf_title = [](const std::string& drawn) {
+        const std::size_t paren = drawn.rfind(" (");
+        return paren == std::string::npos ? drawn : drawn.substr(0, paren);
+    };
+    std::vector<std::string> shelves;
+    shelves.reserve(ws::ui::gui_test::stub.text_log.size());
+    for (const std::string& drawn : ws::ui::gui_test::stub.text_log) {
+        shelves.push_back(shelf_title(drawn));
+    }
+    CHECK(shelves ==
+          std::vector<std::string>({"Passive", "Sources", "Semiconductors",
+                                    "Switches", "Power"}));
 
     // And without a strong face the panel degrades to bars like every
     // other row - one text fewer, no crash, the one-font rule.
