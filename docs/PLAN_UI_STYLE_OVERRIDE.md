@@ -1,11 +1,21 @@
 # UI Task — Sparse per-widget style override (T12)
 
-Status: **DESIGN ONLY — reviewed before any code lands.** This document is
-T12's whole deliverable. The task is explicit: *"Write the design first (in
-`docs/`), get it reviewed before coding."* Nothing here is implemented, no
-header changed, no widget changed, and the acceptance bar below is a
-reviewed design rather than a green suite. Every fact in §2 was measured
-against the tree at `264bf7804` (T11) rather than estimated.
+Status: **DESIGN ONLY — reviewed; three of four open questions are now
+decided (§8).** This document is T12's whole deliverable. The task is
+explicit: *"Write the design first (in `docs/`), get it reviewed before
+coding."* Nothing here is implemented, no header changed, no widget
+changed, and the acceptance bar below is a reviewed design rather than a
+green suite. Every fact in §2 was measured against the tree at `264bf7804`
+(T11) rather than estimated; §5.1's sizes were measured on MSVC /O2 x64
+after the review pass changed the struct.
+
+Revision pass: the first draft posed four questions in §8. Review answered
+three, and each answer changed the struct — four font slots collapsed to
+one (64 → **40 bytes**), an explicit `text_role` field replaced an
+inference that turned out to be unimplementable, and the face block was
+kept whole on a structural argument after a factual correction (§8.3).
+§2's honesty rule and §5.1's per-field labels exist because review caught
+the draft applying "design from demand" to one block and not the others.
 
 The premise: `ws::ui` is a library, and an app must be able to restyle
 **one widget** — or one *class* of widget — without forking. egui answered
@@ -92,34 +102,60 @@ the tree (`git grep` at `264bf7804`) and every field written on one:
 | **faces** (`control_bg`, `control_hovered`) | **2** | the primary action, re-skinned accent-on-accent — `ui_painters.hpp:47-48` |
 | everything else | 0 | |
 
-**Two findings, and the second is the one that matters.**
+**Two findings, a naming trap, and one honesty rule.**
 
-1. **The demand is two fields plus one borrowed object, and a name
-   mismatch the task's sketch hides.** Of the seven fields the task's
-   pseudocode proposes
-   (`face`, `face_hover`, `face_pressed`, `text`, `border`, `radius`,
-   `border_width`), only **`text` has real callers (9)** — and no field of
-   that name has any, because `ChromeTheme` spells the control faces
-   `control_bg` / `control_hovered` / `control_pressed`. A reviewer reading
-   the sketch would conclude the struct's face block is ready to ship; the
-   census says those three names do not exist, and the two sites that do
-   write a face write the ones under different names. Either the struct
-   adopts `control_*` (and stops being a port of egui's names) or it keeps
-   egui's names and needs a rename layer nobody asked for.
-   That is not a reason to ship fewer fields for ever, but it is a reason
-   not to *design* around the sketch, and a reason to be explicit with the
-   reviewer about which parts are demand and which are proposal.
+1. **The demand is two fields plus one borrowed object — and only those.**
+   `text` carries 9 of the 15 writes and `font` carries 4. Everything else
+   in the proposed struct has **zero** callers in the tree: the three
+   control faces, `border`, `radius`, `border_width`. That does not mean
+   ship only `text` and `font` — see the honesty rule below — but it does
+   mean the census alone justifies exactly two value fields and one
+   borrowed pointer, and anything beyond that is a proposal a reviewer is
+   entitled to price.
 2. **`font` is a quarter of the demand and it is not a "style" at all in
    the task's sense.** The pseudocode `StyleOverride` has no font field.
    A design that ships only `{face, face_hover, face_pressed, text, border,
    radius, border_width}` answers *none* of the `font` quarter, and the
    `font` quarter cannot be expressed as a color or a float — it is a
    borrowed object, exactly like the theme's own four font pointers.
-
+   One refinement the census forces: all four writes land on the **`font`**
+   field alone (sourcing from the mono or strong bake — `side_panels.cpp:2763`,
+   `:2883`, `chatter/main.cpp:525`, `widgets_basic.cpp:426`), and
+   **zero** write `font_strong`, `font_small` or `font_mono` as slots. So
+   the font block is one slot, not four, unless proposing the other three
+   is a deliberate act.
    The rest of §5 is shaped by this: the struct must carry a borrowed
    object alongside its value fields, which is a different shape from
    egui's per-widget style structs and is the reason this design is not
    simply a port of `widget_style/mod.rs`.
+
+**The naming trap.** Of the seven fields the task's pseudocode proposes
+(`face`, `face_hover`, `face_pressed`, `text`, `border`, `radius`,
+`border_width`), **not one field of that name exists on `ChromeTheme`** —
+the control faces are `control_bg` / `control_hovered` / `control_pressed`.
+A reviewer reading the sketch would conclude the face block is ready to
+ship under those names; the census says the two sites that write a face
+write different ones. Either the struct adopts `control_*` (and stops being
+a port of egui's names) or it keeps egui's names and needs a rename layer
+nobody asked for. §5.1 takes the first branch.
+
+**The honesty rule.** "Design from demand" cannot be the only rule, or it
+would delete the face block (`radius`, `border` and `border_width` have no
+callers either, and §5 recommends shipping those). So every part of the
+struct is labelled here and in §5.1, and the labels are not all the same:
+
+| part | callers | label |
+|------|--------:|-------|
+| `text` | 9 | **demand** |
+| `font` | 4 | **demand** (one slot only) |
+| `control_bg` / `control_hovered` / `control_pressed` | 2 / 0 / 0 | **proposal** — see §5.3's pressed-rung argument |
+| `text_role` | 0 | **proposal** — required by §6's checker, not by demand |
+| `border` | 0 | **proposal** (the task's own constraint 4 asks for it) |
+| `radius` / `border_width` | 0 | **proposal** |
+
+Shipping a proposal is fine when it is priced and argued; shipping it
+*because* the census supports it is not, and that is the mistake this
+paragraph exists to stop.
 
 This also exposes a bug-shaped detail in the idiom worth recording: a
 caller that writes `section.text = theme.text_secondary` gets a rung the
@@ -264,6 +300,21 @@ and gives `contrast_failures` a single honest place to look (§6).
     // (fully transparent) and a caller must be able to ask for one.
     inline constexpr std::uint32_t kNoFace = 0xFFFFFFFFu;
 
+    // Which contrast class a text override is held to. The checker needs
+    // this because it CANNOT be inferred: by the time override_failures()
+    // sees ov.text, the value is a bare rgba with no record of which base
+    // face it was borrowed from.
+    // THREE roles, because ChromeTheme has three text classes, not two -
+    // this was two until the revision pass and the difference is not
+    // cosmetic (see the on_accent note in §6): body and text_secondary at
+    // 4.5:1, text_muted at 3:1, and text_on_accent at 3:1 against the
+    // ACCENT FACES rather than the backgrounds. A two-role enum makes the
+    // repo's own primary-button skin fail its own checker.
+    // Body is the default so silence is the strict reading; every other
+    // role is an explicit opt-down. Fail-safe, not fail-quiet.
+    enum class TextRole { body, hint, on_accent };
+    inline constexpr TextRole kDefaultTextRole = TextRole::body;
+
     struct StyleOverride {
         // --- faces -------------------------------------------------
         // NAMED AFTER ChromeTheme's OWN FIELDS, deliberately. The task's
@@ -272,30 +323,39 @@ and gives `contrast_failures` a single honest place to look (§6).
         // control_hovered, control_pressed). An override the caller already
         // knows how to write is the whole point, so the names follow the
         // theme rather than egui's vocabulary - one more reason this is
-        // not a port of widget_style/mod.rs. Each is "the face this class
-        // uses"; a sentinel means the base theme's own face carries.
-        std::uint32_t control_bg     = kNoFace;  // the resting control face
-        std::uint32_t control_hovered   = kNoFace;
-        std::uint32_t control_pressed   = kNoFace;
-        std::uint32_t text         = kNoFace;
-        std::uint32_t border       = kNoFace;
+        // not a port of widget_style/mod.rs.
+        // PROPOSAL, not demand: the census writes 2 faces across both
+        // sites. §5.3 is the argument for shipping the whole triple
+        // anyway. A sentinel means the base theme's own face carries.
+        std::uint32_t control_bg       = kNoFace;  // the resting control face
+        std::uint32_t control_hovered  = kNoFace;
+        std::uint32_t control_pressed  = kNoFace;
+        // DEMAND - 9 of the 15 writes in the tree.
+        std::uint32_t text             = kNoFace;
+        // PROPOSAL, owned by §6 rather than by any caller: the checker
+        // cannot infer a text's class from its value (see TextRole).
+        TextRole     text_role        = kDefaultTextRole;
+        // PROPOSAL - the task's constraint 4 asks for it; no caller yet.
+        std::uint32_t border          = kNoFace;
         // --- metrics ------------------------------------------------
         // Negative means "not set", the rule already spelled by the
         // radius_* role fields in ChromeTheme and read through their
         // accessors. Reusing that sentinel is deliberate: one rule, not two.
+        // PROPOSAL - no caller yet.
         float radius      = -1.0f;
         float border_width = -1.0f;
-        // --- faces that are loaded objects, not values ---------------
-        // A quarter of the repo's real overrides (4 of the 15 field
-        // writes) — and the half the task's pseudocode has no field
-        // for. A raw Font* rather than a uint32: a sentinel
-        // cannot express "no override" and "use the base's null"
-        // without inventing a fake address, and the theme already
-        // borrows these pointers.
-        const r2d::Font* font         = nullptr;  // null = no override
-        const r2d::Font* font_strong  = nullptr;
-        const r2d::Font* font_small   = nullptr;
-        const r2d::Font* font_mono    = nullptr;
+        // --- the borrowed object --------------------------------------
+        // DEMAND - 4 of the 15 writes, and the quarter the task's
+        // pseudocode has no field for. ONE slot, not four: every write in the tree
+        // lands on `font` (sourcing from the mono or strong bake), and none
+        // writes font_strong / font_small / font_mono as slots, so those
+        // three are not proposed - they are added when a caller appears.
+        // A raw Font* rather than a uint32: a sentinel cannot express
+        // "no override" and "use the base's null" without inventing a fake
+        // address, and the theme already borrows these pointers. NOTE this
+        // pointer is a runtime-loaded address, which is why it cannot take
+        // part in a constexpr variant table (§5.2).
+        const r2d::Font* font = nullptr;  // null = no override
     };
     }
 
@@ -309,18 +369,22 @@ Design notes:
 - **No `std::uint64_t` masks, no `std::bitset`, no enum class per
   field.** A sentinel-defaulted POD keeps the struct `constexpr`-friendly,
   trivially copyable, and aggregate-initializable with designated
-  initializers — `StyleOverride{.control_bg = theme.danger}`, which is the
+  initializers — `StyleOverride{.text = base.text_secondary}`, which is the
   spelling a caller reads, and reads exactly like the idiom it replaces.
+  (`TextRole` is the one exception, and it is not a sentinel — it is a
+  small enum with a default, which costs no sentinel and cannot be
+  silently unset.)
 - **Trivially copyable, so it can live in a caller's static storage or a
   fixed array beside its variants without any allocation machinery.**
-  Measured on MSVC /O2 x64: **64 bytes** (five uint32 + two float = 28,
-  padded to 32 for the pointer block, then four pointers). Trivially
-  copyable, an aggregate, standard-layout — so it stays usable in a
-  `constexpr` variant table and `static_assert`-able.
-- **The font fields are NOT part of the "style" `StyleOverride`** in the
-  sense the task meant, but they have to be, because they are a quarter of
-  the repo's real overrides and the pseudocode's seven value fields cover
-  none of them. §5.3 handles the resulting JSON question.
+  Measured on MSVC /O2 x64: **40 bytes** (five uint32 + a 4-byte enum +
+  two float = 32, then one pointer). Trivially copyable, an aggregate,
+  standard-layout — so it stays usable in a `constexpr` variant table and
+  `static_assert`-able. Dropping three font slots and adding `text_role`
+  moved it 64 → 40; both changes came out of the same review.
+- **The font pointer is NOT part of the "style" `StyleOverride`** in the
+  sense the task meant, but it has to be, because it is a quarter of the
+  repo's real overrides and the pseudocode's seven value fields cover none
+  of them. §5.3 handles the resulting JSON question.
 
 ### 5.2 `themed()` — the one resolver
 
@@ -329,10 +393,21 @@ Design notes:
     [[nodiscard]] constexpr ChromeTheme themed(const ChromeTheme& base,
                                                const StyleOverride& ov);
 
-It is `constexpr` because both inputs are literal types — a static
-variant table can be built at compile time the way `kDefaultChrome` is.
-`constexpr` also means it can be `static_assert`ed, which is the cheapest
-possible contract.
+It is `constexpr`, and that buys `static_assert` — the cheapest possible
+contract. But the "build a whole table at compile time" reading is only
+true **for the value fields**, and the doc has to say so:
+
+- Every field except `font` is a literal type, so a table of pure
+  value-field overrides can be `constexpr` the way `kDefaultChrome` is.
+- **`ov.font` is a runtime-loaded address** (an r2d bake the app loads at
+  startup), so any variant that includes it cannot be a constant
+  expression, whatever `themed()`'s `constexpr` says. A font override's
+  variant table is an ordinary `const` array built at setup, not a
+  compile-time one. This is not a wart to design around — it is the same
+  lifetime rule `ChromeTheme`'s own font pointers already follow — but it
+  means an implementation must not claim "the whole table is constexpr",
+  and §7.2's static_assert plan has to test the value-field cases and
+  treat the font case as a runtime assertion.
 
 What it does, field by field: for each face, `ov.control_bg != kNoFace ?
 ov.control_bg : base.control_bg` (and likewise for `control_hovered`,
@@ -359,10 +434,15 @@ declares its variants once and indexes them:
     const ChromeTheme quiet   = themed(base, StyleOverride{.text = dim(base.text, 0.7f)});
     const ChromeTheme section = themed(base, StyleOverride{.text = base.text_secondary});
     const ChromeTheme code    = themed(base, StyleOverride{.font = font_mono_});
-    // The one face override the repo has, converted (ui_painters.hpp:46-49):
+    // The one face override the repo has, converted (ui_painters.hpp:46-49).
+    // Note text_role: the label sits ON the accent face, so it is the
+    // on-accent class (3:1 against the control faces), not body text. Without
+    // the explicit role the checker would hold an accent label to 4.5:1
+    // against the panel and report a failure that does not exist.
     const ChromeTheme primary = themed(base, StyleOverride{
         .control_bg = base.control_on, .control_hovered = base.accent_hover,
-        .text = base.text_on_accent});
+        .text = base.text_on_accent,
+        .text_role = TextRole::on_accent});
 
     // Per frame — no copy, no resolution, just a choice:
     gui::text_wrapped(layout, section, title);
@@ -377,6 +457,42 @@ unchecked pair in the tree into something `override_failures` can read.
 For a caller with genuinely dynamic variants (priorities, severity), the
 resolver is still per-call and still only one copy — which is the same
 cost the idiom pays today, never more.
+
+**Why the face block is a triple even though only two faces have callers.**
+The census supports two face writes, which would argue for one field. The
+theme's own structure argues for all three, and the theme wins:
+
+Every face family in `ChromeTheme` is a **triple** — resting, hover and
+pressed. `button_face_of` (`widgets_buttons.cpp:161`) makes this explicit:
+`ButtonStyle::primary` walks `control_on` → `accent_hover` →
+`control_pressed`, and `ButtonStyle::danger` walks an entirely separate
+triple, `danger` → `danger_hover` → `danger_pressed`. `apply_accent`
+derives `danger_pressed` precisely because it knew a family needs a
+pressed rung of its own.
+
+Now the evidence for `control_pressed`, which is subtler than it first
+looks, and the review of this draft corrected it:
+
+- The repo's existing face override (`ui_painters.hpp:47-48`) sets
+  `control_bg` and `control_hovered` but **not** `control_pressed`. At
+  first glance that looks like a fall-back-to-neutral bug. It is *not*:
+  `control_pressed` is itself derived from `control_on` (`theme_color.cpp`'s
+  `apply_accent` pulls it a quarter toward the control face), and
+  `text_on_accent` is walked against **both** `control_on` and
+  `control_pressed`. The primary button is therefore consistent today —
+  **by membership of the accent family, not by anything the override
+  does**.
+- The exposure appears the moment a caller wants a family the theme does
+  not already have: `.control_bg = base.danger` for a red primary action,
+  or `.control_bg = success_color(...)`. One write gives one rung; the
+  hover and pressed faces stay in the *old* family. The result is a button
+  whose resting face is red and whose pressed face is accent-blue — the
+  exact class of family mix-up `apply_accent` exists to prevent, and the
+  reason the danger family carries its own pressed rung at all.
+- So a block without `control_pressed` bakes in that gap: it is safe for
+  the one override that exists today and unsafe for every family a caller
+  adds tomorrow. Ship the triple as a **proposal**, priced as such (§2's
+  honesty rule), not justified by the census.
 
 **A named-variant helper for the common case.** Most callers do not want
 a table; they want "the theme, but this row is quiet". One thimble:
@@ -430,8 +546,11 @@ does the first and records the second.
 **(i) A checker entry point.** `contrast_failures` today reads the theme's
 own faces and checks them. Add the overload that checks a variant:
 
-    // The pairs a StyleOverride can affect, checked against the base
-    // theme's backgrounds. Empty = the variant is as honest as its base.
+    // Resolves the variant internally (themed(base, ov)), then checks what
+    // the override actually moved. Empty = the variant is as honest as its
+    // base. Resolution first is deliberate: an override that changes a
+    // control face changes what its own text sits on, so the pairs have to
+    // be evaluated against the RESOLVED faces, never the base's.
     [[nodiscard]] std::vector<ContrastFailure> override_failures(
         const ChromeTheme& base, const StyleOverride& ov);
 
@@ -439,23 +558,60 @@ It reuses the existing pair table's structure (the same `Pair` array and
 the same `contrast_ratio`) and adds the pairs the override actually
 touches:
 
-- `ov.control_bg` against `panel_bg` / `control_bg` at **3:1** — the
-  WCAG 1.4.11 "identify the component" ratio, exactly the class
-  `control_on` is checked in. A caller who paints one button green has
-  moved a state-carrying face and owes the same ratio.
-- `ov.control_hovered` / `ov.control_pressed` are **exempt**, like every
-  hover rung in this theme: the pointer is the indicator.
-- `ov.text` against `panel_bg` / `control_bg` at **4.5:1** if it is body
-  text, and at **3:1** if it is a hint — which means the caller must say
-  which. That is expressible without a new parameter, because
-  `text_secondary`'s and `text_muted`'s own classes are already
-  documented: **the checker compares the override's text against the
-  ratio the base's own rung of the same role clears**, so an override
-  spelled as `text_secondary` is held to 3:1 and one spelled as a body
-  `text` is held to 4.5. The caller picks the role by which base face it
-  borrows from, which is a spelling it already understands.
+- `ov.control_bg` against the **resolved** `panel_bg` / `control_bg` at
+  **3:1** — the WCAG 1.4.11 "identify the component" ratio, exactly the
+  class `control_on` is checked in. A caller who paints one button green
+  has moved a state-carrying face and owes the same ratio. Checked against
+  the resolved face, so a variant that paints its control face red and its
+  text white is judged as the pair it actually draws.
+- `ov.control_pressed` against `panel_bg` / `control_bg` at **3:1** too,
+  *if it is set* — same class as `control_bg`, and the reason §5.3's
+  pressed-rung argument matters: a pressed rung inherited from the base
+  family is exempt (the pointer is the indicator), but a pressed rung the
+  caller wrote is a state-carrying face it owns. That asymmetry is the
+  point — an inherited rung cannot be inconsistent with the family it came
+  from; a written one can.
+- `ov.control_hovered` is **exempt**, like every hover rung in this theme:
+  the pointer is the indicator. (`control_pressed` is above, with the
+  written-versus-inherited split.)
+- `ov.text`, at the ratio and against the faces that `ov.text_role` names.
+  There are **three** roles, because `ChromeTheme` has three text classes
+  and not two — this draft shipped with two until the revision pass and the
+  gap is not cosmetic:
+  - **`body`** (the default) → 4.5:1 against `panel_bg` and `control_bg` —
+    the class `text` and `text_secondary` are checked in.
+  - **`hint`** → 3:1 against `panel_bg`, `control_bg` **and `bar_bg`** —
+    the class `text_muted` is checked in, three pairs because a hint lands
+    on all three.
+  - **`on_accent`** → 3:1 against the **variant's own `control_bg` and
+    `control_pressed`** — the class `text_on_accent` is checked in, and it
+    is the class a primary button's label belongs to. Without it, checking
+    an accent label at 4.5:1 against the panel reports a failure the stock
+    theme does not have (an accent white enough for 4.5 against the panel
+    fails `control_on`'s own 3:1 pair — the comment on that pair in
+    `theme_color.cpp` says so), which would make converting
+    `ui_painters.hpp` fail §7.4's "empty for every variant the repo wants".
+  **Why the role has to be an explicit field rather than inferred.** This
+  draft's first attempt proposed inferring the class from *which base face
+  the value came from* — "an override spelled `text_secondary` is a hint,
+  one spelled `text` is body" — and that **cannot be implemented**. By the
+  time `override_failures` sees the override, `ov.text` is a bare
+  `uint32_t` rgba with no record of the expression that produced it; the
+  theme's `text_secondary` and a caller's hand-picked `dim(text, 0.45f)`
+  are indistinguishable at that point. The information is gone at the call
+  boundary, so it has to be carried in the struct or the check silently
+  guesses. Hence `text_role`.
+  The default is `body` — the **strict** reading — so an override that does
+  not say is held to 4.5:1 and a caller who wants another class opts down
+  explicitly. Fail-safe rather than fail-quiet: an accidental `body`
+  produces a *visible* failure the caller fixes, where an accidental
+  inherit would produce a quiet one.
 - `ov.border` is exempt (decorative, `border`'s own class).
 - `ov.font` cannot fail a color check; not checked.
+- **`control_bg` set without `control_pressed`** produces a one-field
+  note, not a failure: the pressed rung stays in the base family (§5.3),
+  which is legal but worth seeing on the surface that motivated this task.
+  Recorded so it is a decision rather than an accident.
 
 **(ii) The documented fallback, which is what ships first if (i) is
 deferred:** a paragraph in `theme_override.hpp` saying an override is the
@@ -482,66 +638,153 @@ implementation would have to prove, listed here so the reviewer can
 approve or reject it as a whole:
 
 1. `sizeof(StyleOverride)` is a compile-time constant and a
-   `static_assert` pins it (64 bytes on MSVC x64 today), so a "small"
-   struct cannot quietly grow.
+   `static_assert` pins it (**40 bytes** on MSVC x64 today, down from 64
+   when the font block was four slots), so a "small" struct cannot quietly
+   grow.
 2. `themed()` is `constexpr`: a `static_assert(themed(kDefaultChrome,
    StyleOverride{}) == kDefaultChrome)` — the identity — plus a case per
-   field, asserting that an unset field carries the base's *resolved*
-   value rather than the sentinel.
-3. `override_failures` returns empty for every variant the repo actually
+   *value* field, asserting that an unset field carries the base's
+   *resolved* value rather than the sentinel. The font case is a
+   **runtime** assertion, not a constant expression (§5.2), because the
+   pointer is a runtime-loaded address; the identity case and every
+   value-field case stay compile-time.
+3. `TextRole` defaults to `body`, so a
+   `static_assert(themed(kDefaultChrome, StyleOverride{.text = 0}) == 
+   themed(kDefaultChrome, StyleOverride{.text = 0, .text_role = TextRole::body}))`
+   — the default is the strict class, spelled out as a compile-time fact
+   rather than a comment.
+4. `override_failures` returns empty for every variant the repo actually
    wants to build (the 13 real override sites become the test corpus,
    including the two face writes) and returns a failure for a
-   deliberately bad one.
-4. The alloc gate is unaffected: a variant table built at setup, and a
+   deliberately bad one — plus one case per `text_role`, since the
+   checker's two classes are the part the first draft got wrong.
+5. The alloc gate is unaffected: a variant table built at setup, and a
    frame that resolves an override per call, both stay at zero steady
    allocations — the variant table lives in caller/static storage, never
    per frame.
-5. **The pixel gate.** Every converted app-tier site is pinned
+6. **The pixel gate.** Every converted app-tier site is pinned
    byte-identical first, as the T6 refactor was (`test_ui_gui_golden`,
    `test_ui.cpp`'s `identical(stock, split)` memcmps). A conversion that
-   moves one pixel is a bug in the conversion, not an improvement.
-6. No painter signature changes: `test_ui_modifiers`' frozen-signature
+   moves one pixel is a bug in the conversion, not an improvement. This is
+   also what proves the pressed-rung change is behaviour-preserving:
+   converting `ui_painters.hpp:46-49` must draw identically today, which
+   it can only do if the pressed rung it already inherits still resolves
+   to the same value through `themed()`.
+7. No painter signature changes: `test_ui_modifiers`' frozen-signature
    half (11 `static_assert`s over the shipped `*_draw` functions) is
    re-run unchanged, because a design that touched a row would break it.
 
-## 8. Open questions for the reviewer
+## 8. Decisions taken at review, and what is still open
 
-- **Does the font block belong in `StyleOverride`?** It is a quarter of the
-  real overrides (4 of the 15 field writes) and it is not a "face", so
-  including it makes the struct half face and half equipment. The
-  alternative is a separate `StyleFonts` — but that is two structs for one
-  call site.
-  Recommendation: one struct, with the font block clearly separated and
-  documented as borrowed objects, because the alternative doubles the API
-  for the caller's convenience rather than its own.
-- **`override_failures`' role-spelling heuristic.** Deciding "is this
-  override's text a hint or body text" by which base face it borrows is
-  clever, and clever is a maintenance cost. The honest alternative is an
-  explicit `text_role` field. Recommendation: keep the heuristic, and add
-  the explicit field only if a caller needs both roles in one override.
-- **Should a variant be its own type?** Giving it a distinct name
-  (`StyleVariant`) would make it greppable at call sites and let a future
-  debug overlay colour-code it — at the cost of a type that is
-  implicitly convertible everywhere a theme is. Recommendation: no
-  type; `ChromeTheme` is the type, and grep finds the *idiom* by its
-  declaration sites instead.
-- **The face block's size.** Ship all of
-  `control_bg`/`control_hovered`/`control_pressed`
-  (they are nearly free and they answer the constraint the task actually
-  wrote), or ship only the one the census uses plus `text` and grow on
-  demand? Note what the census changed here: the first draft said "almost
-  no callers" and recommended the small block, and it was wrong — the repo
-  writes two faces today, so "grow on demand" means "grow the day the
-  primary button's pressed rung wants an override". Recommendation: ship
-  the full block, because a half-override struct that cannot express a
-  pressed rung invites exactly the silent breakage the task is trying to
-  prevent — and because the census has already demonstrated once that
-  "no caller" can be a counting error rather than a fact.
+The first draft of this section posed four questions. Three have been
+answered; the answers changed the struct, so they are recorded as decisions
+rather than as open questions. One remains open.
+
+### 8.1 Decided: one struct, and the font block is ONE slot
+
+**Question.** Does the font block belong in `StyleOverride` at all, given
+it is a borrowed object rather than a "style"?
+
+**Decision.** Yes, one struct. The font is a real quarter of the demand
+(4 of the 15 writes), and a second `StyleFonts` struct would mean two things
+to pass at one call site.
+
+**What the decision tightened.** The draft had four font slots
+(`font`, `font_strong`, `font_small`, `font_mono`), which was
+inconsistent: it justified the face block by demand but not the font
+block, where demand points the other way. All four writes in the tree land
+on the **`font`** field alone; `font_strong` / `font_small` / `font_mono`
+have **zero** writers. So the struct carries **`font` only**, and the other
+three are added when a caller appears. Measured consequence: the struct
+falls from 64 to **40 bytes** (§5.1).
+
+**What the decision also forced.** A font override is a runtime-loaded
+pointer, so a `constexpr` variant table cannot hold one. §5.2's "build it
+at compile time" claim is now scoped to the value fields only, and §7.2's
+`static_assert` plan treats the font case as a runtime assertion.
+
+### 8.2 Decided: replace the heuristic with an explicit `text_role`
+
+**Question.** Should `override_failures` infer a text override's contrast
+class from which base face it was borrowed from, or carry an explicit field?
+
+**Decision.** An explicit field. The heuristic **cannot be implemented**:
+by the time the checker receives the override, `ov.text` is a bare
+`uint32_t` with no record of the expression that produced it, so
+`text_secondary` and a hand-picked `dim(text, 0.45f)` are
+indistinguishable. Inference after that boundary is a guess wearing a
+comment.
+
+**Chosen shape.** `enum class TextRole { body, hint, on_accent };`
+defaulting to **`body`** — the strict 4.5:1 class. Silence is therefore the
+strict reading, and a caller who wants the 3:1 `hint` or the `on_accent`
+class opts down explicitly.
+The alternative default (`hint`, opt *up* to body) is fail-quiet: an
+accidental default would let weak text through, which is the whole failure
+this section exists to prevent.
+
+**Recorded as a lesson.** A design note that requires information the call
+site does not carry is not a design note, it is a wish. The first draft's
+"clever, and clever is a maintenance cost" framing treated it as a style
+preference; the real problem was feasibility.
+
+### 8.3 Decided: full face block, on structural rather than census grounds
+
+**Question.** Ship all of `control_bg` / `control_hovered` /
+`control_pressed`, or only the fields with callers?
+
+**Decision.** Ship the triple.
+
+**Structural argument.** Every face family in `ChromeTheme` is a triple —
+resting, hover, pressed. `button_face_of` walks `control_on` →
+`accent_hover` → `control_pressed` for the primary style and `danger` →
+`danger_hover` → `danger_pressed` for the danger style, and
+`apply_accent` derives `danger_pressed` because it knew a family needs its
+own pressed rung.
+
+**The concrete evidence, and the correction it needed.** The primary-action
+re-skin overrides resting and hover but not pressed, so pressing that
+button keeps the theme's `control_pressed`. The first reading of that is
+"it falls back to a neutral face, which is exactly what `apply_accent`
+exists to prevent" — and it is **wrong**: `control_pressed` is derived from
+`control_on` and `text_on_accent` is walked against both, so the primary
+button is consistent today **by membership of the accent family, not by
+anything its override does**. The exposure is real but different: it
+appears when a caller wants a family the theme does not already have
+(`.control_bg = base.danger` for a red primary action). One write gives one
+rung; hover and pressed stay in the old family, and the button's pressed
+face comes back accent-blue. That is the mix-up the triple prevents.
+
+**And the consistency rule this imposes on the document.** `border`,
+`radius` and `border_width` also have zero callers, so "ship what the
+census shows" cannot be the rule — it would delete them too. The honest
+framing is: **`text` and `font` are demand; the rest is a priced
+proposal**, and §2's honesty rule plus §5.1's labels now say exactly which
+is which, per field.
+
+### 8.4 Still open: should a variant be its own type?
+
+Giving it a distinct name (`StyleVariant`) would make it greppable at call
+sites and let a future debug overlay colour-code it — at the cost of a type
+that is implicitly convertible everywhere a theme is.
+
+Recommendation: **no type**. `ChromeTheme` is the type, and grep finds the
+*idiom* by its declaration sites instead. The argument for a type is
+strongest if a later task wants to colour-code overridden widgets in the
+debug overlay (the T11/T8 machinery) — if that arrives, this is the
+question to revisit.
 
 ## 9. Acceptance
 
 - This document exists under `docs/`, is committed, and has been
-  **read and accepted by the user** before any header is written.
+  **reviewed by the user**, whose three decisions are recorded in §8.
+  The implementation is still gated on the §8.4 question (own type, or
+  `ChromeTheme`) — and on the user accepting this revision.
 - No code, no test, and no `CLAUDE.md` rulebook entry landed with this
   task. The rulebook entry is part of the implementation task, not the
   design task — writing it now would document an API nobody has approved.
+- What the revision pass has to be judged on, rather than the first
+  draft: every claim in §2 and §5 is either measured or labelled
+  `proposal`; §6's checker no longer depends on information the call site
+  cannot carry; and the pressed-rung claim is the corrected version, not
+  the plausible-but-wrong one (§8.3).
