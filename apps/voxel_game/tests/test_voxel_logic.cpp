@@ -960,67 +960,82 @@ TEST_CASE("atlas: the face->tile map matches the block vocabulary") {
   const auto t = [](B block, int face) {
     return voxel::atlas::kTileFor[static_cast<std::size_t>(block)][face];
   };
-  CHECK(t(B::grass, 0) == 0);   // grass_block_top
+  CHECK(t(B::grass, 0) == 0);   // grass_top
   CHECK(t(B::grass, 1) == 1);   // dirt
-  CHECK(t(B::grass, 2) == 2);   // grass_block_side
+  CHECK(t(B::grass, 2) == 2);   // grass_side
   CHECK(t(B::grass, 5) == 2);
   CHECK(t(B::dirt, 0) == 1);    // dirt everywhere
   CHECK(t(B::dirt, 4) == 1);
   CHECK(t(B::stone, 3) == 3);   // stone everywhere
-  CHECK(t(B::wood, 0) == 4);    // oak_log_top
+  CHECK(t(B::wood, 0) == 4);    // log_top
   CHECK(t(B::wood, 1) == 4);
-  CHECK(t(B::wood, 2) == 5);    // oak_log side
+  CHECK(t(B::wood, 2) == 5);    // log_side
   CHECK(t(B::wood, 5) == 5);
   CHECK(t(B::sand, 0) == 6);    // sand everywhere
   CHECK(t(B::sand, 5) == 6);
 }
 
 TEST_CASE("atlas: the automatic creator's derived contract is pinned") {
-  // scripts/create_atlas.py derives the tile set FROM THE PACK; these
-  // pins hold the derivation still matches what the game reads:
-  // The original eight base textures remain first-use stable. The full
-  // supplied resource pack adds seven distinct block textures after them.
-  // A local checkout may still have the old generated header until the
-  // user runs create_atlas.py against the supplied pack.
+  // scripts/create_atlas.py derives the tile set from the asset
+  // directory + manifest (apps/voxel_game/assets - the repo's own
+  // original art); these pins hold the derivation still matches what
+  // the game reads. The first eight slots cover the base blocks; the
+  // shipped 25-tile set adds one slot per further block after water.
   CHECK(voxel::atlas::kTileCount >= 8);
   CHECK(voxel::atlas::kTilePixels == 64);
-  // First-use order: grass top, dirt, grass side, stone, oak top,
-  // oak side, sand, water - the manifest the creator pinned.
-  CHECK(std::string(voxel::atlas::kTileNames[0]) == "grass_block_top");
+  // First-use order: grass top, dirt, grass side, stone, log top,
+  // log side, sand, water - the manifest the creator pinned.
+  CHECK(std::string(voxel::atlas::kTileNames[0]) == "grass_top");
   CHECK(std::string(voxel::atlas::kTileNames[1]) == "dirt");
-  CHECK(std::string(voxel::atlas::kTileNames[2]) == "grass_block_side");
+  CHECK(std::string(voxel::atlas::kTileNames[2]) == "grass_side");
   CHECK(std::string(voxel::atlas::kTileNames[3]) == "stone");
-  CHECK(std::string(voxel::atlas::kTileNames[4]) == "oak_log_top");
-  CHECK(std::string(voxel::atlas::kTileNames[5]) == "oak_log");
+  CHECK(std::string(voxel::atlas::kTileNames[4]) == "log_top");
+  CHECK(std::string(voxel::atlas::kTileNames[5]) == "log_side");
   CHECK(std::string(voxel::atlas::kTileNames[6]) == "sand");
-  CHECK(std::string(voxel::atlas::kTileNames[7]) == "water_still");
+  CHECK(std::string(voxel::atlas::kTileNames[7]) == "water");
   if (voxel::atlas::kTileCount >= 15) {
     CHECK(std::string(voxel::atlas::kTileNames[8]) == "cobblestone");
-    CHECK(std::string(voxel::atlas::kTileNames[9]) == "oak_planks");
+    CHECK(std::string(voxel::atlas::kTileNames[9]) == "planks");
     CHECK(std::string(voxel::atlas::kTileNames[10]) == "bricks");
     CHECK(std::string(voxel::atlas::kTileNames[11]) == "glass");
-    CHECK(std::string(voxel::atlas::kTileNames[12]) == "oak_leaves");
+    CHECK(std::string(voxel::atlas::kTileNames[12]) == "leaves");
     CHECK(std::string(voxel::atlas::kTileNames[13]) == "coal_ore");
     CHECK(std::string(voxel::atlas::kTileNames[14]) == "iron_ore");
     CHECK(voxel::atlas::kTileFor[7][0] == 8);   // cobblestone
-    CHECK(voxel::atlas::kTileFor[8][0] == 9);   // oak planks
+    CHECK(voxel::atlas::kTileFor[8][0] == 9);   // planks
     CHECK(voxel::atlas::kTileFor[9][0] == 10);  // bricks
     CHECK(voxel::atlas::kTileFor[10][0] == 11); // glass
-    CHECK(voxel::atlas::kTileFor[11][0] == 12); // oak leaves
+    CHECK(voxel::atlas::kTileFor[11][0] == 12); // leaves
     CHECK(voxel::atlas::kTileFor[12][0] == 13); // coal ore
     CHECK(voxel::atlas::kTileFor[13][0] == 14); // iron ore
   }
+  // The shipped 25-tile set pins the late-block slots too: one tile
+  // per block after iron ore, in Block enum order.
+  if (voxel::atlas::kTileCount >= 25) {
+    CHECK(std::string(voxel::atlas::kTileNames[15]) == "gravel");
+    CHECK(std::string(voxel::atlas::kTileNames[16]) == "clay");
+    CHECK(std::string(voxel::atlas::kTileNames[17]) == "snow");
+    CHECK(std::string(voxel::atlas::kTileNames[18]) == "ice");
+    CHECK(std::string(voxel::atlas::kTileNames[19]) == "sandstone");
+    CHECK(std::string(voxel::atlas::kTileNames[20]) == "mud");
+    CHECK(std::string(voxel::atlas::kTileNames[21]) == "mossy_cobblestone");
+    CHECK(std::string(voxel::atlas::kTileNames[22]) == "red_sand");
+    CHECK(std::string(voxel::atlas::kTileNames[23]) == "basalt");
+    CHECK(std::string(voxel::atlas::kTileNames[24]) == "peat");
+    CHECK(voxel::atlas::kTileFor[14][0] == 15); // gravel
+    CHECK(voxel::atlas::kTileFor[20][0] == 21); // mossy stone
+  }
   // The (block, face) table: grass top 0, grass bottom dirt, sides
-  // grass_side; wood top/bottom oak_log_top, sides oak_log; water
-  // still-frame on top only; air -1 (never meshed). The full resource-pack
-  // table appends cobble/planks/bricks/glass/leaves/ore assets after water.
+  // grass_side; wood top/bottom log_top, sides log_side; water on top
+  // only; air -1 (never meshed). The shipped asset table extends the
+  // same first-use order through every further block.
   CHECK(voxel::atlas::kTileFor[1][0] == 0);
   CHECK(voxel::atlas::kTileFor[1][1] == 1);
   CHECK(voxel::atlas::kTileFor[1][2] == 2);
   CHECK(voxel::atlas::kTileFor[1][5] == 2);
   CHECK(voxel::atlas::kTileFor[2][0] == 1);   // dirt everywhere
-  CHECK(voxel::atlas::kTileFor[4][0] == 4);   // wood top = oak_log_top
-  CHECK(voxel::atlas::kTileFor[4][2] == 5);   // wood sides = oak_log
+  CHECK(voxel::atlas::kTileFor[4][0] == 4);   // wood top = log_top
+  CHECK(voxel::atlas::kTileFor[4][2] == 5);   // wood sides = log_side
   CHECK(voxel::atlas::kTileFor[5][0] == 6);   // sand
   CHECK(voxel::atlas::kTileFor[6][0] == 7);   // water top only
   CHECK(voxel::atlas::kTileFor[6][1] == -1);  // water sides never read
@@ -1608,11 +1623,16 @@ TEST_CASE("meshing: cut-out blocks preserve opaque neighbor faces") {
   CHECK(face_count(3) == 6u);
   CHECK(face_count(12) == 5u);
 
-  // Ice shares the glass tile and therefore follows the same cut-out rule.
+  // Ice is cut-out like glass (RenderClass, not a shared tile: the
+  // shipped asset set gives ice its own tile, slot 18) and therefore
+  // follows the same cut-out rule on its own tile.
   (void)world.set_block(x + 1, y, z, voxel::Block::air);
   REQUIRE(world.set_block(x + 1, y, z, voxel::Block::ice));
+  const int ice_tile = voxel::atlas::kTileFor
+      [static_cast<std::size_t>(voxel::Block::ice)][0];
+  CHECK(ice_tile == 18);
   CHECK(face_count(3) == 6u);
-  CHECK(face_count(11) == 5u);
+  CHECK(face_count(ice_tile) == 5u);
 }
 
 TEST_CASE("worldgen: tree crowns extend across chunk boundaries") {

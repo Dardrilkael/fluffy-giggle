@@ -4,8 +4,8 @@
 // (the highest-risk piece: feel, gravity, jump height, no-drift).
 //
 // The static ground: a 1-block grid of static boxes (the voxel world's
-// floor stand-in). The player: a 0.6 x 1.8 x 0.6 Box (Minecraft's own
-// numbers), gravity -32 m/s^2 (5x earth: the snappy arcade feel - this
+// floor stand-in). The player: a 0.6 x 1.8 x 0.6 Box (the genre's
+// conventional player size), gravity -32 m/s^2 (5x earth: the snappy arcade feel - this
 // is about jump feel, not realism), jump impulse 9.8 m/s for ~1.5 m
 // apex (a full block cleared with margin - the stronger jump).
 //

@@ -407,7 +407,7 @@ class VoxelApp final : public ws::ui::App {
       }
     }
 
-    // --- the block-texture atlas (the uploaded resource pack) ---------------
+    // --- the block-texture atlas (the generated asset set) ------------------
     tile_textures_ = voxel::load_tile_textures();
     for (int i = 0; i < voxel::atlas::kTileCount; ++i) {
       if (tile_textures_[i].id == 0) {
@@ -1468,7 +1468,7 @@ class VoxelApp final : public ws::ui::App {
     const float x = (frame.width - panel_w) * 0.5f;
     const float y = (frame.height - panel_h) * 0.5f;
 
-    // Soft dimmer + layered panel, matching the resource pack's earthy palette.
+    // Soft dimmer + layered panel, matching the game's earthy palette.
     r2d::draw_quad(0, 0, frame.width, frame.height, r2d::rgba(7,10,15,150));
     r2d::draw_rounded_quad(x, y + 5, panel_w, panel_h, 12,
                            r2d::rgba(0,0,0,105));
@@ -1794,7 +1794,7 @@ class VoxelApp final : public ws::ui::App {
   float mouse_x_ = 0.0f;
   float mouse_y_ = 0.0f;
   bool clicked_ = false;
-  // The per-tile block textures (the uploaded resource pack's art,
+  // The per-tile block textures (the generated asset set's art,
   // loaded once at setup). id 0 = the white fallback - that tile's
   // draw shades the flat tint alone.
   std::array<ws::ui::r2d::Texture, voxel::atlas::kTileCount>

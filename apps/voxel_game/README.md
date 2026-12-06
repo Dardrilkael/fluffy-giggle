@@ -1,6 +1,6 @@
 # ws voxel — a first-person voxel sandbox
 
-A Minecraft-style voxel sandbox built entirely on the `fluffy-giggle` (ws)
+A first-person voxel sandbox built entirely on the `fluffy-giggle` (ws)
 C++20 framework — **no third-party header ever appears in this app's code**
 (the workspace rule): Vulkan sits behind `ws::ui`'s r2d/r3d renderers,
 Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
@@ -23,7 +23,7 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
   jump buffering and coyote time. Jolt remains available through
   `ws::physics3d::World3D` for ordinary dynamic objects.
 - **Block interaction**: hold left mouse to mine (progress bar under the crosshair, crack overlay on the target block); right mouse places the selected hotbar stack and consumes one item. The DDA raycast has a 7-block reach and placement cannot entomb the player. Mining speed depends on the held tool: pickaxes are fast on stone/ore, axes on wood, shovels on dirt/sand. Stone and ore require a pickaxe to drop anything; iron ore needs stone tier or better. Tools wear out (durability bar on the hotbar); the bare hand never breaks but is slow on hard blocks.
-- **Expanded blocks**: cobblestone, planks, bricks, glass, leaves, coal/iron ore, gravel, clay, snow, ice, sandstone, mud, mossy stone, red sand, basalt and peat. New variants reuse the closest matching resource-pack texture when an exact asset is absent. Leaves use a cut-out alpha pass; glass and ice share a resource-pack tile and are rendered in that same no-depth-write pass. Face culling preserves opaque neighbor faces behind cut-out materials.
+- **Expanded blocks**: cobblestone, planks, bricks, glass, leaves, coal/iron ore, gravel, clay, snow, ice, sandstone, mud, mossy stone, red sand, basalt and peat. Each block has its own generated tile (see "Texture assets"). Leaves use a cut-out alpha pass; glass and ice are rendered in that same no-depth-write pass. Face culling preserves opaque neighbor faces behind cut-out materials.
 - **Inventory and crafting**: 27 stackable slots, a 9-slot hotbar, stack limit 64, item counts, and a 15-recipe book (6 material recipes + 9 tool recipes). Tools occupy individual slots and carry durability. E opens inventory, C opens crafting (two-column panel), F1-F12 craft the listed recipes when materials are available; all recipes are also clickable.
 - **Tools**: three tiers (wood/stone/iron) of pickaxes, axes and shovels. Each tier is faster and more durable than the last (speed 2/4/6, mining level 1/2/3, wear 60/132/251). Crafted from planks/cobblestone/iron ingots + sticks (shapeless).
 - **HUD**: crosshair with mining progress bar, a 9-slot item hotbar (keys 1–9) with durability bars on tools, selected item name, an FPS counter, position/grounded readout, and the controls line.
@@ -155,29 +155,38 @@ path is relative to the directory from which `voxel_game` is launched.
 
 ## Texture assets
 
-The atlas is generated from the Minecraft resource-pack files; do not edit
-`src/texture_atlas.hpp` by hand. Extract the archive so the directory
-contains files such as `grass_block_top.png`, `dirt.png`,
-`oak_log.png`, `cobblestone.png`, `coal_ore.png` and `iron_ore.png`.
-Then run from the repository root:
+The atlas is generated from the game's own original texture set; do not
+edit `src/texture_atlas.hpp` by hand. All block tiles are **original
+procedural pixel art** produced by
+`apps/voxel_game/assets/gen_textures.py` (license ledger:
+`apps/voxel_game/assets/LICENSES.md`); no third-party or other-game
+assets are used anywhere.
 
-```powershell
-py scripts/create_atlas.py --assets "C:\\path\\to\\extracted\\textures\\block"
-py scripts/create_atlas.py --check
+The tile set and the block→face mapping live in
+`apps/voxel_game/assets/atlas_manifest.json` (a block's face group may
+name an ordered fallback list; the first existing tile wins). To
+regenerate everything from source:
+
+```
+python3 apps/voxel_game/assets/gen_textures.py     # the tiles
+python3 scripts/create_atlas.py                    # the atlas header
+python3 scripts/create_atlas.py --check            # verify in sync
 ```
 
-With the supplied archive, the generator resolves 15 distinct textures:
-grass top/side, dirt, stone, oak log top/side, sand, water, cobblestone,
-oak planks, bricks, glass, oak leaves, coal ore and iron ore. It writes the
-PNG data and block-to-face table into `src/texture_atlas.hpp`, plus
-`download/atlas_preview.png`. It also bakes
-Minecraft's temperate-biome tint into the grayscale `grass_block_top`
-and `oak_leaves` masks (preserving leaf transparency); without this,
-grass tops and leaves appear gray because the game does not yet have a
-biome-color shader. Re-run the generator after updating it. The generator prints the resolved
-slot manifest so missing or incorrectly selected assets are immediately
-visible. The game now has a compile-time guard that rejects an atlas whose block rows no
-longer match the `Block` enum.
+With the shipped asset set, the generator resolves 25 distinct tiles
+(one per block after the base eight: grass top/side, dirt, stone, log
+top/side, sand, water, cobblestone, planks, bricks, glass, leaves,
+coal/iron ore, gravel, clay, snow, ice, sandstone, mud, mossy
+cobblestone, red sand, basalt, peat). It writes the PNG data and the
+block-to-face table into `src/texture_atlas.hpp`, plus
+`download/atlas_preview.png`. The generator prints the resolved slot
+manifest, so missing or incorrectly selected tiles are immediately
+visible. The game has a compile-time guard that rejects an atlas whose
+block rows no longer match the `Block` enum.
+
+A custom asset directory or manifest can be passed with `--assets
+<dir>` / `--manifest <file>`; the manifest's block set must match the
+game's `Block` vocabulary exactly.
 
 ## Building
 

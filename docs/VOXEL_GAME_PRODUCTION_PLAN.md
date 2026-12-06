@@ -80,7 +80,7 @@ Written against the code as read on 2026-12-06 (`main`). Re-verify any claim bef
 - [x] **T0.1 Green baseline.** Build and run `voxel_game`, `test_voxel_logic`, `test_voxel_terrain_import`, `test_rgba_terrain_core`, `test_physics`, `test_gameplay_inventory`, `test_voxel_frame_gpu` (GPU, Windows). Record pass/fail counts and failures in `AGENT_TASKS/reports/<date>-voxel-baseline/REPORT.md`.
 - [x] **T0.2 CI coverage.** In `.github/workflows/ci.yml` add missing voxel/terrain test targets (`test_voxel_terrain_import`, `test_rgba_terrain_core`, tool tests) to the Linux job; add `check_deps`. Acceptance: PR CI fails if any of them break.
 - [x] **T0.3 Close open roadmap verification items** (M1 "verify CPU/GPU suites", "compare meshing time and edit-time spikes"). Capture a baseline benchmark table (generation ms/chunk, meshing ms/chunk, upload bytes/ms, p50/p95/p99 frame, GPU ms) at render distances 64/128/256 and commit it under `benchmark-results/voxel-baseline/`. All later perf tasks compare against it.
-- [ ] **T0.4 Replace Minecraft-derived textures (BLOCKER for release).**
+- [x] **T0.4 Replace Minecraft-derived textures (BLOCKER for release).**
   - Extend `scripts/create_atlas.py` to read a configurable asset directory and manifest (block -> tile names) independent of Minecraft file names.
   - Source original or permissively licensed art (own pixel art, CC0 packs); record each asset's license in `apps/voxel_game/assets/LICENSES.md`.
   - Remove the Minecraft pack from docs and scripts; regenerate `texture_atlas.hpp`; keep the compile-time guard that atlas rows match the `Block` enum.
