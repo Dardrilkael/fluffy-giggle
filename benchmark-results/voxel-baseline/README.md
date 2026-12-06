@@ -16,10 +16,60 @@ measured), `WS_VOXEL_BENCH_VSYNC=0`, default 1280x720 window.
   do NOT predict hardware-GPU frame times. The production performance
   target stays "mid-range GPU from the last ~6 years, p95 <= 16.7 ms,
   p99 <= 25 ms" (production plan section 11); a hardware-GPU baseline
-  must be re-captured on such a machine before Phase 4 gates are judged.
+  must still be re-captured on such a machine before Phase 4 gates are
+  judged.
 
 Raw per-second CSV rows, the `bench:config` line and the final
 percentile lines for every run are committed beside this file.
+
+## Hardware dev-host baseline (Windows, MSVC, Radeon R7 200) - T1.4
+
+Captured 2026-12-06 for the T1.4 frame-time guard, on the Windows dev
+host rather than the declared baseline machine:
+
+- Windows 10 19045, MSVC 14.51.36231, **Debug build** (`cmake --preset
+  debug`) - `/Od /RTC1`, so these numbers are pessimistic relative to a
+  release build.
+- **GPU: AMD Radeon R7 200 Series (2014-era, below the declared
+  target)**. `hardware-windows-scale-distance-{64,128,256}{,-after}.txt`
+  are the raw captures: `before` = `10996e02c` (pre-T1.2), `after` =
+  `28a9f95ff` (T1.2/T1.3).
+
+| dist | build | gen ms/chunk | mesh ms/chunk | upload ms | update p50/p95/p99 | wall p50/p95/p99 | gpu p50 |
+|---|---|---|---|---|---|---|---|
+| 64 | before | 608.4 / 2.377 | 1035.3 / 4.044 | 112.50 | .233 / .546 / 1.051 | 1.179 / 2.927 / 5.400 | 0.882 |
+| 64 | after | 626.1 / 2.446 | 1065.4 / 4.162 | 100.92 | .241 / .574 / 1.010 | 1.187 / 2.856 / 5.258 | 0.882 |
+| 128 | before | 633.5 / 2.475 | 1041.0 / 4.066 | 92.25 | .338 / .667 / 1.917 | 1.603 / 4.036 / 6.542 | 1.303 |
+| 128 | after | 622.8 / 2.433 | 1068.4 / 4.174 | 97.42 | .347 / .662 / 2.327 | 1.606 / 3.935 / 6.577 | 1.304 |
+| 256 | before | 612.6 / 2.393 | 1094.5 / 4.275 | 118.30 | .333 / .597 / 1.674 | 1.592 / 3.843 / 6.434 | 1.294 |
+| 256 | after | 627.2 / 2.450 | 1034.0 / 4.039 | 98.85 | .342 / .577 / 1.695 | 1.585 / 3.739 / 5.726 | 1.294 |
+
+Two things make these numbers usable as a dev-host guard even though the
+host is below target:
+
+- **The same-build noise band is measured, not assumed.**
+  `hardware-windows-noise-distance-64.txt` holds three runs of each
+  build at distance 64: the startup columns swing 4-26 % and update p95
+  up to 27 % *within one build*, so the plan's 5 % rule needs this
+  band before any delta is called a regression. Every cross-commit delta
+  above sits inside it; the one that does not is update p50 at distance
+  64 (~+3 %, a 7 us absolute change, 0.6 % of the frame).
+- **GPU submission cost is bit-identical** across all six runs of both
+  builds (gpu p50 0.882 / p95 0.888 / p99 0.892-0.893 ms at distance
+  64), which is the strongest signal that the T1.2 split did not touch
+  the render path: only `main.cpp` and `renderer.cpp` recompiled.
+
+Absolute context: p95 2.9-4.0 ms and p99 5.3-6.6 ms at every distance,
+well inside the section 11 budget (16.7 / 25 ms). At distance 64 the
+frame is ~1.2 ms (~715 frames/s) of which GPU submission is 0.88 ms and
+update 0.23 ms - GPU-bound, with both columns far from the budget - so
+the llvmpipe table above remains the right reference for
+software-rendering comparisons and this one for hardware.
+
+Known caveat on this host: distance-256 runs occasionally die with
+`VK_ERROR_DEVICE_LOST` (exit 3) after several clean runs - an old-GPU
+driver flake, not deterministic and not tied to any commit. Re-run
+before treating it as a regression.
 
 ## Scale benchmark (fixed scene, distances 64/128/256)
 

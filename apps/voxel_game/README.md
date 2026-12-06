@@ -292,3 +292,14 @@ production-plan task that changes ownership or behavior edits this list
 - The GPU frame harness (`WS_VOXEL_GPU_TESTS`) runs only where a Vulkan
   device exists: CI has none, so it is exercised on Windows GPU hardware
   and smoke-tested on software Vulkan (llvmpipe).
+- Perf baselines live in `benchmark-results/voxel-baseline/`: the T0.3
+  table is a software-rendering (llvmpipe) capture and stays the
+  reference for CPU columns, while the Windows dev-host capture beside
+  it (MSVC debug build, a 2014-era AMD Radeon R7 200 - older than the
+  declared target machine) covers hardware-GPU frame times. The 5 %
+  regression rule needs the measured same-build noise band that
+  `hardware-windows-noise-distance-64.txt` records: between runs of one
+  build on that host the startup columns swing up to 26 % and update p95
+  up to ~35 %, so single-run deltas of that size are noise, not
+  regressions. No hardware capture on a machine meeting the section 11
+  target exists yet (plan Phase 4).

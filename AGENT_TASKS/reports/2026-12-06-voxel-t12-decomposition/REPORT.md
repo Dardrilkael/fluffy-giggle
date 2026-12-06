@@ -90,3 +90,9 @@ Verification: all eight headless suites green (test_voxel_logic
 inventory); the GPU frame harness 16/16 pixel pins PASS on software
 Vulkan (terrain, horizon, the 10-degree-turn displacement -36 px); the
 scripted bench boots and completes with healthy percentiles.
+
+This llvmpipe table is the software half of T1.4. The hardware half
+(Windows/MSVC/Radeon dev host, with the measured same-build noise band
+the 5 % rule needs) is recorded separately in
+`AGENT_TASKS/reports/2026-12-06-voxel-t14-frame-time-guard/REPORT.md`,
+which is where T1.4 was ticked in the production plan.
