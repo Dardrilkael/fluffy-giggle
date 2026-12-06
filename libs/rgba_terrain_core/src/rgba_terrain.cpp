@@ -492,7 +492,7 @@ VoxelVolume generate_voxel_volume(
             columns.columns.push_back(VoxelColumn{
                 x, z, bed_height, material,
                 maps.biome_id.pixels[index],
-                ocean ? 255u : 0u,
+                ocean ? std::uint8_t{255} : std::uint8_t{0},
                 settings.solid_density,
                 maps.feature_flags.pixels[index],
                 water_surface_height,

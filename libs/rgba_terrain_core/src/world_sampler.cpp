@@ -344,7 +344,9 @@ TerrainField evaluate_terrain(const WorldPlan& plan, double x, double z,
     return {elevation, continentalness, mountain_strength};
 }
 
-bool terrain_is_ocean_at(const WorldPlan& plan, double x, double z) {
+// Unused on MSVC's toolset but kept as the sampling oracle's documented
+// companion; GCC 14+ warns on an unused static function under -Werror.
+[[maybe_unused]] bool terrain_is_ocean_at(const WorldPlan& plan, double x, double z) {
     const RegionalInfluences regions = evaluate_regions(plan, x, z);
     const double blend = std::min(1.0, regions.weight_sum);
     const double elevation_bias = regions.weight_sum > 0.0

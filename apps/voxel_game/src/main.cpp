@@ -175,10 +175,6 @@ constexpr int kKeyF1 = 290;
   }
 }
 
-[[nodiscard]] voxel::Item block_drop(voxel::Block block) {
-  return voxel::block_def(block).drop;
-}
-
 // Crafting panel geometry shared by draw + hit-test so they can never drift.
 // 15 recipes in two columns of 8 rows; F-key shortcuts only for the first 12.
 struct CraftPanel {
@@ -696,7 +692,6 @@ class VoxelApp final : public ws::ui::App {
              (static_cast<std::uint64_t>(static_cast<std::uint32_t>(y)) << 16) |
              static_cast<std::uint64_t>(static_cast<std::uint32_t>(z));
     };
-    static constexpr std::uint64_t kNoCell = ~std::uint64_t{0};
 
     if (lmb_held && target_hit_.hit) {
       const auto& hit = target_hit_;

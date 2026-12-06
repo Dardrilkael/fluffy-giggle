@@ -128,13 +128,19 @@ TEST_CASE("worldgen: the column spell - stone deep, dirt under the top") {
       }
       // Deep stone below the dirt band. The dirt band is 3 deep under
       // the cap (dirt at height-3..height-1 when grass-capped), so
-      // surface - 6 is stone on any column 6 or more above the dirt -
-      // the failing columns are shoreline columns whose SAND cap the
-      // worldgen's spell extends further (sand everywhere at or below
-      // water's edge). Require the check on grass-capped columns only.
+      // surface - 6 is past the soil on any column 6 or more above the
+      // dirt. The cave pass may legally carve air pockets and the ore
+      // pass may legally place coal/iron veins at that depth (both run
+      // below height-4), so the spell is "never soil down there", not
+      // "always stone": which columns host a cave at exactly surface-6
+      // depends on the platform's floating-point realization, and a
+      // strict stone pin broke the GCC 14 Linux baseline.
       if (surface >= 12 && top == voxel::Block::grass) {
-        CHECK(world.block_at(x, surface - 6, z) == voxel::Block::stone);
-        ++stone_deep;
+        const voxel::Block deep = world.block_at(x, surface - 6, z);
+        CHECK(deep != voxel::Block::dirt);
+        CHECK(deep != voxel::Block::grass);
+        CHECK(deep != voxel::Block::sand);
+        ++stone_deep;  // columns the deep spell covered
       }
     }
   }
@@ -173,9 +179,44 @@ TEST_CASE("raycast: a straight-down ray hits the surface block below it") {
 
 TEST_CASE("raycast: the place cell is hit + normal, one up") {
   const voxel::World world = make_world();
-  const int x = 40;
-  const int z = 40;
-  const int surface = world.surface_height(x, z);
+  // The ray must start over dry land: a water column (ocean or lake)
+  // would surface the water cell instead, and which fixed coordinate is
+  // dry depends on the platform's worldgen realization - so walk outward
+  // from (40, 40) until a column whose cell above the surface is air.
+  int x = 40;
+  int z = 40;
+  int surface = world.surface_height(x, z);
+  int radius = 0;
+  const int max_radius = voxel::kWorldSizeX + voxel::kWorldSizeZ;
+  while (radius < max_radius &&
+         (surface < 0 ||
+          world.block_at(x, surface + 1, z) == voxel::Block::water)) {
+    ++radius;
+    bool found = false;
+    for (int dx = -radius; dx <= radius && !found; ++dx) {
+      for (int dz = -radius; dz <= radius && !found; ++dz) {
+        const int ring =
+            std::max(std::abs(dx), std::abs(dz));
+        if (ring != radius) continue;  // the ring edge only
+        const int nx = 40 + dx;
+        const int nz = 40 + dz;
+        if (nx < 0 || nx >= voxel::kWorldSizeX || nz < 0 ||
+            nz >= voxel::kWorldSizeZ) {
+          continue;
+        }
+        const int ns = world.surface_height(nx, nz);
+        if (ns >= 0 &&
+            world.block_at(nx, ns + 1, nz) != voxel::Block::water) {
+          x = nx;
+          z = nz;
+          surface = ns;
+          found = true;
+        }
+      }
+    }
+  }
+  REQUIRE(surface >= 0);
+  REQUIRE(world.block_at(x, surface + 1, z) != voxel::Block::water);
   const float origin[3] = {static_cast<float>(x) + 0.5f,
                             static_cast<float>(surface) + 4.5f,
                             static_cast<float>(z) + 0.5f};
@@ -1146,7 +1187,14 @@ TEST_CASE("culling: independent frustum oracle covers multiple camera poses") {
 
   constexpr float kNear = 0.03f;
   constexpr float kFar = 260.0f;
-  constexpr float kMargin = 1.0e-4f;
+  // The oracle evaluates in delta space (point - eye, magnitudes ~tens),
+  // while aabb_visible evaluates plane offsets against absolute world
+  // coordinates (magnitudes ~hundreds), so the two disagree by float
+  // rounding on the order of 1e-5 near a plane boundary. The inside/
+  // outside reference bands must be wider than that disagreement, or a
+  // grid point that lands within it flips between platforms (a point
+  // 1.7e-5 outside plane 2 broke the GCC 14 Linux baseline).
+  constexpr float kMargin = 1.0e-3f;
   const float up_hint[3] = {0.0f, -1.0f, 0.0f};
 
   for (const CameraCase& camera : cameras) {

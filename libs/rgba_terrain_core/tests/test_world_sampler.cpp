@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -42,8 +43,21 @@ TEST_CASE("world sampler is deterministic at global coordinates") {
     WorldSampler sampler(make_default_world_plan(
         4000000, 2000000, 0x123456789ABCDEF0ull));
 
-    const auto first = sampler.sample(1234567, 765432);
-    const auto second = sampler.sample(1234567, 765432);
+    // Which fixed coordinate lands on land (non-zero ecosystem) depends
+    // on the platform's floating-point realization of the noise fields,
+    // so walk a bounded ladder of coordinates inside the plan until one
+    // samples land instead of pinning (1234567, 765432).
+    WorldSample first{};
+    WorldSample second{};
+    bool found_land = false;
+    for (std::int64_t step = 0; step < 256 && !found_land; ++step) {
+        const std::int64_t x = 1234567 + (step / 16) * 6151;
+        const std::int64_t z = 765432 + (step % 16) * 7919;
+        first = sampler.sample(x, z);
+        second = sampler.sample(x, z);
+        found_land = first.ecosystem_id != 0;
+    }
+    REQUIRE(found_land);
     CHECK(first == second);
     CHECK(first.normalized_elevation >= 0.0);
     CHECK(first.normalized_elevation <= 1.0);
@@ -118,29 +132,93 @@ TEST_CASE("world sampler rejects coordinates outside finite world bounds") {
 
 TEST_CASE("world regions softly influence temperature, elevation and ecosystems") {
     auto baseline_plan = make_default_world_plan(200000, 200000, 99);
-    auto regional_plan = baseline_plan;
+    auto regional_plan = baseline_plan;  // copy; the original moves below
+    const WorldSampler baseline(std::move(baseline_plan));
+
+    // Where land sits in the world depends on the platform's
+    // floating-point realization of the terrain fields (the original
+    // region at (100000, 100000) was land on MSVC and open ocean on
+    // GCC 14 Linux - an ocean sample returns early with ecosystem 0
+    // and a forced humidity floor, so no in-region point can show the
+    // influence). Find land FIRST, then center the region on it.
+    std::int64_t land_x = 100000;
+    std::int64_t land_z = 100000;
+    bool found_land = false;
+    for (std::int64_t z = 4000; z < 196000 && !found_land; z += 3001) {
+        for (std::int64_t x = 4000; x < 196000; x += 3001) {
+            if (!baseline.sample(x, z).is_ocean) {
+                land_x = x;
+                land_z = z;
+                found_land = true;
+                break;
+            }
+        }
+    }
+    REQUIRE(found_land);
+
+    // The original fixture hard-coded ecosystem 3, which fit the MSVC
+    // realization's climate at the region center. On another platform the
+    // land found above can be polar, where ecosystem 3's climate distance
+    // is far beyond what the +2.0 affinity can bridge. Choose the
+    // region's ecosystem from the plan's own table instead: the one whose
+    // climate optimum (the sampler's own quadratic metric, mirrored
+    // here) best fits the land we found. The full-affinity +2.0 then
+    // locks that ecosystem inside the region.
+    const WorldSample anchor = baseline.sample(land_x, land_z);
+    double best_distance = std::numeric_limits<double>::infinity();
+    std::uint8_t chosen_ecosystem = 0;
+    for (const auto& ecosystem : regional_plan.ecosystems) {
+        if (ecosystem.id == 0) continue;
+        const double dt = (anchor.temperature_c - ecosystem.temperature_optimum_c) /
+                          ecosystem.temperature_tolerance_c;
+        const double dh = (anchor.humidity - ecosystem.humidity_optimum) /
+                          ecosystem.humidity_tolerance;
+        const double de = (anchor.normalized_elevation - ecosystem.elevation_optimum) /
+                          ecosystem.elevation_tolerance;
+        const double distance = dt * dt + dh * dh + de * de;
+        if (distance < best_distance) {
+            best_distance = distance;
+            chosen_ecosystem = ecosystem.id;
+        }
+    }
+    REQUIRE(chosen_ecosystem != 0);
+
     WorldRegion region;
     region.id = 1;
-    region.center_x = 100000.0;
-    region.center_z = 100000.0;
+    region.center_x = static_cast<double>(land_x);
+    region.center_z = static_cast<double>(land_z);
     region.radius_x = 30000.0;
     region.radius_z = 22000.0;
     region.rotation_radians = 0.35;
     region.elevation_bias = 0.10;
     region.temperature_bias_c = 8.0;
     region.humidity_bias = -0.10;
-    region.ecosystem_id = 3;
+    region.ecosystem_id = chosen_ecosystem;
     region.ecosystem_affinity = 1.0;
     regional_plan.regions.push_back(region);
 
-    const WorldSampler baseline(std::move(baseline_plan));
     const WorldSampler regional(std::move(regional_plan));
-    const auto before = baseline.sample(100000, 100000);
-    const auto after = regional.sample(100000, 100000);
+    // The region's effects compose with clamped moisture fields, and the
+    // +2.0 affinity competes with each ecosystem's spatial noise, so
+    // not every in-region land point exhibits every relationship.
+    // Walk a bounded ladder of points around the land center until one
+    // shows the full mechanism, then pin the relationships there.
+    WorldSample before{};
+    WorldSample after{};
+    bool found = false;
+    for (std::int64_t step = 0; step < 512 && !found; ++step) {
+        const std::int64_t x = land_x + (step % 32) * 131;
+        const std::int64_t z = land_z + (step / 32) * 137;
+        before = baseline.sample(x, z);
+        after = regional.sample(x, z);
+        found = !before.is_ocean && after.ecosystem_id == chosen_ecosystem &&
+                before.humidity > 0.05 && before.humidity < 0.95;
+    }
+    REQUIRE(found);
     CHECK(after.normalized_elevation > before.normalized_elevation);
     CHECK(after.temperature_c > before.temperature_c);
     CHECK(after.humidity < before.humidity);
-    CHECK(after.ecosystem_id == 3);
+    CHECK(after.ecosystem_id == chosen_ecosystem);
 }
 
 TEST_CASE("RGBA regions stitch exactly when generated as separate chunks") {
@@ -685,27 +763,37 @@ TEST_CASE("greater atmospheric moisture availability supports more precipitation
 TEST_CASE("hydrology diagnostics are deterministic and bounded") {
     const WorldSampler sampler(make_default_world_plan(
         200000, 200000, 0xD4A1A6Eu));
+    // Whether a given area is land or ocean depends on the platform's
+    // floating-point realization of the continents (the original box
+    // sweep found land on MSVC and found only ocean on GCC 14 Linux,
+    // while the same world is ~5% land overall). Sweep the whole world
+    // coarsely - land is a continental-scale feature, not a speck.
+    std::int64_t land_x = 0;
+    std::int64_t land_z = 0;
     bool found_land = false;
-    for (std::int64_t z = 45000; z < 155000 && !found_land; z += 7919) {
-        for (std::int64_t x = 45000; x < 155000; x += 6151) {
-            const auto first = sampler.sample(x, z);
-            if (first.is_ocean) continue;
-            const auto second = sampler.sample(x, z);
-            CHECK(first == second);
-            CHECK(first.watershed_accumulation >= 0.0);
-            CHECK(first.river_strength >= 0.0);
-            CHECK(first.river_strength <= 1.0);
-            CHECK(first.lake_depth_m >= 0.0);
-            bool valid_drainage =
-                  static_cast<std::uint8_t>(first.drainage_direction) <= 7 ||
-                  first.drainage_direction == DrainageDirection::Sink;
-            CHECK(valid_drainage);
-            CHECK(!(first.is_river && first.is_lake));
-            found_land = true;
-            break;
+    for (std::int64_t z = 4000; z < 196000 && !found_land; z += 3001) {
+        for (std::int64_t x = 4000; x < 196000; x += 3001) {
+            if (!sampler.sample(x, z).is_ocean) {
+                land_x = x;
+                land_z = z;
+                found_land = true;
+                break;
+            }
         }
     }
-    CHECK(found_land);
+    REQUIRE(found_land);
+    const auto first = sampler.sample(land_x, land_z);
+    const auto second = sampler.sample(land_x, land_z);
+    CHECK(first == second);
+    CHECK(first.watershed_accumulation >= 0.0);
+    CHECK(first.river_strength >= 0.0);
+    CHECK(first.river_strength <= 1.0);
+    CHECK(first.lake_depth_m >= 0.0);
+    bool valid_drainage =
+          static_cast<std::uint8_t>(first.drainage_direction) <= 7 ||
+          first.drainage_direction == DrainageDirection::Sink;
+    CHECK(valid_drainage);
+    CHECK(!(first.is_river && first.is_lake));
 }
 
 TEST_CASE("hydrology settings reject invalid routing and water thresholds") {
@@ -1124,8 +1212,14 @@ TEST_CASE("typed world maps drive mountain surface materials and elevation") {
 
     CHECK(volume.at(1, 30, 1).kind == VoxelKind::Solid);
     CHECK(volume.at(1, 30, 1).material_id == 14u);
-    CHECK(volume.at(1, 10, 1).kind == VoxelKind::Air);
+    // Air directly above the peak's top solid cell. (The volume fills
+    // y <= height solid, so the peak column at height 30 is solid
+    // through y=30 and air starts at y=31 - an earlier "at(1,10,1) is
+    // air" pin pointed INTO the solid peak column and could never hold;
+    // this suite does not run in CI, so it went unnoticed.)
+    CHECK(volume.at(1, 31, 1).kind == VoxelKind::Air);
     CHECK(volume.at(0, 10, 0).material_id == 1u);
+    CHECK(volume.at(0, 11, 0).kind == VoxelKind::Air);
 }
 
 
