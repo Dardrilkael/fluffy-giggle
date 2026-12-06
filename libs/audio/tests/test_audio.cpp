@@ -353,7 +353,8 @@ TEST_CASE("engine enforces its slot caps") {
 TEST_CASE("early reflections: geometry distance maps to round-trip delay") {
   const auto tap = ws::audio::reflection_from_distance(10.0f, 0.8f, 44100);
   REQUIRE(tap.delay_frames > 0);
-  CHECK(tap.delay_frames == 2572);
+  // 2 * 10 m / 343 m/s * 44100 Hz = 2571.43 frames, rounded to nearest.
+  CHECK(tap.delay_frames == 2571);
   CHECK(tap.gain == doctest::Approx(0.8f));
   CHECK(ws::audio::reflection_from_distance(-1.0f, 0.8f, 44100).delay_frames == 0);
   CHECK(ws::audio::reflection_from_distance(1.0f, 0.8f, 0).delay_frames == 0);
