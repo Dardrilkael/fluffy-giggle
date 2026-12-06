@@ -29,10 +29,6 @@ struct IndeterminatePhase {
     float phase = 0.0f;  // [0, 1): the sweep, the band's trip across
 };
 
-// Capacity of the stack buffer each widget hands fit_text. A label that
-// needs more than this truncates, whatever width it was given.
-constexpr std::size_t kLabelScratchBytes = 128;
-
 // Hard pixel metrics: literals on purpose (not theme metrics), named here
 // so each is stated once and the draw code reads as intent.
 constexpr float kSelectionBarWidth = 3.0f;   // selectable's left accent bar

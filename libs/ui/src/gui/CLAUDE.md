@@ -1,5 +1,10 @@
 ## ws::ui::gui widgets (src/gui/)
 - widgets_detail.hpp: shared helpers + per-widget state structs (private).
+  It also owns `kLabelScratchBytes` (128), the ONE spelling of the stack
+  buffer every family hands `fit_text` - a label needing more truncates.
+  It lives here rather than in widgets_basic.cpp's anonymous namespace
+  because it is the SHARED contract of every family file that fits a
+  label, and a second file must not quietly pick a smaller buffer.
   It also owns the T7 emission macro WS_GUI_NOTE_SEMANTICS and the
   detail::note_semantic overloads that fold a widget's own WidgetPaint
   into a SemanticState - see the semantics section below
@@ -12,6 +17,18 @@
 - widgets_buttons.cpp: button, checkbox, radio, toggle_switch
 - widgets_basic.cpp: collapsing_header, selectable, text, separator, progress,
   spinner, progress_indeterminate, status_bar (+ fit_text)
+- widgets_labels.cpp: the T13 opt-in focusable label - the ONE spelling of
+  `text` that takes a GuiContext (`text(GuiContext&, LayoutCursor&, theme,
+  label, width, focusable)`). It is its own file, not a sixth function in
+  widgets_basic.cpp, because that file is 633 lines and the rule below caps
+  a file at ~400; `text` itself does not move (the golden corpus pins its
+  pixels). This file is the FOCUSABLE-AND-INERT pair: `register_focusable`
+  makes the row Tab-reachable, no `state()` call makes it claim nothing the
+  pointer offers, and the focus ring rides the same behind-body trick every
+  citizen uses (ring_draw, then a `control_bg` face that masks its middle,
+  then draw_label) - which is the one deviation from the plain label's
+  draw, and it is gated on `is_focused`, so an app with no focusable labels
+  draws exactly what it drew before and pays nothing
 - debug_overlay.cpp: the T8 overlay's out-of-line half - the four
   GuiContext bodies (set_debug_recording / debug_recording /
   clear_debug_ring_for_frame / note_debug_ring), debug_ring's view, and
@@ -110,7 +127,13 @@ pixels over the answer. The pairs:
 - toast_draw (the chrome + severity band; the scope and rows stay the
   composed draw_toasts' half)
 - the statics (text, separator, progress, status_bar) are draw-only
-  and unpaired - chrome, not citizens.
+  and unpaired - chrome, not citizens. T13's opt-in
+  `text(GuiContext&, ...)` overload is not on this map either: it
+  registers the focus (the citizenship ladder's first rung) but has no
+  behavior/draw pair of its own, because it does not want one - the
+  whole point is that it is INERT, so there is no interaction half to
+  split off. Its focused look is the focused bare row
+  (`selected_list_face_of`'s `control_bg`), not a new face.
 
 The painters table (the P3 seam, WidgetPainters in
 include/ws/ui/gui/painters.hpp) routes the composed widgets through
@@ -485,9 +508,15 @@ its first cell), and chart (widgets_plot).
 
 NOT published: the containers whose children push their own nodes
 (`command_toolbar`, `keymap_editor`, `property_grid`) and the statics
-with no `GuiContext` (`text` / `separator` / `progress` / `status_bar`)
-- those are T13's opt-in `text(GuiContext&, ...)` overload and its
-neighbours, not T7's.
+with no `GuiContext` (`separator` / `progress` / `status_bar`).
+`text` is the T13 exception: the frozen four-argument spelling
+`text(LayoutCursor&, ...)` publishes nothing (it has no context to
+publish through), while the opt-in
+`text(GuiContext&, LayoutCursor&, ..., label, width, focusable)`
+overload in widgets_labels.cpp publishes one `Role::label` node for
+each call that passes `focusable = true` - a screen reader being able
+to reach prose was the point of the task, and an opt-in is the only
+honest way to get there without renumbering the existing `text`.
 
 ### Borrow rules (the contract a consumer reads)
 
@@ -503,10 +532,12 @@ neighbours, not T7's.
   count for a mistake it cannot fix.
 - New `Role` values are additive (append, never renumber): an adapter
   switches over them with a default that skips what it does not know.
-  Four roles and one state bit are declared and NOT yet published, on
-  purpose: `link` (a navigating row), `status` (the status bar), `label`
-  (T13's opt-in `text(GuiContext&, ...)` overload), `group` (a visual
-  grouping), and `readonly` (a field that shows but takes no keys).
+  Three roles and one state bit are declared and NOT yet published, on
+  purpose: `link` (a navigating row), `status` (the status bar), `group`
+  (a visual grouping), and `readonly` (a field that shows but takes no
+  keys). `label` was T13's and is now published by the opt-in
+  `text(GuiContext&, ...)` overload; it was the first of the
+  deliberately-spelled-but-unused set to be claimed.
   They cost nothing - the enum is a value type - and they name the
   next tasks rather than leaving a future one to renumber.
 

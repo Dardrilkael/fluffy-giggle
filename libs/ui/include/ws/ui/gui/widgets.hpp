@@ -611,6 +611,40 @@ void drag_float_draw(const Rect& rect, const DragFloatResult& result,
 void text(LayoutCursor& layout, const ChromeTheme& theme,
           const char* label, float width = -1.0f);
 
+// The OPT-IN focusable spelling of text() (T13): the same row, the same
+// width contract, the same draw - plus an id, a focusable registration
+// and a Role::label semantic node, so a screen reader can reach a label
+// that was previously invisible to it. The existing text() signature
+// above stays exactly as it is: overload resolution keys on the leading
+// GuiContext&, so a caller spelling the four-argument form is untouched
+// and a caller who wants the annotation opts in by naming the context.
+//
+// `focusable` defaults to FALSE, and with it false this is text() with a
+// context it never reads - no id, no registration, no node - so the
+// OPT-IN is per call rather than per overload, and a caller who passes the
+// context for one label in a column does not silently make its neighbours
+// Tab-reachable.
+//
+// FOCUSABLE AND INERT, and the two are the whole design: the label
+// REGISTERS (Tab can land on it, so the reading order can walk a form's
+// labels) but never calls state(), so it claims no hot, no hover, no
+// press and no click. egui's sense::focusable_noninteractive is the same
+// pair, and for the same reason - a label that answered a click would be
+// a button that looks like prose. Clicking the focused label therefore
+// clears the focus exactly as clicking empty space does (the
+// press-elsewhere rule), because a widget that never hit-tests makes no
+// press claim of its own.
+//
+// A focusable label is refused by the usual rules: register_focusable
+// walks past it under begin_disabled and under a modal veil, which is
+// correct - a locked label is not something a reader should walk into.
+// The Role::label node is emitted whenever the annotation layer is
+// compiled in and enabled AND the call is focusable - without the
+// registration there is no id to publish, so the node rides the same
+// opt-in rather than the whole overload.
+void text(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
+          const char* label, float width = -1.0f, bool focusable = false);
+
 // A static label that WRAPS instead of truncating: the truncation-free
 // face of text() for help copy and sentences whose words must stay
 // whole. The flow gains one line-height row PER wrapped line (a

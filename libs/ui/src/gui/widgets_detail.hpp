@@ -56,6 +56,14 @@ inline float motion_duration(const ChromeTheme& theme) {
     return theme.anim_enabled ? theme.anim_duration : 0.0f;
 }
 
+// Capacity of the stack buffer each widget hands fit_text. A label that
+// needs more than this truncates, whatever width it was given. It lives
+// here rather than in widgets_basic.cpp's anonymous namespace because
+// the constant is the SHARED contract of every family file that fits a
+// label: one spelling, so a second file cannot quietly pick a smaller
+// buffer and truncate where its neighbour did not.
+constexpr std::size_t kLabelScratchBytes = 128;
+
 // Where a label's line box starts vertically: the font's line height
 // centered on the row (draw_text's y is the box top, not a baseline), or
 // (fontless) half the row - the bar centering the bar branch does inline.

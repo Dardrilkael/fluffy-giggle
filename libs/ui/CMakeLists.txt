@@ -399,6 +399,31 @@ if(TARGET test_ui_modifiers)
   target_include_directories(test_ui_modifiers PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 endif()
 
+# The T13 focusable-label suite: text()'s opt-in GuiContext overload.
+# Same link line as test_ui_atoms / test_ui_semantics (the gui archive +
+# the r2d stub + the font bake; no renderer, no window, no platform), and
+# it READS WS_UI_SEMANTICS rather than defining its own - the same
+# build-wide rule T7's switch carries, because the emission half of this
+# suite drives the widget TUs the archive was configured with. OFF (the
+# default), every case in the first half still runs: the registration,
+# the Tab walk, the inertness, the refusals and the focus draw are all
+# observable without the annotation layer compiled in, which is the whole
+# point of the compile switch - a default build pays nothing and a
+# semantics-ON build is checked in its own configuration.
+ws_add_test(ui_labels
+  SOURCES tests/test_ui_labels.cpp
+          tests/ui_gui_r2d_stub.cpp
+          src/text/font.cpp
+          src/text/stb_impl.cpp
+  LINK ws::ui_gui
+  DEPENDS stb)
+if(TARGET test_ui_labels AND WS_UI_SEMANTICS)
+  target_compile_definitions(test_ui_labels PRIVATE WS_UI_SEMANTICS=1)
+endif()
+if(TARGET test_ui_labels)
+  target_include_directories(test_ui_labels PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
 # The P1 font-bake quality suite (the ui-skin plan): the pure-CPU bake
 # + the embedded Inter arrays, nothing else on the link line - no gui
 # archive, no renderer, no window (the same purity class the font half

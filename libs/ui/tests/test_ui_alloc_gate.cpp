@@ -483,6 +483,15 @@ TEST_CASE("gate: text, text_wrapped and heading allocate nothing") {
         gui_ns::text(layout, kDefaultChrome, "a plain row");
         gui_ns::heading(layout, kDefaultChrome, "a heading");
         (void)gui_ns::text_wrapped(layout, kDefaultChrome, para, 300.0f);
+        // T13's opt-in focusable spelling, both ways: the inert one is the
+        // plain label, and the focusable one registers (a fixed-capacity
+        // table, so a warm frame's registration is a store) and - when the
+        // row holds the focus - draws its ring and body face through the
+        // same recording seam every other widget does. Both spellings
+        // share the one scratch on the stack.
+        gui_ns::text(gui, layout, kDefaultChrome, "a focusable row");
+        gui_ns::text(gui, layout, kDefaultChrome, "a focusable row", -1.0f,
+                     true);
         gui_ns::end_panel(gui, layout);
         gui.end_frame();
     };

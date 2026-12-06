@@ -114,7 +114,7 @@ enum class Role {
     group,         // a visual grouping with no other role
 
     // --- passive and informational ------------------------------------------
-    label,         // static text (T13's focusable-label overload)
+    label,         // static text (the T13 focusable-label overload)
     separator,     // a dividing rule
     progress_bar,  // a determinate or busy indicator
     chart,         // a plotted data region
