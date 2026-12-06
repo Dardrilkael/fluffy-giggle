@@ -200,6 +200,7 @@ bool tab_bar(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
         WS_GUI_NOTE_SEMANTICS(gui, Role::tab, tab_id, rect, tab_label, result,
                               i == active ? SemanticState::selected
                                           : SemanticState::none);
+        result.selected = (i == active);  // T11
         paint(theme, &WidgetPainters::tab, &tab_draw, rect, result, theme,
               tab_label, i == active);
         // A full click or the focused tab's Enter/Space moves the

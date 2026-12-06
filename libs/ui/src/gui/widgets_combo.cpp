@@ -37,6 +37,7 @@ bool combo(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
                           open ? SemanticState::expanded
                                : SemanticState::none,
                           value_text);
+    result.open = open;  // T11
     paint(theme, &WidgetPainters::combo, &combo_draw, row.rect, result,
           theme, label, items, count, selected, open);
 

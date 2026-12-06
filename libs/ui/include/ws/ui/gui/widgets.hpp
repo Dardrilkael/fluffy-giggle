@@ -223,6 +223,47 @@ int button_row_flow(GuiContext& gui, LayoutCursor& layout,
 // family. The style rides ButtonResult so the PAINTER ROW's signature
 // stays frozen - a draw half reads result.style and needs no extra
 // parameter, and skins that predate the variants keep compiling.
+//
+// --- THE MODIFIER VOCABULARY (T11) --------------------------------
+// `open` and `selected` are the TWO modifier bits this gui's result
+// structs carry, and they are the same words everywhere:
+//
+//   selected  "this row is the chosen one". The selection family
+//             (selectable, tab, radio, tree_node, table row) means it
+//             literally; the CHECK family (checkbox, toggle_switch)
+//             means the checked/on state under the same bit, because
+//             "is this option the chosen one" and "is it checked" are
+//             one question asked by two looks - a check box in a
+//             settings list IS a one-option selection.
+//   open      "this row is expanded/open" - the collapsing header, the
+//             combo's popup, the menu title, the menu item's submenu,
+//             the tree branch.
+//
+// Which struct got which bit (and when) is history, not design: the
+// four that carried one from the start - TreeNodeResult (open AND
+// selected), TableRowPaint (selected), MenuItemPaint (child_open) and
+// MenuTitlePaint (open) - were drawn from the beginning with the bit
+// inside the struct and their painter signature takes NO trailing
+// parameter for it. That is the target shape, and T11 brought the other
+// seven up to it: checkbox, radio, toggle_switch, collapsing_header,
+// selectable, tab and combo each ADD their bit rather than gaining a
+// new parameter.
+//
+// The rule that made it safe: a painter row's signature is FROZEN, so
+// the seven that grew up passing their modifier as a trailing bool
+// STILL pass it - the parameter is not removed and no row changed
+// shape. What T11 added is the bit INSIDE the result, filled by the
+// composed widget from the very expression it passes as that trailing
+// parameter, so the two spellings of one fact cannot disagree. A skin
+// reads `result.selected` / `result.open` for ANY of the eleven and
+// gets the same answer the stock row's parameter gives it; a skin
+// written against the old parameter keeps compiling and keeps drawing,
+// because both are still passed.
+//
+// MenuItemPaint's bit is spelled `child_open`, not `open`, and stays
+// that way: it was the struct's own name from the start, renaming it
+// would break every skin that already reads it, and the semantics are
+// already the same ("this row's submenu is open").
 struct ButtonResult : WidgetPaint {
     bool clicked = false;      // a full click inside the rect this frame
     bool key_clicked = false;  // Enter or Space on the focused row
@@ -273,6 +314,11 @@ bool checkbox(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
 // `value`; the draw takes the (already flipped) value as `checked`.
 struct CheckboxResult : WidgetPaint {
     bool toggled = false;  // `value` flipped this frame (click or key)
+    // T11: the modifier bit. This row's question is "is it checked",
+    // which under the vocabulary above is `selected`. Filled from the
+    // same `value` the composed widget passes as checkbox_draw's
+    // frozen trailing parameter.
+    bool selected = false;
 };
 
 CheckboxResult checkbox_behavior(GuiContext& gui, WidgetId id,
@@ -305,6 +351,10 @@ bool radio(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
 // the draw takes the group's answer as `selected`.
 struct RadioResult : WidgetPaint {
     bool moved = false;  // the selection moved to this option this frame
+    // T11: the modifier bit - this option is the group's chosen one.
+    // Filled from the same `value == this_option` the composed widget
+    // passes as radio_draw's frozen trailing parameter.
+    bool selected = false;
 };
 
 RadioResult radio_behavior(GuiContext& gui, WidgetId id, const Rect& rect,
@@ -343,6 +393,11 @@ struct ToggleSwitchResult : WidgetPaint {
     // animate_toward (the behavior stays theme-free); a custom painter
     // reads it to travel its own knob.
     float travel = -1.0f;
+    // T11: the modifier bit - the switch is on, the check family's
+    // question asked under the same `selected` bit. Filled from the same
+    // `value` the composed widget passes as toggle_switch_draw's frozen
+    // trailing parameter.
+    bool selected = false;
 };
 
 ToggleSwitchResult toggle_switch_behavior(GuiContext& gui, WidgetId id,
@@ -373,6 +428,10 @@ bool collapsing_header(GuiContext& gui, LayoutCursor& layout,
 // flip of `open`; the draw takes the (already flipped) value.
 struct CollapsingHeaderResult : WidgetPaint {
     bool toggled = false;  // `open` flipped this frame (click or key)
+    // T11: the modifier bit - the header's own scope is open. Filled
+    // from the same `open` the composed widget passes as
+    // collapsing_header_draw's frozen trailing parameter.
+    bool open = false;
 };
 
 CollapsingHeaderResult collapsing_header_behavior(
@@ -405,6 +464,10 @@ bool selectable(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
 // the selection stays the caller's to write; the draw reads it.
 struct SelectableResult : WidgetPaint {
     bool clicked = false;  // a full click or Enter/Space this frame
+    // T11: the modifier bit - this row is the picked one. Filled from
+    // the same `selected` the composed widget passes as
+    // selectable_draw's frozen trailing parameter.
+    bool selected = false;
     float selection_t = -1.0f;  // negative snaps to `selected`
 };
 
@@ -742,6 +805,10 @@ struct TabResult : WidgetPaint {
     // strip folds it from animate_toward under the tab's own id; a
     // custom painter reads it to fade its own selection mark.
     float accent_t = -1.0f;
+    // T11: the modifier bit - this tab is the strip's active one.
+    // Filled from the same `i == active` the composed widget passes as
+    // tab_draw's frozen trailing parameter.
+    bool selected = false;
 };
 
 TabResult tab_behavior(GuiContext& gui, WidgetId id, const Rect& rect,
@@ -1096,6 +1163,11 @@ bool combo(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
 // begin_popup the way the widget does.
 struct ComboResult : WidgetPaint {
     bool toggled = false;  // the row flipped `open` this frame
+    // T11: the modifier bit - this combo's popup is open. Filled from
+    // the same `open` the composed widget passes as combo_draw's frozen
+    // trailing parameter (the selected INDEX stays a parameter - it is
+    // the row's data, not a modifier bit).
+    bool open = false;
 };
 
 ComboResult combo_behavior(GuiContext& gui, WidgetId id, const Rect& rect,

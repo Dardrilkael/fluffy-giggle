@@ -156,6 +156,7 @@ bool collapsing_header(GuiContext& gui, LayoutCursor& layout,
     CollapsingHeaderResult result =
         collapsing_header_behavior(gui, row.id, row.rect, open, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    result.open = open;  // T11
     WS_GUI_NOTE_SEMANTICS(gui, Role::button, row.id, row.rect, label, result,
                           open ? SemanticState::expanded : SemanticState::none);
     paint(theme, &WidgetPainters::collapsing_header,
@@ -238,6 +239,7 @@ bool selectable(GuiContext& gui, LayoutCursor& layout,
     result.selection_t =
         gui.animate_toward(row.id, selected ? 1.0f : 0.0f,
                            motion_duration(theme));
+    result.selected = selected;  // T11
     // A list row, not a bare button: the row's own label plus whether
     // it is the picked one - the fields a list a11y consumer needs and a
     // pressable button does not carry.

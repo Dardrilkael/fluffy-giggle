@@ -747,3 +747,79 @@ mover of the focus driven), the pair clock (the window is the
 theme's metric, the pixel tolerance is `drag_threshold`, a press on
 another row, a spent pair, a long idle) and the drag bits staying
 inert. Its link line is `test_ui_atoms`'s.
+
+## The modifier vocabulary: `open` and `selected` (T11)
+
+Two words, eleven structs, and the seven that had to be brought up to the
+four that already spelled them. `selected` asks "this row is the chosen
+one" and `open` asks "this row is expanded" - the vocabulary block above
+`ButtonResult` in `widgets.hpp` spells out exactly which struct carries
+which, and what the CHECK family (checkbox, radio, toggle_switch) does
+under `selected`: "is this option the chosen one" and "is it checked"
+are one question asked by two looks, so a check box in a settings list
+answers with the same bit a list row does.
+
+Which struct got which bit first is history, not design. Four carried one
+from the start - `TreeNodeResult` (`open` AND `selected`), `TableRowPaint`
+(`selected`), `MenuItemPaint` (`child_open`) and `MenuTitlePaint`
+(`open`) - and their painter signatures never had a trailing parameter
+to begin with. That is the target shape. Seven grew up passing their
+modifier as a trailing bool instead (checkbox, radio, toggle_switch,
+collapsing_header, selectable, tab, combo), and T11 ADDED their bit
+rather than gaining a parameter.
+
+THE RULE THAT MADE IT SAFE, and the one to re-read before touching any of
+these signatures: a painter row's signature is FROZEN. The seven that
+grew up with a trailing parameter STILL pass it - the parameter was not
+removed, and no row changed shape. What landed is the bit INSIDE the
+result, filled by the composed widget from the very expression it passes
+as that parameter:
+
+    result.selected = value;           // checkbox_draw(..., value)
+    result.selected = (value == this_option);   // radio_draw(..., ...)
+    result.selected = i == active;     // tab_draw(..., i == active)
+
+One fact, two spellings, one source, so they cannot disagree. A skin
+reads `result.selected` / `result.open` for ANY of the eleven and gets
+the answer the stock row's parameter gives; a skin written against the
+parameter keeps compiling and keeps drawing, because both are still
+passed. `MenuItemPaint` stays spelled `child_open` - it was the struct's
+own name from the start, renaming it would break every skin that already
+reads it, and the semantics are already the same.
+
+ONE DELIBERATE EXCLUSION: `combo`'s selected INDEX stays a parameter. It
+is the row's data, not a modifier bit - `result.open` is the modifier and
+the int is which entry the popup should mark.
+
+TWO THINGS THE SUITE PINS THAT ARE EASY TO GET WRONG:
+- A click is the RELEASE's edge, not the press's. A press frame reports
+  `pressed`; `clicked` (and so a behavior's `toggled`/`moved`) fires on
+  the frame the press lifts inside the row. Any case asserting a toggle
+  spends three frames on it: register, press, release. `test_ui_modifiers`
+  states this at its `lift_at` helper, because a suite that presses and
+  asserts on the same frame proves nothing at all.
+- The bit is the CALLER'S STATE, not a gesture and not an edge. A
+  disabled row still carries it - a locked combo whose popup the caller
+  left open reports `open`, exactly as it did through the parameter
+  before T11 - and the bit never needs a frame of its own to "build up".
+
+THE SUITE (`tests/test_ui_modifiers.cpp`, `test_ui_modifiers`) has four
+halves. THE VOCABULARY asserts every bit defaults inert on a hand-built
+value with no frame at all, including the four reference spellings, and
+that a struct which is not one of the eleven carries neither word. THE
+FROZEN SIGNATURE spells each painter's type out in full - trailing
+parameter included - and `static_assert`s that the shipped `*_draw`
+function still IS that type, since removing a parameter can only be
+caught at compile time. THE BITS ARE FILLED runs each of the seven
+through real frames, composing the two shipped halves in the order the
+composed widget composes them. THE SEAM installs a real painter row over
+a real theme and drives a real frame through it, asserting what the SKIN
+read - the point of the task, not a check on it.
+
+A NOTE ON THE SKIN FIXTURE: a theme carrying a skin must be built in
+place. `ChromeTheme::painters` points at its own neighbouring table, so a
+helper that returns one by value hands back a theme pointing at storage
+the copy left behind - it reads as null, the stock row draws, and the
+seam half fails for a reason that has nothing to do with the code under
+test. `Skinned` is therefore a non-copyable struct constructed in the
+test's own scope.

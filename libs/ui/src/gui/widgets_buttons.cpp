@@ -324,6 +324,7 @@ bool checkbox(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
     CheckboxResult result =
         checkbox_behavior(gui, row.id, row.rect, value, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    result.selected = value;  // T11: one fact, two spellings, one source
     WS_GUI_NOTE_SEMANTICS(gui, Role::check_box, row.id, row.rect, label,
                           result,
                           value ? SemanticState::checked : SemanticState::none);
@@ -415,6 +416,7 @@ bool radio(GuiContext& gui, LayoutCursor& layout, const ChromeTheme& theme,
     RadioResult result =
         radio_behavior(gui, row.id, row.rect, value, this_option, disabled);
     fold_hover_t(gui, row.id, result, theme);  // P4: the face traveler
+    result.selected = (value == this_option);  // T11
     WS_GUI_NOTE_SEMANTICS(gui, Role::radio_button, row.id, row.rect, label,
                           result,
                           value == this_option ? SemanticState::checked
@@ -502,6 +504,7 @@ bool toggle_switch(GuiContext& gui, LayoutCursor& layout,
     // (a distinct side-table type; no collision with the face blend).
     result.travel = gui.animate_toward(row.id, value ? 1.0f : 0.0f,
                                        motion_duration(theme));
+    result.selected = value;  // T11
     WS_GUI_NOTE_SEMANTICS(gui, Role::toggle_switch, row.id, row.rect, label,
                           result,
                           value ? SemanticState::checked : SemanticState::none);
