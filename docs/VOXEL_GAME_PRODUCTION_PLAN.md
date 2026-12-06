@@ -1,0 +1,240 @@
+# Voxel Game: Production Plan (agent-executable)
+
+Target: `apps/voxel_game` in `fluffy-giggle` (ws monorepo) -> a professional, shippable voxel game.
+Written against the code as read on 2026-12-06 (`main`). Re-verify any claim before relying on it.
+
+---
+
+## 0. Agent operating rules (read first, apply to every task)
+
+1. Read `CLAUDE.md` (root), `apps/CLAUDE.md`, and the `CLAUDE.md` of every lib you touch BEFORE editing.
+2. **Workspace rule:** apps include only `ws/...` headers and link only `ws::` targets. No third-party header under `libs/*/include/`. If you need more of a third-party lib, grow a thin ws wrapper. `tools/check_deps.ps1` must stay green.
+3. **Errors:** public APIs return `ws::core::Result<T>` / `Status`; no exceptions across lib boundaries; no allocation in audio callbacks or render loops to report errors.
+4. **One commit per task** (or per phase if the task is tiny), on `main`, message `voxel: <task id> <summary>`. Do not batch unrelated work.
+5. **Hot-path rules (from `VOXEL_ENGINE_ROADMAP.md`):** compact IDs, contiguous storage, no per-voxel allocation, no virtual dispatch or `std::function` in meshing/collision/simulation loops, deterministic generation independent of chunk/job order.
+6. **Measure before and after** any perf change with the existing benchmark protocol (`WS_VOXEL_BENCH_MODE=scale`, `WS_VOXEL_BENCH=23`, fixed seed `0xC0FFEE`, fixed camera, `WS_VOXEL_BENCH_VSYNC=0`). Record numbers in the task report. "Fewer lines" or "more generic" is not evidence.
+7. **Tests:** every task adds or extends headless tests (`test_voxel_logic`, `test_voxel_terrain_import`, `test_physics`, `test_gameplay_*`, `test_rgba_terrain_core`). GPU tests (`test_voxel_frame_gpu`) only where a GPU is genuinely required.
+8. **Build/verify commands** (Linux, same as CI): `cmake --preset linux`, `cmake --build --preset linux --target voxel_game test_voxel_logic test_physics`, then run the binaries from `build/linux/bin/`. Windows: `cmake --preset debug|release` inside `tools/dev-shell.ps1`.
+9. When a task finishes: tick its checkbox here AND the matching box in `apps/voxel_game/VOXEL_ENGINE_ROADMAP.md` (if any); update `README.md` "Known limits" and `ARCHITECTURE.md` when behavior or ownership changes.
+10. If a task is blocked by an undecided product question (section 1), use the stated DEFAULT and note it in the report. Do not stop.
+11. Never edit generated `src/texture_atlas.hpp` by hand; use `scripts/create_atlas.py`.
+
+---
+
+## 1. Product decisions (defaults the agent uses unless told otherwise)
+
+| # | Decision | Default |
+|---|---|---|
+| D1 | Game identity | Keep "survival/crafting sandbox" core; pick ONE differentiator before Phase 6 (candidates: realistic terrain/hydrology via `WorldSampler`, automation/electronics using `ws::spice`/`circsim`, exploration of the climate-simulated world). Default: **climate/hydrology-driven world** since it is already the strongest asset. |
+| D2 | Platforms | Windows desktop first, Linux second, Android after desktop input is solid. |
+| D3 | Multiplayer | Deferred; architecture must not preclude it (Phase 9). |
+| D4 | Commercial release | **Assume yes.** This makes the Minecraft texture issue (T0.4) a blocker. |
+| D5 | World height | Decide in T2.5 by benchmark (64 today; likely 128 or 256). |
+| D6 | Mod support | No scripting. Data-driven content files only (Phase 7). |
+
+---
+
+## 2. Current state (verified from code)
+
+**What exists and works**
+- 256x256x64 fixed world (16x16 chunks of 16x64x16), one contiguous `ws::gameplay::ChunkedGrid3D`, all generated up front, no streaming.
+- Terrain: `ws::rgba_terrain_core::WorldSampler` (continental/climate/biome/hydrology/erosion) -> RGBA v2 PNG + typed maps -> `terrain_import.cpp` -> `Block`/`Biome`. Voxel detail pass adds caves/ores/trees.
+- Greedy CPU meshing with halo snapshot, `AsyncChunkMesher` (bounded queue, revisions, stale-discard, 2 uploads/frame), `VoxelRenderer` owns GPU handles.
+- Swept-AABB character controller (`ws::physics3d`), DDA raycast, mining with tools/durability/crack overlay, 24 blocks, 15 recipes, inventory/hotbar, synthesized audio, title/pause/settings menus, benchmark harness with GPU timestamps.
+- Good engineering hygiene: layered libs, check_deps, Result errors, roadmap + ARCHITECTURE docs.
+
+**Gaps that block "professional"** (each maps to tasks below)
+- No chunk streaming; world is a fixed 256x256 box surrounded by void (M5 open).
+- **No persistence of player edits or inventory** (only terrain PNG is saved) (M6 open).
+- No lighting: one fixed directional light + ambient; `emitted_light` declared but unused (M7 open). No day/night cycle, fog, clouds.
+- Water is top-surface only: no side walls, flow, swimming, buoyancy.
+- No entities, mobs, dropped items, health/hunger, combat, containers, furnaces.
+- `apps/voxel_game/src/main.cpp` is a ~1,900-line monolith (`VoxelApp`) mixing menus, input, world IO, gameplay, HUD, audio.
+- Rendering is through the generic `r3d` path: 32-byte `Vertex3D`, one mesh handle (host-visible buffer) per chunk per tile, one directional light, one orthographic shadow map, no instancing/indirect/LOD.
+- Input: no pointer lock (free-cursor look); Android has no drag-look.
+- CI builds `voxel_game` and `test_voxel_logic` on Linux, but roadmap items "verify CPU/GPU suites on CI and target PC" are still unchecked.
+- **Legal:** textures are generated from the Minecraft resource pack (README "Texture assets"). Not shippable commercially.
+
+---
+
+## 3. Phases overview
+
+| Phase | Goal | Depends on |
+|---|---|---|
+| 0 | Baseline, hygiene, legal | none |
+| 1 | Decompose `main.cpp` into testable modules | 0 |
+| 2 | Chunk streaming / unbounded world (`ws::world`) | 1 |
+| 3 | Persistence (world, player, settings) | 2 |
+| 4 | Rendering pipeline for voxels (perf + look) | 2 (can overlap 3) |
+| 5 | Lighting, fluids, day/night | 2, 4 |
+| 6 | Gameplay depth (entities, survival, content) | 3, 5 |
+| 7 | Data-driven content and tooling | 6 |
+| 8 | Input, UX, platforms, accessibility | 1 (continuous) |
+| 9 | Multiplayer (optional) | 2, 3, 6 |
+| 10 | Release engineering | all |
+
+---
+
+## Phase 0 - Baseline, hygiene, legal
+
+- [ ] **T0.1 Green baseline.** Build and run `voxel_game`, `test_voxel_logic`, `test_voxel_terrain_import`, `test_rgba_terrain_core`, `test_physics`, `test_gameplay_inventory`, `test_voxel_frame_gpu` (GPU, Windows). Record pass/fail counts and failures in `AGENT_TASKS/reports/<date>-voxel-baseline/REPORT.md`.
+- [ ] **T0.2 CI coverage.** In `.github/workflows/ci.yml` add missing voxel/terrain test targets (`test_voxel_terrain_import`, `test_rgba_terrain_core`, tool tests) to the Linux job; add `check_deps`. Acceptance: PR CI fails if any of them break.
+- [ ] **T0.3 Close open roadmap verification items** (M1 "verify CPU/GPU suites", "compare meshing time and edit-time spikes"). Capture a baseline benchmark table (generation ms/chunk, meshing ms/chunk, upload bytes/ms, p50/p95/p99 frame, GPU ms) at render distances 64/128/256 and commit it under `benchmark-results/voxel-baseline/`. All later perf tasks compare against it.
+- [ ] **T0.4 Replace Minecraft-derived textures (BLOCKER for release).**
+  - Extend `scripts/create_atlas.py` to read a configurable asset directory and manifest (block -> tile names) independent of Minecraft file names.
+  - Source original or permissively licensed art (own pixel art, CC0 packs); record each asset's license in `apps/voxel_game/assets/LICENSES.md`.
+  - Remove the Minecraft pack from docs and scripts; regenerate `texture_atlas.hpp`; keep the compile-time guard that atlas rows match the `Block` enum.
+  - Also audit: block names, UI wording and any other Mojang-derived content so the game has its own identity (D1).
+- [ ] **T0.5 Resolve known-limit docs.** Make `README.md` "Known limits" the live source of truth; each later task edits it.
+
+---
+
+## Phase 1 - Decompose `main.cpp`
+
+Goal: `VoxelApp` becomes a thin shell composing modules that can be unit-tested headless.
+
+- [ ] **T1.1 Extract state machine.** `GameState {EntryMenu, Playing, Paused, Inventory, Crafting, Settings}` with explicit transitions and one place that decides cursor/input capture. Replace the repeated `!entry_menu_ && !paused_ && ...` condition chains in `on_event`.
+- [ ] **T1.2 Extract modules into `apps/voxel_game/src/`:** `input_mapper` (events -> intent struct), `gameplay_session` (world+player+inventory+mining, no UI/GPU), `hud`, `menus`, `world_loader` (wraps `terrain_world_io`), `audio_bridge` (wraps `voxel_audio.hpp`). `main.cpp` keeps only `ws::ui::App` hooks.
+- [ ] **T1.3 Headless session test.** `gameplay_session` can be driven by scripted input intents with no window/GPU: walk, jump, mine, place, craft. Add to `test_voxel_logic` or a new `test_voxel_session`.
+- [ ] **T1.4 Frame-time guard.** Keep `perf.hpp` counters; verify no regression vs T0.3 baseline.
+
+Acceptance: `main.cpp` < 500 lines; behavior unchanged; tests from T0.1 still pass.
+
+---
+
+## Phase 2 - Chunk streaming and unbounded world (ROADMAP M4 + M5)
+
+- [ ] **T2.1 Create `libs/world` (`ws::world`).** Move generic chunk storage out of `ws::gameplay` as a deliberate API migration (not a copy): coordinates (`ChunkCoord`, `BlockCoord`, floor-div/mod helpers), chunk revisions, dirty flags. Add `libs/world/CLAUDE.md`. Keep a thin alias in `ws::gameplay` for one release then remove.
+- [ ] **T2.2 Sparse chunk directory.** Replace fixed `kWorldChunksX/Z` and `ChunkedGrid3D<..., 16, 16, ...>` with a hash-map directory of loaded chunks + dense contiguous per-chunk storage. Remove `kWorldSizeX/Z`, `kChunkCount`, `chunk_slot()`, and `column_metadata_` as fixed arrays; per-column metadata moves into the chunk.
+- [ ] **T2.3 Chunk lifecycle state machine:** `absent -> requested -> generating -> resident -> dirty -> meshing -> ready_to_upload -> saving -> evictable`. Bounded per-frame generation/unload work. Run generation on `ws::jobs::JobSystem` (priorities by distance to player, cancellation when chunks leave range). Migrate `AsyncChunkMesher` onto the same system or document why it stays separate.
+- [ ] **T2.4 Generate directly from `WorldSampler` regions.** Implement the open item in `libs/rgba_terrain_core/ROADMAP.md` section 6: chunk reconstruction consumes `generate_rgba_region()` per chunk (+ halo for hydrology), not a pre-baked 256x256 PNG. Verify shared-edge identity between independently generated neighbors (existing region tests are the template). Keep the PNG path as "preview/import" only.
+  - Hydrology/erosion currently runs a whole-world pass only up to a 1M-cell routing grid; define the large-world strategy (regional tiles with cached flow graphs - ROADMAP section 7 items) before enabling worlds larger than that. Until then cap world size and document it.
+- [ ] **T2.5 Chunk layout decision by benchmark.** Compare 16x64x16 (current), 16x32x16 + vertical chunking, 16^3, and a taller 16x128x16 using the T0.3 protocol. Pick one, record in `ARCHITECTURE.md`, make dimensions a compile-time constant in one header. Decide D5 (world height) here.
+- [ ] **T2.6 Staged generation passes (M4).** Split into terrain/climate -> biome surface -> caves -> ores -> decorations -> fluid fill, each a pure function of (seed, chunk coord, shared fields). Ore and decoration rules are data tables. Structures (villages/ruins/trees) may cross chunk borders without seams (deterministic per-region feature placement, applied by each chunk touching the feature).
+- [ ] **T2.7 Determinism test.** Generate the same 5x5 chunk area in 20 different job orders and with different thread counts; byte-compare. Must be identical.
+- [ ] **T2.8 Spawn and boundaries.** Replace "world floats in a void" with streaming; spawn probe uses `WorldSampler` height directly so it needs no resident chunks.
+
+Acceptance: player can walk in one direction for 10 minutes with stable frame time (p99 <= target, section 11), memory bounded by render distance, no seams, no stalls on chunk load.
+
+---
+
+## Phase 3 - Persistence (ROADMAP M6)
+
+- [ ] **T3.1 Chunk file format** (`FORMAT.md` in `libs/world`): versioned header (magic, version, chunk coords, generator version, payload length, checksum), palette + bit-packed block IDs, optional RLE only if it measurably beats palette. Never store meshes or lighting that can be rebuilt (store light only if rebuild cost demands it).
+- [ ] **T3.2 Region files:** group chunks (for example 32x32) per file with an offset table, to avoid one file per chunk. Atomic replace via temp file + rename, through the `ws::settings`/`ws::platform` FileSystem seam so tests use a fake FS.
+- [ ] **T3.3 Save-only-edited policy.** Persist only chunks whose revision differs from pure generator output (dirty-since-generation flag); unmodified chunks regenerate from seed + generator version. Store `generator_version` per world so terrain upgrades do not corrupt old saves (migration policy documented).
+- [ ] **T3.4 Async bounded I/O** on a dedicated job group with dirty-revision tracking; autosave every N seconds and on pause/exit; use `ws::platform`'s autosave crash-recovery marker.
+- [ ] **T3.5 Corruption recovery:** truncated/corrupt/unknown-version chunk -> log, quarantine file, regenerate chunk, surface a non-fatal message. Fuzz test with truncated and bit-flipped files.
+- [ ] **T3.6 Player/world save:** player pose, inventory (including tool wear), hotbar selection, game time, seed, settings overrides, world metadata (name, creation date, generator version). JSON via `ws::settings` or a small versioned binary; include a save-format version and migrations.
+- [ ] **T3.7 World management UI:** create / list / load / rename / delete worlds, last-played timestamp, seed entry (existing seed controls reused).
+
+Acceptance: edit, quit, relaunch -> identical world; kill -9 mid-save -> no corruption; 1-hour session saves without frame spikes above budget.
+
+---
+
+## Phase 4 - Voxel rendering pipeline
+
+Context: `r3d` is a generic lit-mesh path. For a voxel game at long view distances it is the main ceiling. Keep the workspace rule: Vulkan details stay inside ws libs.
+
+- [ ] **T4.1 Profile first.** Using T0.3 benchmark plus Vulkan timestamps, record draw-call count, upload bytes, GPU ms at distances 128/256/512. Identify the top 3 costs before designing.
+- [ ] **T4.2 Packed voxel vertex.** New vertex format (e.g. 8-12 bytes: 3 x position byte/short, normal/face id, tile id, AO, light) replacing 32-byte `Vertex3D` for chunk meshes. Add a voxel-specific mesh/pipeline API to `ws::ui::r3d` or a new `ws::voxel_render` lib built on `ws::gfx` (decide by looking at `libs/gfx` and `libs/ui/src/render`). Apps must still see only ws headers.
+- [ ] **T4.3 One mesh per chunk per render class** (opaque/cutout/liquid) with a texture array (or atlas + per-vertex tile id) instead of one draw per tile. Target: draw calls per chunk <= 3.
+- [ ] **T4.4 Device-local buffers + staging** for chunk meshes (currently host-visible per mesh), sub-allocated from big buffers via the VMA-backed gfx layer; budgeted upload per frame (bytes, not chunk count).
+- [ ] **T4.5 Vertex AO + smooth lighting hooks** in the mesher (bake 4-corner AO now; light values added in Phase 5). Keep greedy merge only where AO/light are uniform across the quad.
+- [ ] **T4.6 Culling:** keep per-chunk frustum cull; add cave/occlusion culling (flood-fill visibility through chunk faces) after measuring benefit; optionally GPU-driven indirect draws if draw-call count is still the bottleneck.
+- [ ] **T4.7 LOD / distant terrain.** Distant chunks use a coarser mesh (merge 2x2/4x4 columns) or a heightfield impostor from `WorldSampler`, so view distance can be 8-16+ chunks cheaply. Seamless transition with skirt geometry.
+- [ ] **T4.8 Water:** side walls, depth-based tint, animated surface (shader time uniform), underwater fog/tint, correct sorting (liquid pass after cutout), no depth-write.
+- [ ] **T4.9 Atmosphere:** distance fog, sky gradient with sun/moon disc, clouds, biome grass/foliage tint (the atlas currently bakes a temperate tint; move to per-vertex biome tint using column metadata).
+- [ ] **T4.10 Shadows:** replace the single fitted ortho shadow map with cascaded shadow maps (2-3 cascades) or drop shadows in favor of baked AO + light; decide using the existing `benchmark-results/shadows` experiments (`shadow_optimization_plan.md`).
+- [ ] **T4.11 Frame-time budget gate.** After each task rerun the T0.3 protocol; no regression in p95/p99.
+
+Acceptance: >=16 chunks view distance at 60 FPS on target mid-range GPU (define in section 11), draw calls and upload bytes per frame bounded and reported by `perf.hpp`.
+
+---
+
+## Phase 5 - Lighting, fluids, day/night (ROADMAP M7)
+
+- [ ] **T5.1 Light storage:** per-cell sunlight (4 bit) + block light (4 bit) in chunk storage; `BlockDef::emitted_light` becomes live (torches, lava, glowstone-like block).
+- [ ] **T5.2 Propagation:** BFS flood-fill with queues for add and remove, across chunk borders, incremental on edits (never scan the world per frame). Bounded work per frame, carried over to next frame.
+- [ ] **T5.3 Mesher integration:** per-vertex light + smooth lighting; remesh neighbors when light changes cross borders.
+- [ ] **T5.4 Day/night cycle:** game time drives sun direction, sky color, ambient, fog color, star/moon; sunlight value scales with time of day in the shader (not by re-propagating light).
+- [ ] **T5.5 Fluids:** source/flowing states with levels, gravity-first then lateral spread, scheduled tick queue with bounded work per tick, water/lava interaction (obsidian/stone), infinite-source rule decided in D-design. Persist fluid state.
+- [ ] **T5.6 Swimming/buoyancy:** character controller gets a `Medium` (air/water) state: reduced gravity, swim up/down, breath/drowning hook, movement sounds, underwater overlay.
+- [ ] **T5.7 Block-update system:** neighbor update notifications (sand/gravel gravity, tree decay, torch support removal) via a bounded scheduled-tick queue.
+- [ ] **T5.8 Tests:** light propagation and removal across chunk borders; fluid spread determinism; tick budget never exceeded.
+
+---
+
+## Phase 6 - Gameplay depth
+
+- [ ] **T6.1 Entity framework (headless, in `ws::gameplay` or new `ws::entity`):** ECS or dense-array entity store, transform, velocity, AABB, health, simple components; fixed-timestep simulation (e.g. 20 Hz) decoupled from render with interpolation.
+- [ ] **T6.2 Entity physics:** reuse `VoxelGrid3D` swept-AABB for non-player entities (no Jolt per entity); Jolt only for special dynamic props if needed.
+- [ ] **T6.3 Dropped items:** break block -> item entity with pickup radius, merge, despawn timer; inventory drag/drop out.
+- [ ] **T6.4 Survival loop:** health, damage (fall, drowning, lava), death/respawn, hunger/food (optional), armor (optional), difficulty setting.
+- [ ] **T6.5 Mobs:** spawn rules by biome/light/time, despawn, simple state-machine AI (idle/wander/chase/flee), voxel pathfinding (A* on walkable columns with step height), melee combat, drops. Start with 2 passive + 2 hostile types.
+- [ ] **T6.6 Block entities:** sparse metadata keyed by block coordinate for chests, furnaces, signs; container UI; persistence in chunk files.
+- [ ] **T6.7 Content expansion:** replace placeholder drops (gravel/clay/snow/ice/etc. currently drop dirt) with real items; add farming (crops with growth ticks), more tools/armor, doors/stairs/slabs (non-cube block shapes: extend `RenderClass` and mesher with partial-block models and shaped collision in `VoxelGrid3D`), torches, beds/spawn point.
+- [ ] **T6.8 Crafting UX:** recipe book with search, shaped recipes in a grid (currently shapeless), recipe unlock hints.
+- [ ] **T6.9 Audio:** footsteps per material, ambient biome loops, music director, mob sounds, underwater low-pass, volume buses wired to settings. Use `ws::audio` and the existing `voxel_audio.hpp` reflections.
+- [ ] **T6.10 Particles:** block-break particles, water splashes, weather (rain/snow driven by `WorldSampler` climate: this is where D1's differentiator shows).
+- [ ] **T6.11 Progression/goals:** at least one long-term goal (exploration milestones, boss, or automation tech tree) per D1.
+
+---
+
+## Phase 7 - Data-driven content and tooling
+
+- [ ] **T7.1 Content files** (JSON/TOML) for blocks, items, tools, recipes, biomes decorations, ores, loot tables, mob definitions, loaded at startup into compact tables (`kBlockDefs` becomes generated or filled at load; hot loops still index by ID, no string lookups, no virtual dispatch).
+- [ ] **T7.2 Validation:** loader returns `Result` with precise error paths; content tests reject duplicate IDs, missing textures, unreachable recipes.
+- [ ] **T7.3 Hot reload** of content and shaders in debug builds.
+- [ ] **T7.4 Dev tools:** in-game debug overlay (chunk borders, light, AO, mesh stats, queue depths), command console (`ws::app` command registry already exists: reuse it), teleport/time/give/fill commands, world map viewer from `maps.json`.
+- [ ] **T7.5 Resource packs** (replace textures/sounds by folder) only if D4 plans community content; atlas packing at runtime.
+
+---
+
+## Phase 8 - Input, UX, platforms, accessibility (continuous)
+
+- [ ] **T8.1 Pointer lock seam** in `ws::ui`/`ws::input` (known limit: free-cursor look). Raw mouse deltas, cursor hide/capture, release on pause. Add tests via the input event types.
+- [ ] **T8.2 Rebindable controls** through `ws::app` shortcut resolver + keymap editor (libs/app has chords, contexts, rebinding via settings) instead of hard-coded keys; gamepad support.
+- [ ] **T8.3 Settings:** render distance, FOV, shadows, vsync, resolution/fullscreen, UI scale, mouse sensitivity, audio buses, language; persisted via `ws::settings` with constraints and observers (existing).
+- [ ] **T8.4 Android:** drag-look, virtual joystick, on-screen buttons, touch break/place hold, lifecycle (suspend/resume saves), performance preset by device, APK via `tools/package-android.ps1 -App voxel_game`.
+- [ ] **T8.5 Localization:** string table (no hard-coded UI strings), UTF-8 and font coverage (`glyph_probe` app exists), at least EN + PT-BR.
+- [ ] **T8.6 Accessibility:** UI scale, colorblind-safe palettes for crack/overlay/UI, subtitles for key sounds, reduced motion, toggle-hold options.
+- [ ] **T8.7 Polish:** main menu background (preview world), loading screens with real progress (job progress is coalesced already), splash, pause screen, tooltips, inventory drag-and-drop with split/merge stacks.
+
+---
+
+## Phase 9 - Multiplayer (optional; decide D3)
+
+- [ ] **T9.1 Authority split:** make single-player run an integrated server in-process (same code path as dedicated). Simulation (`gameplay_session`, entities, world edits) is deterministic server-side; client sends intents only.
+- [ ] **T9.2 Protocol on `ws::net`** (framed TCP/UDP exists): versioned handshake, chunk streaming with compression (reuse T3.1 payloads), block-edit deltas, entity snapshots with interpolation, client-side prediction + reconciliation for the player.
+- [ ] **T9.3 Dedicated server app** (`apps/voxel_server`), headless: no `ws::ui`/`gfx`; uses `world`, `gameplay`, `net`, `jobs`, `settings`.
+- [ ] **T9.4 Lobby/LAN discovery** (`ws::net` already has LAN discovery), then optional relay (`chatter` has a relay smoke test to learn from).
+- [ ] **T9.5 Security basics:** server validates reach/mining/placement/inventory, rate limits, authentication token, ban/kick, map-size limits.
+
+---
+
+## Phase 10 - Release engineering
+
+- [ ] **T10.1 Packaging:** Windows installer/zip, Linux archive, Android AAB; versioning (semver) shown in the main menu; build info in logs.
+- [ ] **T10.2 Crash handling:** minidump/backtrace on crash, last-log capture, save-recovery prompt on next launch (`ws::platform` autosave recovery).
+- [ ] **T10.3 Logging/telemetry (opt-in):** frame-time percentiles, hardware, crash reports; privacy policy and consent screen.
+- [ ] **T10.4 QA matrix:** Windows 10/11 x NVIDIA/AMD/Intel, Linux, 3+ Android devices; low-end GPU preset; soak test (2h run, memory flat); save-compat tests across versions.
+- [ ] **T10.5 Legal/store:** project name and trademark check (avoid confusingly similar names), asset license ledger (T0.4), third-party notices (Jolt, Box2D, OpenAL Soft, GLFW, volk, VMA, Dear ImGui, ImPlot, libuv, tl::expected, etc.), EULA/privacy, age rating, store pages/trailer.
+- [ ] **T10.6 Documentation:** player guide, modding guide (if T7.5), contributor docs, changelog.
+
+---
+
+## 11. Quality gates (a phase is "done" only when all hold)
+
+- All tests in T0.1 plus new ones pass in CI (Linux) and on Windows (GPU suite).
+- `check_deps` green; no third-party headers leaked.
+- Performance budget on the declared target machine (declare it in T0.3, default: mid-range GPU from the last ~6 years): p95 frame <= 16.7 ms and p99 <= 25 ms at the default render distance, no hitches > 50 ms from chunk load/save/mesh, memory bounded.
+- No regression versus the stored benchmark baseline (>5% p95 slower needs written justification).
+- Save compatibility: a world saved by the previous tagged build loads in the new build (once Phase 3 ships).
+- README "Known limits" updated; roadmap checkboxes ticked.
+
+## 12. Suggested order of execution (first 10 tasks)
+
+1. T0.1, T0.3 (baseline numbers)  2. T0.4 (texture license blocker, runs in parallel)  3. T0.2  4. T1.1-T1.3  5. T2.1-T2.3  6. T2.4-T2.5  7. T3.1-T3.4  8. T4.1-T4.4  9. T5.1-T5.3  10. T6.1-T6.3
+
+Report format for every task: what changed, files touched, commands run, pass/fail counts, before/after benchmark numbers, docs updated, follow-ups. Save reports under `AGENT_TASKS/reports/<date>-<task-id>/REPORT.md` (same convention as the existing typed-map validation task).
