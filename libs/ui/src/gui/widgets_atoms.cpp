@@ -50,20 +50,63 @@ void paint_atoms_at(const AtomRow& row, const AtomPlacement& place,
     // The measures are the SAME function over the SAME bytes fit_text
     // measures a label's `whole` with - that equality is what makes a
     // one-text-atom row byte-identical to the label it replaced.
+    //
+    // A grow atom (T10) is found here and changes the whole shape of the
+    // walk: it carries no natural extent of its own beyond its minimum,
+    // it spends the row's leftover, and - the part that matters - a row
+    // containing one NEVER applies the row-level shrink. The reason is
+    // the row it was added for: a menu item's label and its shortcut
+    // hint each carry their OWN budget (the columns lay_menu_chain
+    // sized), and letting the hint be the row's shrink target would
+    // ellipsize the row's most important tail and leave the label's
+    // column intact, which is backwards. So the grow row fits each text
+    // atom against its own budget and calls it a day.
+    //
+    // TWO measure arrays, because the grow needs both views of a text
+    // atom. `natural` is the atom's whole measure (what a no-budget atom
+    // asks for, and the row's floor). `planned` is what the atom will
+    // actually DRAW - the same number, or the fitted advance when the
+    // atom carries its own budget and that budget cut it. Only a grow
+    // row fills `planned` with fitted numbers (one advance-only call per
+    // text atom, the same trick the shrink path uses), because only a
+    // grow row reads a SUFFIX's planned extent to size itself: the
+    // residual is the budget minus what the prefix already drew minus
+    // what the suffix still needs, and "needs" has to be the fitted
+    // width a truncated hint really occupies, or the grow would leave
+    // the row short of its right edge by exactly the truncation.
     float natural[static_cast<std::size_t>(AtomRow::kMaxAtoms)];
+    float planned[static_cast<std::size_t>(AtomRow::kMaxAtoms)];
     float total = 0.0f;
     int last_text = -1;
+    int grow_at = -1;
     for (int i = 0; i < row.count; ++i) {
         const Atom& atom = row.atoms[static_cast<std::size_t>(i)];
-        float extent = 0.0f;
         if (atom.kind == AtomKind::text) {
-            extent = measure_text_line(label_display(atom.text), theme);
+            const float whole =
+                measure_text_line(label_display(atom.text), theme);
+            natural[static_cast<std::size_t>(i)] = whole;
+            planned[static_cast<std::size_t>(i)] = whole;
+            // One fitted advance, for the grow's suffix arithmetic only.
+            // fit_text is deterministic, so pass 1's own call for this
+            // same atom answers the same advance and paints the same
+            // bytes - this call exists purely so the grow can size.
+            if (atom.budget > 0.0f) {
+                planned[static_cast<std::size_t>(i)] =
+                    fit_text(atom.text, atom.budget, theme, scratch,
+                             scratch_bytes)
+                        .advance;
+            }
             last_text = i;  // the HIGHEST text atom wins
+            total += whole;
         } else {
-            extent = atom.width;  // icon and gap carry their own extent
+            natural[static_cast<std::size_t>(i)] = atom.width;
+            planned[static_cast<std::size_t>(i)] = atom.width;
+            if (atom.kind == AtomKind::grow && grow_at < 0) {
+                grow_at = i;  // the FIRST grow wins; a second is inert space
+            }
+            total += atom.width;  // icon, gap and grow carry their own
+                                  // extent (grow's is its minimum)
         }
-        natural[static_cast<std::size_t>(i)] = extent;
-        total += extent;
     }
     if (row.count > 1) {
         total += row.spacing * static_cast<float>(row.count - 1);
@@ -72,8 +115,9 @@ void paint_atoms_at(const AtomRow& row, const AtomPlacement& place,
     // Shrink only when the row as it stands cannot fit, and only onto the
     // LAST text atom: one ellipsis per row, and at most one atom ever
     // writes the caller's scratch. A row with no text atom (icons and
-    // gaps only) never shrinks - there is nothing to ellipsize.
-    const bool shrink = total > place.budget && last_text >= 0;
+    // gaps only) never shrinks - there is nothing to ellipsize. A grow
+    // row never shrinks at all, per the note above.
+    const bool shrink = grow_at < 0 && total > place.budget && last_text >= 0;
 
     // The row's drawn extent - the total with the shrink target's advance
     // substituted, which is what the alignment centers on.
@@ -91,6 +135,41 @@ void paint_atoms_at(const AtomRow& row, const AtomPlacement& place,
                      .advance;
     }
 
+    // With a grow present the row's extent is the BUDGET whenever the
+    // row fits, because the grow spends the leftover: a left-aligned
+    // row pushes its tail to the box's right edge and a centered one
+    // stays put (the grow takes all the slack, so the prefix keeps its
+    // centred place). Only an OVER-full grow row keeps its floor - the
+    // row is then wider than its budget and the tail sits past the
+    // edge, which is the one spelling "too narrow" can take without
+    // ellipsizing a label that asked for no shrink of its own.
+    if (grow_at >= 0) {
+        extent = std::max(total, place.budget);
+    }
+
+    // The grow atom's drawn width, resolved once: the budget less the
+    // PREFIX's planned extents less the SUFFIX's planned extents (the
+    // inter-atom spacing on both sides accounted), floored at the atom's
+    // own minimum. Computed here rather than at the walk's cursor so a
+    // SECOND grow (inert, by the first-wins rule above) still leaves
+    // the first one's number alone.
+    float grow_width = 0.0f;
+    if (grow_at >= 0) {
+        float prefix = place.center ? (place.box_width - extent) * 0.5f : 0.0f;
+        for (int i = 0; i < grow_at; ++i) {
+            prefix += planned[static_cast<std::size_t>(i)];
+        }
+        prefix += row.spacing * static_cast<float>(grow_at);
+        float suffix = 0.0f;
+        for (int i = grow_at + 1; i < row.count; ++i) {
+            suffix += planned[static_cast<std::size_t>(i)];
+        }
+        suffix += row.spacing *
+                  static_cast<float>(row.count - 1 - grow_at);
+        grow_width = std::max(row.atoms[static_cast<std::size_t>(grow_at)].width,
+                              place.budget - prefix - suffix);
+    }
+
     // --- pass 1: PAINT -------------------------------------------------------
     // Left to right from the alignment's start. Each text atom is fitted at
     // its own room and consumed by draw_label IMMEDIATELY - before the next
@@ -105,16 +184,22 @@ void paint_atoms_at(const AtomRow& row, const AtomPlacement& place,
             // A non-shrinking atom asks for exactly its natural width, so
             // fit_text answers {text, whole} with the caller's own bytes;
             // the shrink target asks for its residual room, which is the
-            // budget the painter would have handed the label alone.
-            const float room =
-                shrink && i == last_text
-                    ? std::max(0.0f, place.budget -
-                                         (total - natural[static_cast<std::size_t>(i)]))
-                    : natural[static_cast<std::size_t>(i)];
+            // budget the painter would have handed the label alone. An
+            // atom carrying its own budget asks for THAT instead - the
+            // per-atom room a grow row is the row that needs, since it
+            // never takes the row-level residual.
+            float room = natural[static_cast<std::size_t>(i)];
+            if (shrink && i == last_text) {
+                room = std::max(
+                    0.0f, place.budget -
+                              (total - natural[static_cast<std::size_t>(i)]));
+            } else if (atom.budget > 0.0f) {
+                room = atom.budget;
+            }
             const LabelFit fit =
                 fit_text(atom.text, room, theme, scratch, scratch_bytes);
             draw_label(cursor, place.row_top, place.row_height, fit,
-                       place.color, theme);
+                       atom.color != 0 ? atom.color : place.color, theme);
             cursor += fit.advance;
         } else if (atom.kind == AtomKind::icon) {
             // A square centered in the row's height - the same vertical
@@ -123,8 +208,10 @@ void paint_atoms_at(const AtomRow& row, const AtomPlacement& place,
                       place.row_top +
                           (place.row_height - atom.width) * 0.5f,
                       atom.width, icon_sprite_of(theme, atom.icon),
-                      place.color);
+                      atom.color != 0 ? atom.color : place.color);
             cursor += atom.width;
+        } else if (atom.kind == AtomKind::grow) {
+            cursor += i == grow_at ? grow_width : atom.width;
         } else {
             cursor += atom.width;  // a gap draws nothing
         }

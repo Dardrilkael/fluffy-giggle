@@ -133,33 +133,93 @@ void menu_item_draw(const Rect& rect, const MenuItemPaint& paint,
             }
         }
     }
-    // The label: the STRIPPED text, fitted to the room the columns
-    // left, with its mnemonic underlined.
+    // The label and the hint, as ONE atom row (T10's row): the label
+    // fitted to the room the label column left, the hint fitted to the
+    // shortcut column, and a GROW between them so the two columns keep
+    // their edges - the label starts at the gutter and the hint ENDS
+    // flush against the marker room, wherever either one is truncated.
+    //
+    // THIS IS THE ROW THAT NEEDS THE GROW, and the reason the two knobs
+    // exist. The two labels have two different colors (the label fades
+    // like its own state, the hint fades like a hint - the theme's
+    // disabled alpha on top), so a single placement color cannot carry
+    // them; and a single row-level budget cannot say "the label column
+    // is THIS wide and the shortcut column is THAT wide", because one
+    // ellipsis on the row's last text atom would cut the hint rather
+    // than the label. So each atom carries its own budget and its own
+    // color, and the grow - which never shrinks and never ellipsizes -
+    // spends whatever the two columns leave over.
+    //
+    // The row's budget is the content box the columns span, which makes
+    // the grow push the hint's right edge exactly where the inline
+    // spelling right-aligned it: content_width - marker_room, measured
+    // from the label's own start past the gutter.
     char strip[kLabelScratchBytes];
     const Mnemonic m = parse_mnemonic(item.label, strip, sizeof strip);
-    char fit_scratch[kLabelScratchBytes];
-    const LabelFit fit = fit_text(m.text, geometry.label_budget, theme,
-                                  fit_scratch, sizeof fit_scratch);
     const float label_x = rect.x + geometry.gutter;
     const std::uint32_t label_color = dim(theme.text, dim_by);
-    draw_label(label_x, rect.y, rect.height, fit, label_color, theme);
-    draw_mnemonic_underline(label_x, rect.y, rect.height, m, fit,
-                            label_color, theme);
-    // The shortcut hint, right-aligned into its column, the theme's
-    // disabled alpha for its faded look.
-    if (item.shortcut != nullptr && item.shortcut[0] != '\0') {
-        char hint_scratch[kLabelScratchBytes];
-        const LabelFit hint_fit =
-            fit_text(item.shortcut, geometry.widest_shortcut, theme,
-                     hint_scratch, sizeof hint_scratch);
-        if (hint_fit.advance > 0.0f) {
-            draw_label(rect.x + geometry.content_width -
-                           geometry.marker_room - hint_fit.advance,
-                       rect.y, rect.height, hint_fit,
-                       dim(dim(theme.text, theme.disabled_alpha), dim_by),
-                       theme);
-        }
+
+    // The mnemonic's underline is drawn AFTER the walk, so it needs the
+    // label's fitted advance before the row runs - and the label's own
+    // fit_text call inside the walk answers identically (fit_text is
+    // deterministic), which is why this probe is not a duplicate draw.
+    char probe[kLabelScratchBytes];
+    const LabelFit label_fit =
+        fit_text(m.text, geometry.label_budget, theme, probe, sizeof probe);
+
+    AtomRow row;
+    Atom label_atom;
+    label_atom.kind = AtomKind::text;
+    label_atom.text = m.text;
+    label_atom.budget = geometry.label_budget;
+    label_atom.color = label_color;
+    row.push(label_atom);
+
+    // The GROW sits BETWEEN the label and the hint, not after them: the
+    // grow's residual is the budget less the prefix's planned extents
+    // less the suffix's, so the label's edge is one side of the spend and
+    // the hint's is the other. A trailing grow instead would draw the
+    // hint tight against the label and leave the right-aligned column the
+    // inline spelling drew un-drawn - a visible drift on every row that
+    // has both.
+    Atom grow_atom;
+    grow_atom.kind = AtomKind::grow;
+    grow_atom.width = 0.0f;  // no minimum: the columns own the floor
+    row.push(grow_atom);
+
+    // The hint's own budget, and the reason a grow row is the row that
+    // can use it: an empty hint is simply not a row atom (the inline
+    // spelling skipped the draw too), so a row with no hint is a
+    // one-text-atom row whose trailing grow draws nothing at all.
+    const bool has_hint =
+        item.shortcut != nullptr && item.shortcut[0] != '\0';
+    if (has_hint) {
+        Atom hint_atom;
+        hint_atom.kind = AtomKind::text;
+        hint_atom.text = item.shortcut;
+        hint_atom.budget = geometry.widest_shortcut;
+        hint_atom.color = dim(dim(theme.text, theme.disabled_alpha), dim_by);
+        row.push(hint_atom);
     }
+
+    // The placement: the row's box is the content span the columns own,
+    // so the grow's residual lands the hint against the marker room.
+    AtomPlacement place;
+    place.x = label_x;
+    place.box_width = std::max(0.0f, geometry.content_width -
+                                         geometry.marker_room -
+                                         geometry.gutter);
+    place.budget = place.box_width;
+    place.center = false;
+    place.row_top = rect.y;
+    place.row_height = rect.height;
+    place.color = label_color;
+
+    char row_scratch[kLabelScratchBytes];
+    paint_atoms_at(row, place, theme, row_scratch, sizeof row_scratch);
+
+    draw_mnemonic_underline(label_x, rect.y, rect.height, m, label_fit,
+                            label_color, theme);
     // The submenu marker (P6): the built-in chevron-right through the
     // icon mapping - the accent while this row's child is open, the
     // faint border while not (the diamond's own colors). A theme

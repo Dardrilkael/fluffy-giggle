@@ -37,6 +37,7 @@ enum class AtomKind {
     text,  // a label: fit_text fits it, like every other label
     icon,  // a square glyph from the icon set
     gap,   // a fixed run of space
+    grow,  // a run of space that takes the row's leftover width
 };
 
 // A single atom. `width` is the atom's OWN extent in px for `gap` (a
@@ -44,13 +45,29 @@ enum class AtomKind {
 // always its measure, so `width` is ignored there - a text atom is
 // measured by the same function every label is (measure_text_line over
 // label_display's cut), which is the property that makes a one-text-atom
-// row byte-identical to the label it replaced.
+// row byte-identical to the label it replaced. `grow` reads `width` as a
+// MINIMUM: the row's leftover space goes here, and a leftover below the
+// minimum (a row already too full) leaves the minimum in place.
+//
+// `budget` and `color` are the per-atom pair T10 added for the menus'
+// item row, and both are OPT-IN: 0.0f means "no personal budget, take the
+// row's", 0 means "wear the placement's color". A row without them -
+// every stock painter's - reads exactly as it did before, because the
+// defaults are inert. They exist because ONE row in the set needs two
+// labels with two DIFFERENT rooms and two DIFFERENT colors at once: a
+// menu item's label fades like its own state while its shortcut hint
+// fades like a hint, and a single row-level budget cannot say both.
+// The two knobs are also why a grow row is the row that uses them: a
+// grow row never shares its budget, since the grow has already spent it.
 struct Atom {
     AtomKind kind = AtomKind::text;
     Icon icon{};                  // AtomKind::icon only
     const char* text = nullptr;   // AtomKind::text only (NUL-terminated;
                                   // label_display cuts it, as fit_text does)
     float width = 0.0f;           // gap / icon: the px extent
+                                  // grow: the minimum before leftover
+    float budget = 0.0f;          // text: its own shrink budget (0 = row's)
+    std::uint32_t color = 0;      // this atom's color (0 = placement's)
 };
 
 // A row of atoms laid out left to right. `spacing` is the gap between
@@ -85,6 +102,12 @@ struct AtomRow {
 // function over the SAME bytes fit_text measures its `whole` with. So a
 // row whose extent fits its budget is drawn with the identical bytes the
 // label alone would have been, which is what the golden suite pins.
+//
+// A grow atom contributes its MINIMUM here - the leftover it would take
+// is a property of the budget it is drawn into, which this function does
+// not know (and must not need to: it is the pure half). So a host sizing
+// a container to a row gets the row's floor, and the row drawn into a
+// wider box simply spends the extra on the grow.
 [[nodiscard]] inline float measure_atoms(const AtomRow& row,
                                          const ChromeTheme& theme) {
     float total = 0.0f;
@@ -93,7 +116,8 @@ struct AtomRow {
         if (atom.kind == AtomKind::text) {
             total += measure_text_line(label_display(atom.text), theme);
         } else {
-            total += atom.width;  // icon and gap carry their own extent
+            total += atom.width;  // icon, gap and grow carry their own
+                                  // extent (grow's is its minimum)
         }
     }
     if (row.count > 1) {

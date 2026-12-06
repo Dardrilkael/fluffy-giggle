@@ -75,7 +75,17 @@
   INLINE at their sites, recorded there: a caller-supplied
   r2d::Sprite is not an Icon (so the icon atom cannot carry it) and the
   marker needs a rotated-quad fallback plus an open-dependent color,
-  which is not one row's single color
+  which is not one row's single color. The label and the shortcut hint
+  ARE one AtomRow (T10): a text atom fitted to the label column's
+  budget, a GROW, and a second text atom fitted to the shortcut
+  column's width - so the label's LEFT edge and the hint's RIGHT edge
+  are the two sides of the grow's spend, wherever either truncates.
+  THE PUSH ORDER IS THE WHOLE TRICK and it is not symmetric: the grow
+  sits BETWEEN the two labels, because a trailing grow leaves the hint
+  drawn tight against the label and the right-aligned column un-drawn.
+  Each atom carries its own `budget` and `color` for the same reason -
+  the hint fades one step further (the theme's disabled alpha on top)
+  and a single placement pair cannot say both
 - widgets_toasts.cpp: the Toasts store + draw_toasts (the toast stratum)
 - widgets_jobs.cpp: the ws::jobs bridge's out-of-line half - the JobProgress
   mirror's store and the job_view state-to-view mapping (the row and toast
@@ -141,7 +151,11 @@ pixels over the answer. The pairs:
   popup_placement / place_popup
 - menu_item_draw / menu_item_separator_draw / menu_title_draw (the
   chain and bar own the interaction - MenuState stays private; the
-  rows' looks ride MenuGeometry + MenuItemPaint/MenuTitlePaint)
+  rows' looks ride MenuGeometry + MenuItemPaint/MenuTitlePaint).
+  menu_item_draw's label+hint pair is the ONE row that walks an
+  AtomRow with a grow in it (T10); the gutter art and the submenu
+  marker stay inline at their sites with their reasons recorded
+  there
 - table_header_draw / table_row_draw (the composed table owns the
   geometry resolution and the grid walk; the looks ride TableGeometry
   + TableRowPaint)
@@ -309,7 +323,8 @@ painters, instead of a new path sitting dead until then.
 
 - `Atom{kind, icon, text, width}` - `width` is the atom's own extent for
   `gap` and `icon` (the square's side); a `text` atom's extent is always
-  its measure, so `width` is ignored there.
+  its measure, so `width` is ignored there. For `grow` (T10) `width` is
+  read as a MINIMUM, not an extent - see below.
 - `AtomRow{kMaxAtoms = 8, atoms, count, spacing, push}` - inline storage
   (8 x 24 bytes), so a row never allocates and a caller wanting more
   composes several. `spacing` is the gap BETWEEN two atoms of the row;
@@ -320,7 +335,10 @@ painters, instead of a new path sitting dead until then.
 - `measure_atoms(row, theme)` - pure: the sum of the per-atom extents
   (text rides `measure_text_line(label_display(a.text), theme)`, so a
   `##` cut is measured rather than the whole label) plus
-  `spacing * (count - 1)`.
+  `spacing * (count - 1)`. A `grow` contributes its MINIMUM there and
+  nothing else: the leftover it takes is a property of the budget it is
+  drawn into, which the pure half must not and does not know, so a host
+  sizing a container to a row gets the row's floor.
 
 The walk itself, `paint_atoms_at(row, place, theme, scratch,
 scratch_bytes)`, is private (widgets_detail.hpp declares it,
@@ -394,6 +412,48 @@ placement cases run on the FONTLESS theme on purpose: without a font a
 label paints as a plain quad whose x the stub records per draw, so a
 row's cursor is observable directly - on the flat face a label is a text
 draw whose log carries the string but only the LAST draw's origin.
+
+### the grow atom and the per-atom knobs (T10)
+
+`AtomKind::grow` is the row that spends a row's leftover width. It has
+no extent of its own beyond its minimum, and its arrival changes the
+walk's shape in three ways, each pinned by a case in
+`test_ui_atoms.cpp`:
+
+1. **A grow row never takes the row-level shrink.** The shrink lands on
+   the LAST text atom; in the row the grow exists for, that is the
+   shortcut hint - whose column already carries its own budget and whose
+   loss would be the least legible. A grow row ellipsizing its tail
+   would truncate the hint rather than spend slack it has.
+2. **Its drawn width is resolved ONCE, up front** - the budget less the
+   PREFIX's planned extents less the SUFFIX's planned extents, the
+   inter-atom spacing on both sides accounted, floored at the atom's own
+   minimum. Computed at the walk's start rather than at the cursor so a
+   second grow (inert, by the first-wins rule) leaves the first one's
+   number alone.
+3. **With a grow present the row's extent is the budget whenever the row
+   fits**, so a left-aligned row pushes its tail to the box's right edge
+   and a centered one stays put.
+
+`planned` is the number that makes this work, and it is why pass 0 keeps
+TWO measure arrays. `natural` is an atom's whole measure (what a
+no-budget atom asks for, and the row's floor). `planned` is what the
+atom will actually DRAW - the same number, or the fitted advance when
+the atom carries its own budget and that budget cut it. Only a grow row
+fills `planned` with fitted numbers (one advance-only `fit_text` per
+budgeted text atom, the same trick the shrink path uses), because only a
+grow row reads a SUFFIX's planned extent to size itself: subtract the
+natural measure instead and the row comes up short of its right edge by
+exactly the truncation, on every row that truncates.
+
+The two knobs that come with it are OPT-IN and inert by default -
+`Atom::budget` (0 = "take the row's") and `Atom::color` (0 = "wear the
+placement's"). They exist for one row: a menu item's label and hint have
+two colors (the hint fades one step further) and two rooms (the label
+column and the shortcut column), and one row-level pair cannot say
+either thing. A row that spells neither reads exactly as it did before
+T10 - which is what `test_ui_atoms.cpp`'s one-atom identity cases prove
+on all three stock painters.
 
 ## The persistent-state slot lookup (T4: measured, then built)
 

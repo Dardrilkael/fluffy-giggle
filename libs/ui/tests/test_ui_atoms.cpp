@@ -424,3 +424,181 @@ TEST_CASE("a multi-atom row reserves its gaps and centering") {
     CHECK(nth_label_x(1) == doctest::Approx(31.0f + 2.0f * per_byte + 4.0f +
                                             6.0f + 4.0f));
 }
+
+// --- the grow atom (T10) ------------------------------------------------
+//
+// The grow spends a row's leftover width. Three properties make it the
+// row a menu item's label and hint can share, and they are what these
+// cases pin - one number each, so a failure names WHICH property went:
+//
+//   1. IT NEVER SHRINKS. A row containing a grow never takes the
+//      row-level ellipsis. That is not a tie-break, it is the rule: the
+//      shrink lands on a row's LAST text atom, and in the row the grow
+//      exists for, the last text atom is the shortcut hint - the one
+//      label whose column already has its own budget and whose loss
+//      would be the least legible. A grow row that ellipsized its tail
+//      would truncate the hint rather than spend slack it has.
+//   2. IT SPENDS, SO THE TAIL LANDS FLUSH. The residual is the budget
+//      less the prefix's planned extents less the suffix's - and a
+//      SUFFIX plans what it will actually DRAW, fitted advance and all,
+//      not its whole measure. A truncated hint still ends at the row's
+//      right edge; subtract its whole measure instead and the row comes
+//      up short by exactly the truncation.
+//   3. IT CARRIES A MINIMUM. A row already wider than its budget leaves
+//      the minimum in place rather than going negative, which is the
+//      same floor a gap atom's width always had.
+//
+// The per-atom knobs ride along: a grow row is the row that needs two
+// labels with two different rooms (two budgets) and two different
+// colors, because a single row-level pair cannot say either thing.
+
+TEST_CASE("the grow atom spends the leftover and never shrinks the row") {
+    auto& stub = stub_ns::stub;
+    const ChromeTheme theme = fontless_theme();
+    const Rect rect{0.0f, 0.0f, 300.0f, 26.0f};
+    SelectableResult sel;
+    sel.state = WidgetState::Normal;
+
+    // "ab" (12) + grow (0) + "cd" (12) at spacing 0 -> a floor of 24.
+    AtomRow row;
+    row.spacing = 0.0f;
+    row.push(text_atom("ab"));
+    Atom grow;
+    grow.kind = AtomKind::grow;
+    grow.width = 0.0f;  // no minimum: the box owns the floor
+    row.push(grow);
+    row.push(text_atom("cd"));
+
+    // measure_atoms is the PURE half and must not know the budget, so it
+    // answers the row's FLOOR - 24 - while the walk spends the rest.
+    CHECK(gui_ns::measure_atoms(row, theme) == doctest::Approx(24.0f));
+
+    stub.reset();
+    // selectable_draw_atoms left-aligns at the check inset (x = 5) and
+    // budgets the row rect.width - check_inset - label_inset = 293, so
+    // the grow spends 293 - 12 - 12 = 269 and the second label lands at
+    // 5 + 12 + 269 = 286 - the tail flush against the budget's edge.
+    gui_ns::selectable_draw_atoms(rect, sel, theme, row, false);
+    CHECK(stub.quads == 2);
+    CHECK(nth_label_x(0) == doctest::Approx(5.0f));
+    CHECK(nth_label_x(1) == doctest::Approx(286.0f));
+    // No ellipsis anywhere: both labels ride whole, because a grow row
+    // does not shrink. (A row of the same labels WITHOUT the grow and a
+    // 24 px budget would answer "..." on the last one.)
+    CHECK(stub.text_log.empty());  // fontless: labels are bars, not text
+    for (const stub_ns::StubDraw& d : stub.quad_log) {
+        CHECK(d.width == doctest::Approx(2.0f * theme.label_char_width));
+    }
+}
+
+TEST_CASE("the grow atom subtracts a truncated suffix's FITTED width") {
+    // The one number that separates a correct grow row from a plausible
+    // one. "ab" is whole (12); the suffix is budgeted at 8, and at the
+    // fontless 6px-per-byte estimate even the bare ellipsis is 18 - so
+    // fit_text answers {"" , 0} and draw_label draws nothing at all for
+    // it. The suffix's PLANNED extent is therefore 0, not its 12 measure.
+    // The grow must spend the budget less the prefix's planned extents
+    // less the suffix's - and "the suffix's" means what it DRAWS, so the
+    // row comes out exactly the budget wide. Subtracting the natural 12
+    // instead would leave the row 12 short of its right edge for every
+    // truncated hint, which is the drift this case exists to pin.
+    auto& stub = stub_ns::stub;
+    const ChromeTheme theme = fontless_theme();
+    const Rect rect{0.0f, 0.0f, 300.0f, 26.0f};
+    SelectableResult sel;
+    sel.state = WidgetState::Normal;
+
+    AtomRow row;
+    row.spacing = 0.0f;
+    Atom first = text_atom("ab");
+    row.push(first);
+    Atom grow;
+    grow.kind = AtomKind::grow;
+    grow.width = 0.0f;
+    row.push(grow);
+    Atom last = text_atom("cd");
+    last.budget = 8.0f;  // the suffix's OWN column, cut hard
+    row.push(last);
+
+    stub.reset();
+    gui_ns::selectable_draw_atoms(rect, sel, theme, row, false);
+    // One quad, not two: the truncated suffix draws nothing, and the
+    // label it follows stays whole - a grow row never ellipsizes.
+    CHECK(stub.quads == 1);
+    CHECK(nth_label_x(0) == doctest::Approx(5.0f));
+    CHECK(stub.quad_log[0].width ==
+          doctest::Approx(2.0f * theme.label_char_width));
+}
+
+TEST_CASE("the grow atom carries a minimum and keeps it when over-full") {
+    // A row whose floor exceeds its budget leaves the grow's MINIMUM in
+    // place rather than going negative. selectable_draw_atoms budgets
+    // the row rect.width - check_inset - label_inset, so an 8 px rect is
+    // a 1 px budget: "abcdefghij" is 60, the tail's own budget is 8, and
+    // the residual 1 - 60 - 0 is negative - so the grow draws exactly its
+    // minimum 10 and the row overflows, which is the one spelling "too
+    // narrow" can take without ellipsizing a label that asked for no
+    // shrink of its own.
+    auto& stub = stub_ns::stub;
+    const ChromeTheme theme = fontless_theme();
+    const Rect rect{0.0f, 0.0f, 8.0f, 26.0f};
+    SelectableResult sel;
+    sel.state = WidgetState::Normal;
+
+    AtomRow row;
+    row.spacing = 0.0f;
+    row.push(text_atom("abcdefghij"));  // 10 bytes = 60
+    Atom grow;
+    grow.kind = AtomKind::grow;
+    grow.width = 10.0f;  // the floor
+    row.push(grow);
+    Atom tail = text_atom("xy");
+    tail.budget = 8.0f;  // 12 over 8, so it truncates to nothing
+    row.push(tail);
+
+    stub.reset();
+    gui_ns::selectable_draw_atoms(rect, sel, theme, row, false);
+    // One quad: the first label, whole. No ellipsis - the row is over
+    // its budget and still does not shrink, because it has a grow.
+    CHECK(stub.quads == 1);
+    CHECK(nth_label_x(0) == doctest::Approx(5.0f));
+    CHECK(stub.quad_log[0].width ==
+          doctest::Approx(10.0f * theme.label_char_width));
+}
+
+TEST_CASE("the grow atom's per-atom knobs: two budgets, two colors") {
+    // The reason the pair exists: a menu item's label fades like its own
+    // state while its shortcut hint fades like a hint, and a single
+    // placement color cannot carry them. These knobs are OPT-IN - an atom
+    // that spells neither reads the placement's, which is what every
+    // stock row does - so the test pins both: the per-atom color wins
+    // when set, and the placement's when the atom leaves it at zero.
+    auto& stub = stub_ns::stub;
+    const ChromeTheme theme = fontless_theme();
+    const Rect rect{0.0f, 0.0f, 300.0f, 26.0f};
+    SelectableResult sel;
+    sel.state = WidgetState::Normal;
+
+    AtomRow row;
+    row.spacing = 0.0f;
+    Atom first = text_atom("ab");
+    first.color = 0x11223344u;  // the label's own fade
+    row.push(first);
+    Atom grow;
+    grow.kind = AtomKind::grow;
+    grow.width = 0.0f;
+    row.push(grow);
+    Atom last = text_atom("cd");  // no color: wears the placement's
+    row.push(last);
+
+    stub.reset();
+    gui_ns::selectable_draw_atoms(rect, sel, theme, row, false);
+    CHECK(stub.quads == 2);
+    CHECK(stub.quad_log[0].color == 0x11223344u);  // the atom's own
+    // The second atom left its color at zero, so it wears the
+    // placement's - which for this row is dim(theme.text, dim_by), and
+    // dim_by is the identity for any state but Disabled. That is the
+    // stock row's behavior unchanged, and an atom that set its own color
+    // to 0 by accident would draw nothing at all rather than fall back.
+    CHECK(stub.quad_log[1].color == theme.text);
+}

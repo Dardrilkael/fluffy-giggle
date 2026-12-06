@@ -779,6 +779,77 @@ TEST_CASE("gate: menu_bar and its items allocate nothing") {
     assert_zero_alloc(gate_frames(run), "menu_bar", kExpectedFailing);
 }
 
+TEST_CASE("gate: an open menu's item rows allocate nothing") {
+    GuiContext gui;
+    LayoutCursor layout;
+    // Two of the four rows carry a hint, so the popup's steady frame
+    // walks the row T10 put on an AtomRow: a label atom, a GROW and a
+    // hint atom, each with its own budget and its own color. The lane
+    // above only ever gates the CLOSED bar - the item rows are not laid
+    // until a menu opens - so this is the first frame the row renderer
+    // itself is counted in.
+    const gui_ns::MenuItem file_items[] = {
+        {.label = "&new"},
+        {.label = "&open", .shortcut = "Ctrl+O"},
+        {.kind = gui_ns::MenuItemKind::separator},
+        {.label = "e&xit", .shortcut = "Alt+F4"},
+    };
+    const gui_ns::MenuDesc menus[] = {
+        {.title = "&file", .items = file_items, .count = 4},
+    };
+    int open = -1;
+    const auto run = [&](const InputFrame& frame) {
+        gui.begin_frame(frame);
+        const Rect content =
+            gui_ns::begin_panel(gui, layout, kDefaultChrome, "p", kPanel);
+        (void)content;
+        const gui_ns::MenuEvent event =
+            gui_ns::menu_bar(gui, layout, kDefaultChrome, "bar", menus, 1,
+                             open);
+        (void)event;
+        gui_ns::end_panel(gui, layout);
+        gui.end_frame();
+    };
+    // The panel's content starts at the padding (12,12); the strip's
+    // first title lays a control_height row there, "file" measuring
+    // 4 bytes at the fontless 6px estimate plus 2*padding = 48 wide, so
+    // its centre is (36,26). A ONE-FRAME click (press and release in the
+    // same snapshot) is the click the bar answers, exactly as the gui
+    // suite's own walk drives it.
+    const InputFrame click = snap(36.0f, 26.0f, false, true, true);
+    const InputFrame rest = snap();
+    run(click);
+    // The REQUIRE is what makes the lane honest rather than vacuous: an
+    // id that never opened would gate a frame in which no item row
+    // draws at all, and pass for the wrong reason.
+    REQUIRE(open == 0);
+
+    // The popup is up. With the pointer parked far off-panel the chain
+    // stays open (only a press outside closes it), so every frame below
+    // re-lays the window and re-walks its four rows.
+    for (int i = 0; i < 3; ++i) {
+        g_alloc_count = 0;
+        g_alloc_bytes = 0;
+        g_alloc_size_next = 0;
+        g_alloc_sizes.fill(0);
+        g_alloc_size_frame.fill(-1);
+        g_alloc_frame = i;
+        ws::ui::gui_test::stub.reset();
+        run(rest);
+        // Read the fact BEFORE the reporter runs: a lane that silently
+        // closed the chain would be counting the closed frame from here
+        // on, and a doctest assertion allocates like anything else.
+        const bool still_open = (open == 0);
+        g_alloc_frame = -1;
+        REQUIRE(still_open);
+        const std::size_t count = g_alloc_count;
+        INFO("open-menu steady frame ", i, " allocated ", count,
+             " times; blocks ",
+             size_note(g_alloc_sizes, g_alloc_size_frame, g_alloc_size_next));
+        CHECK(count == 0);
+    }
+}
+
 // --- the interaction lanes ------------------------------------------------
 //
 // The prompt's third rule: a frame driven by INPUT must also be quiet,
