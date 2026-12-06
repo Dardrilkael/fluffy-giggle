@@ -96,9 +96,22 @@ void WorldLoader::import_map(World& world) const {
 bool WorldLoader::env_terrain_requested(const char* png_var,
                                         const char* meta_var,
                                         const char* voxels_var) {
+  // MSVC deprecates getenv (C4996) over CRT-internal mutation concerns;
+  // a menu-time read of the documented import opt-ins is the portable
+  // POSIX spelling - suppressed scoped, not blanket-banned via
+  // _CRT_SECURE_NO_WARNINGS (ws::ui's app.cpp carries the reasoning;
+  // the TU-level define this split out of main.cpp dropped did the same
+  // job less precisely).
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
   const char* png = std::getenv(png_var);
   const char* meta = std::getenv(meta_var);
   const char* voxels = std::getenv(voxels_var);
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
   return (png != nullptr && png[0] != '\0') ||
          (meta != nullptr && meta[0] != '\0') ||
          (voxels != nullptr && voxels[0] != '\0');

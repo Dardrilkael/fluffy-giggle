@@ -107,11 +107,13 @@ TEST_CASE("session: walking moves, a wall stops") {
   const int wall_z = static_cast<int>(walked.z + look.z * 3.0f);
   const int surface = session.world().surface_height(wall_x, wall_z);
   REQUIRE(surface >= 0);
-  for (int dx = -2; dx <= 2; ++dx) {
+  // The wall's own cell offsets - spelled off_x/off_z so they do not
+  // shadow the walk deltas (dx/dz) measured above.
+  for (int off_x = -2; off_x <= 2; ++off_x) {
     for (int dy = -1; dy <= 3; ++dy) {
-      for (int dz = -2; dz <= 2; ++dz) {
-        (void)session.world().set_block(wall_x + dx, surface + dy,
-                                        wall_z + dz, Block::stone);
+      for (int off_z = -2; off_z <= 2; ++off_z) {
+        (void)session.world().set_block(wall_x + off_x, surface + dy,
+                                        wall_z + off_z, Block::stone);
       }
     }
   }
