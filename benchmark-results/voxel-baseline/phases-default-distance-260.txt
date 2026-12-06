@@ -1,0 +1,65 @@
+bench:launch,width=1280,height=720,vsync=off
+[2026-12-06 19:57:34.354] [WARN ] ui: run() starting
+error: XDG_RUNTIME_DIR is invalid or not set in the environment.
+[2026-12-06 19:57:34.391] [WARN ] ui: startup_context() succeeded, entering main_loop
+[2026-12-06 19:57:34.391] [WARN ] ui: attach_window() starting
+[2026-12-06 19:57:34.402] [WARN ] ui: gpu_.attach_surface() returned true
+[2026-12-06 19:57:34.402] [WARN ] ui: imgui_pool=null, creating pool...
+[2026-12-06 19:57:34.402] [WARN ] ui: imgui_pool created
+[2026-12-06 19:57:34.402] [WARN ] ui: framebuffer_size=1280x720
+[2026-12-06 19:57:34.402] [WARN ] ui: creating swapchain...
+[2026-12-06 19:57:34.403] [WARN ] ui: swapchain.create() returned true
+[2026-12-06 19:57:34.403] [WARN ] ui: swapchain created, gpu_context_up=false
+[2026-12-06 19:57:34.403] [WARN ] ui: first attach - initializing GPU context
+[2026-12-06 19:57:34.403] [WARN ] ui: descriptor_indexing: bindless=true, update_after_bind=true
+[2026-12-06 19:57:34.403] [WARN ] ui: calling renderer2d_.init()
+[2026-12-06 19:57:34.425] [WARN ] ui: renderer2d_.init() succeeded
+[2026-12-06 19:57:34.425] [WARN ] ui: calling init_imgui(app)
+[2026-12-06 19:57:34.425] [WARN ] ui: init_imgui() starting
+[2026-12-06 19:57:34.425] [WARN ] ui: IMGUI_CHECKVERSION passed
+[2026-12-06 19:57:34.425] [WARN ] ui: ImGui::CreateContext() done
+[2026-12-06 19:57:34.425] [WARN ] ui: ImPlot::CreateContext() done
+[2026-12-06 19:57:34.425] [WARN ] ui: StyleColorsDark done
+[2026-12-06 19:57:34.425] [WARN ] ui: calling init_imgui_backend()
+[2026-12-06 19:57:34.426] [WARN ] ui: init_imgui_backend() succeeded
+[2026-12-06 19:57:34.426] [WARN ] ui: calling app.on_setup()
+[2026-12-06 19:57:35.768] [WARN ] voxel: audio device unavailable - running silent
+[2026-12-06 19:57:34.392] [INFO ] gfx: using GPU "llvmpipe (LLVM 19.1.7, 256 bits)"
+[2026-12-06 19:57:34.392] [INFO ] gfx: texture tier: bindless global table (update-after-bind writes)
+[2026-12-06 19:57:34.403] [INFO ] ui: r2d shadow map resolution=2048x2048
+[2026-12-06 19:57:35.697] [INFO ] voxel: startup generation 318.12 ms (1.243 ms/chunk); CPU meshing 901.60 ms (3.522 ms/chunk); CPU upload 50.90 ms, 10590144 bytes
+phase,sec,fps,update_cpu_ms,wall_frame_ms,phys_ms,mesh_cpu_ms,upload_cpu_ms,draw_submit_ms,gpu_frame_ms,gpu_samples,upload_bytes,mesh_vertices,mesh_indices,mesh_jobs,staging_growths,draws,tris,bodies,meshes,chunkvis
+bench:config,mode=scripted,seed=12648430,render_distance=260.0,width=0,height=0,warmup_s=0.0,total_s=23.0,shadow_mode=off
+[2026-12-06 19:57:35.769] [WARN ] ui: app.on_setup() returned
+[2026-12-06 19:57:35.769] [WARN ] ui: init_imgui(app) succeeded
+[2026-12-06 19:57:35.769] [INFO ] voxel: benchmark mode=scripted total=23 s
+[2026-12-06 19:57:35.769] [INFO ] ui: "ws voxel" ready: 1280x720, 4 swapchain images, 2 frames in flight, mailbox present
+spin,1.0,23.0,0.239,55.044,0.006,0.000,0.000,0.116,56.895,20,0,0,0,0,0,440,52424,0,1518,76
+spin,2.0,29.0,0.211,34.683,0.005,0.000,0.000,0.093,30.494,29,0,0,0,0,0,437,29350,0,1518,84
+spin,3.0,22.0,0.230,51.832,0.006,0.000,0.000,0.112,46.577,22,0,0,0,0,0,610,54096,0,1518,91
+bench:percentiles,spin,n=74,window=74,update_p50_ms=0.225,update_p95_ms=0.260,update_p99_ms=0.326,wall_n=74,wall_p50_ms=44.946,wall_p95_ms=72.557,wall_p99_ms=81.894,gpu_n=71,gpu_p50_ms=41.790,gpu_p95_ms=69.515,gpu_p99_ms=78.133
+still,4.0,20.0,0.243,60.317,0.006,0.000,0.000,0.119,56.993,20,0,0,0,0,0,584,52202,0,1518,88
+still,5.0,20.0,0.241,59.695,0.007,0.000,0.000,0.119,56.640,20,0,0,0,0,0,584,52202,0,1518,88
+still,6.0,20.0,0.243,60.066,0.006,0.000,0.000,0.118,56.815,20,0,0,0,0,0,584,52202,0,1518,88
+bench:percentiles,still,n=61,window=61,update_p50_ms=0.237,update_p95_ms=0.262,update_p99_ms=0.282,wall_n=61,wall_p50_ms=65.830,wall_p95_ms=70.450,wall_p99_ms=70.957,gpu_n=61,gpu_p50_ms=62.610,gpu_p95_ms=67.091,gpu_p99_ms=67.842
+move,7.0,21.0,0.241,58.230,0.008,0.000,0.000,0.114,55.334,21,0,0,0,0,0,513,49914,0,1518,71
+move,8.0,21.0,0.235,51.402,0.007,0.000,0.000,0.110,48.586,21,0,0,0,0,0,517,52642,0,1518,73
+move,9.0,22.0,0.236,49.456,0.007,0.000,0.000,0.111,46.595,22,0,0,0,0,0,462,58440,0,1518,80
+bench:percentiles,move,n=65,window=65,update_p50_ms=0.232,update_p95_ms=0.273,update_p99_ms=0.440,wall_n=65,wall_p50_ms=53.968,wall_p95_ms=68.752,wall_p99_ms=70.889,gpu_n=65,gpu_p50_ms=52.605,gpu_p95_ms=65.456,gpu_p99_ms=67.489
+edit,10.0,30.0,0.179,34.549,0.006,0.000,0.000,0.057,31.517,30,0,0,0,0,0,28,1970,0,1518,7
+edit,11.0,30.0,0.169,33.024,0.005,0.000,0.000,0.051,30.516,30,0,0,0,0,0,28,1970,0,1518,7
+edit,12.0,30.0,0.173,33.099,0.005,0.000,0.000,0.052,30.640,30,0,0,0,0,0,28,1970,0,1518,7
+edit,13.0,31.0,0.168,32.708,0.005,0.000,0.000,0.050,29.470,31,0,0,0,0,0,28,1970,0,1518,7
+edit,14.0,30.0,0.174,33.067,0.006,0.000,0.000,0.051,30.575,30,0,0,0,0,0,28,1970,0,1518,7
+edit,15.0,30.0,0.184,34.148,0.006,0.000,0.000,0.055,30.533,30,0,0,0,0,0,28,1970,0,1518,7
+edit,16.0,31.0,0.173,31.976,0.005,0.000,0.000,0.052,29.439,31,0,0,0,0,0,28,1970,0,1518,7
+edit,17.0,30.0,0.170,33.436,0.005,0.000,0.000,0.051,30.058,30,0,0,0,0,0,28,1970,0,1518,7
+edit,18.0,29.0,0.181,35.006,0.006,0.000,0.000,0.055,31.383,29,0,0,0,0,0,28,1970,0,1518,7
+edit,19.0,30.0,0.180,34.889,0.005,0.000,0.000,0.053,31.184,30,0,0,0,0,0,28,1970,0,1518,7
+edit,20.0,30.0,0.172,32.928,0.005,0.000,0.000,0.052,30.485,30,0,0,0,0,0,28,1970,0,1518,7
+edit,21.0,31.0,0.170,32.280,0.005,0.000,0.000,0.051,27.604,31,0,0,0,0,0,28,1970,0,1518,7
+edit,22.0,31.0,0.170,32.665,0.005,0.000,0.000,0.050,30.229,31,0,0,0,0,0,28,1970,0,1518,7
+edit,23.0,30.0,0.171,33.473,0.005,0.000,0.000,0.051,29.666,30,0,0,0,0,0,28,1970,0,1518,7
+bench:percentiles,edit,n=421,window=421,update_p50_ms=0.165,update_p95_ms=0.202,update_p99_ms=0.317,wall_n=421,wall_p50_ms=25.269,wall_p95_ms=50.313,wall_p99_ms=61.431,gpu_n=421,gpu_p50_ms=22.778,gpu_p95_ms=47.372,gpu_p99_ms=56.466
+bench: done (23.0 s)
+[2026-12-06 19:58:00.313] [WARN ] ui: main_loop returned 0

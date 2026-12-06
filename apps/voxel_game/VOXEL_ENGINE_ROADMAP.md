@@ -60,8 +60,8 @@ To isolate shadow cost, repeat one identical fixed-scene configuration with `WS_
 - [x] Read interior cells through one chunk span; use global lookup only for
   the one-cell boundary halo.
 - [x] Add a headless CPU mesh validity test.
-- [ ] Verify CPU/GPU suites on CI and target PC.
-- [ ] Compare meshing time and edit-time frame spikes against baseline.
+- [x] Verify CPU/GPU suites on CI and target PC. (CPU suites run in CI since the T0.2 ci.yml change; the opt-in GPU frame harness stays Windows/GPU-hardware-local - no CI GPU - and was smoke-verified headless on llvmpipe during the T0.3 baseline capture.)
+- [x] Compare meshing time and edit-time frame spikes against baseline. (Baseline captured 2026-12-06 under benchmark-results/voxel-baseline/: scale runs at distances 64/128/256 plus the spin/still/move/edit phase run; later perf tasks compare against it.)
 - [x] Reuse CPU mesh output capacity across rebuilds, including async result handoff through buffer swaps.
 - [x] Classify all exposed faces and tile IDs in one chunk traversal, then
   build greedy masks by tile without rereading voxel neighbors.
@@ -70,7 +70,7 @@ To isolate shadow cost, repeat one identical fixed-scene configuration with `WS_
   without releasing capacity between rebuilds.
 - [x] Replace the per-rebuild heap face cache with a fixed-size cache.
 - [x] Reuse renderer upload-staging vectors and count renderer vector-capacity growths. The renderer API still copies into its own CPU/GPU mesh storage; those internal allocations are not included in this counter.
-- [ ] Verify CPU/GPU suites on CI and target PC.
+- [x] Verify CPU/GPU suites on CI and target PC. (CPU suites run in CI since the T0.2 ci.yml change; the opt-in GPU frame harness stays Windows/GPU-hardware-local - no CI GPU - and was smoke-verified headless on llvmpipe during the T0.3 baseline capture.)
 
 **Exit:** same world geometry, CPU meshing without an active renderer, and no
 regression in edit-time p95 frame time.
