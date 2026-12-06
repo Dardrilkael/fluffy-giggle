@@ -44,7 +44,7 @@ jobs:
           cmake --build --preset linux --target \
             chatter chatter_relay_smoke \
             circsim_editor voxel_game test_core test_math test_ai_gen ai_gen_trainer test_physics test_ui_canvas \
-            test_ui_layout test_gameplay_inventory test_gameplay_tool_capabilities test_audio_reflections test_voxel_logic \
+            test_ui_layout test_gameplay_inventory test_gameplay_tool_capabilities test_audio_reflections test_voxel_logic test_voxel_session \
             test_voxel_block_defs test_voxel_mining test_voxel_terrain_import test_rgba_terrain_core \
             test_circsim_editor_document test_circsim_editor_canvas \
             test_circsim_editor_canvas_cost test_circsim_editor_panel \
@@ -64,6 +64,7 @@ jobs:
           build/linux/bin/test_gameplay_tool_capabilities
           build/linux/bin/test_audio_reflections
           build/linux/bin/test_voxel_logic
+          build/linux/bin/test_voxel_session
           build/linux/bin/test_voxel_block_defs
           build/linux/bin/test_voxel_mining
           build/linux/bin/test_voxel_terrain_import
@@ -114,7 +115,7 @@ jobs:
           cmake --build --preset linux-asan --target \
             chatter chatter_relay_smoke \
             circsim_editor voxel_game test_core test_math test_ai_gen ai_gen_trainer test_physics test_ui_canvas \
-            test_ui_layout test_gameplay_inventory test_gameplay_tool_capabilities test_audio_reflections test_voxel_logic \
+            test_ui_layout test_gameplay_inventory test_gameplay_tool_capabilities test_audio_reflections test_voxel_logic test_voxel_session \
             test_voxel_block_defs test_voxel_mining test_voxel_terrain_import test_rgba_terrain_core \
             test_circsim_editor_document test_circsim_editor_canvas test_circsim_editor_canvas_cost test_circsim_editor_panel \
             test_circsim_editor_side_panels test_circsim_editor_waveform_prof
@@ -141,6 +142,7 @@ jobs:
           build/linux-asan/bin/test_gameplay_tool_capabilities
           build/linux-asan/bin/test_audio_reflections
           build/linux-asan/bin/test_voxel_logic
+          build/linux-asan/bin/test_voxel_session
           build/linux-asan/bin/test_voxel_block_defs
           build/linux-asan/bin/test_voxel_mining
           build/linux-asan/bin/test_voxel_terrain_import

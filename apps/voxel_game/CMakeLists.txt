@@ -13,6 +13,21 @@ target_link_libraries(voxel_game PRIVATE Threads::Threads)
 
 
 
+# The headless session suite (T1.3): the gameplay session driven by
+# scripted intents - walk, jump, mine, place, craft - with no window or
+# GPU. Same shape as the logic suite: world.cpp + the session's own TU.
+ws_add_test(voxel_session
+  SOURCES src/world.cpp src/gameplay_session.cpp src/menus.cpp src/hud.cpp
+          tests/test_voxel_session.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::audio ws::gameplay)
+if(TARGET test_voxel_session)
+  target_include_directories(test_voxel_session PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+  target_link_libraries(test_voxel_session PRIVATE Threads::Threads)
+endif()
+
 # The headless logic suite: worldgen determinism, independent frustum
 # oracles, DDA raycasts, direct-grid movement, deterministic player replay,
 # and menu/settings geometry. A separate terrain-import suite checks the
