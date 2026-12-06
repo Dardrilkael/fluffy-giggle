@@ -57,8 +57,8 @@ libs/ui/
     text/       font.h/.cpp, atlas_packer.h/.cpp, stb_truetype_impl.cpp, stb_impl.cpp (test helper)
     gui/        gui.h, gui_context.cpp, gui_id.cpp, gui_layout.cpp, widgets_detail.hpp,
                 widgets_{buttons,basic,jobs,sliders,panels,scroll,overlays,
-                         dialogs,menus,toasts,combo,text_input,table,tree,plot,
-                      labels}.cpp,
+                         dialogs,menus,menu_items,toasts,combo,text_input,
+                      table,tree,plot,labels}.cpp,
                 widgets_atoms.cpp (T6: AtomRow::push + paint_atoms_at),
                 debug_overlay.cpp (T8: the overlay's out-of-line half -
                     the four GuiContext bodies (set_debug_recording /
@@ -69,6 +69,14 @@ libs/ui/
                     text()'s GuiContext overload, its own file because
                     widgets_basic.cpp is 633 lines and the family-file rule
                     caps at ~400),
+                widgets_menu_items.cpp (T10: the menus' shared ITEM
+                    RENDERER - menu_item_separator_draw / menu_item_draw /
+                    menu_title_draw and the private draw_mnemonic_underline.
+                    Its own file for the same reason: widgets_menus.cpp was
+                    1130 lines and the item rows were the half T10 goes on to
+                    put on an AtomRow. The chain (widgets_menus.cpp) keeps the
+                    interaction; MenuGeometry and MenuItemPaint/MenuTitlePaint
+                    are the public seam between the two halves),
                 semantics.cpp (T7: the annotation layer's out-of-line half -
                     the runtime switch, the push and the per-frame clear;
                     the emission sites in the widget TUs are compile-switched,

@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>   // std::toupper - the mnemonic's match spelling
 #include <cmath>  // std::fabs - the pair's pixel window
 #include <cstdint>
 #include <cstring>
@@ -529,6 +530,62 @@ struct AtomPlacement {
 void paint_atoms_at(const AtomRow& row, const AtomPlacement& place,
                     const ChromeTheme& theme, char* scratch,
                     std::size_t scratch_bytes);
+
+// --- the '&' mnemonic spelling (T10; lifted for the menus' split) -----------
+// The menus' shared spelling. It lives HERE rather than in a menu TU
+// because T10's split cut the file that owned it in half: the chain
+// (widgets_menus.cpp) parses a label to MEASURE it, and the item draws
+// (widgets_menu_items.cpp) parse it to DRAW it - and one rule must not
+// fork into two files. Both halves already include this header, and a
+// label's mnemonic is exactly the kind of shared contract
+// kLabelScratchBytes already is. Only the PARSE is shared: the underline
+// is drawn by the item rows alone, so it stayed with them.
+
+// The '&X' spelling, parsed: the stripped text (always built into
+// `scratch` - a "##" display cut leaves the view un-terminated at the
+// marker, so pointing at the caller's bytes is never safe), the
+// mnemonic's character UPPERCASED (the key codes the Alt match reads),
+// and its byte offset in the stripped text - where the underline and
+// the match both sit. "&X" strips the ampersand and names X; "&&" is one
+// literal ampersand; a trailing '&' is literal; only the FIRST mnemonic
+// counts (later '&'s drop, their characters stay).
+struct Mnemonic {
+    const char* text = nullptr;  // the scratch's stripped bytes
+    char ch = 0;                 // 0: no mnemonic in this label
+    int index = -1;              // the stripped text's offset of the char
+};
+
+inline Mnemonic parse_mnemonic(const char* label, char* scratch,
+                               std::size_t bytes) {
+    Mnemonic m;
+    m.text = scratch;
+    scratch[0] = '\0';
+    if (label == nullptr) {
+        return m;
+    }
+    const std::string_view src = label_display(label);
+    std::size_t out = 0;
+    for (std::size_t i = 0; i < src.size() && out + 1 < bytes; ++i) {
+        const char c = src[i];
+        if (c != '&') {
+            scratch[out++] = c;
+            continue;
+        }
+        if (i + 1 >= src.size()) {
+            scratch[out++] = '&';  // a trailing ampersand is literal
+        } else if (src[i + 1] == '&') {
+            scratch[out++] = '&';  // "&&" collapses to one literal
+            ++i;
+        } else if (m.ch == 0) {
+            m.ch = static_cast<char>(
+                std::toupper(static_cast<unsigned char>(src[i + 1])));
+            m.index = static_cast<int>(out);  // the char lands here next
+        }
+        // A SECOND "&X": the ampersand drops and the character stays.
+    }
+    scratch[out] = '\0';
+    return m;
+}
 
 // --- the split widgets' ladder and fold ------------------------------------
 // The behavior/draw seam's two shared spells. A split widget composes

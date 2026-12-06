@@ -54,7 +54,28 @@
 - widgets_scroll.cpp: scroll panel (+ drag/thumb state)
 - widgets_overlays.cpp: popup, tooltip, modal
 - widgets_dialogs.cpp: modal_dialog (the stock button sets over begin_modal)
-- widgets_menus.cpp: menu_bar, context_menu (+ the shared item renderer/chain)
+- widgets_menus.cpp: the menus' INTERACTION half - menu_bar,
+  context_menu, the open chain (MenuState, close_chain_from,
+  resolve_chain_level, deepest_open), the keyboard walk
+  (next_walkable, run_menu_keyboard), lay_menu_chain, the public menu
+  hover engine (menu_hover_step) and text_advance. 885 lines, still
+  over the rule's letter - recorded, not fixed, by T10: the split that
+  the rule exists to force has HAPPENED (the file's own item renderer
+  moved out), and what is left is one interaction engine, not a pile.
+  It also owns detail::menu_overflow_warned (externed by gui.h, the
+  shared warn-once seam)
+- widgets_menu_items.cpp: the menus' LOOK half (T10's split) -
+  menu_item_separator_draw, menu_item_draw, menu_title_draw and the
+  private draw_mnemonic_underline. It is its own file, not a tail on
+  widgets_menus.cpp, because that file was 1130 lines against the
+  ~400-line rule and the item rows were the half T10 goes on to put on
+  an AtomRow. The chain hands it MenuGeometry (the columns it laid) and
+  MenuItemPaint/MenuTitlePaint (the answers it folded); it holds no
+  state and reads no input. The gutter art and the submenu marker stay
+  INLINE at their sites, recorded there: a caller-supplied
+  r2d::Sprite is not an Icon (so the icon atom cannot carry it) and the
+  marker needs a rotated-quad fallback plus an open-dependent color,
+  which is not one row's single color
 - widgets_toasts.cpp: the Toasts store + draw_toasts (the toast stratum)
 - widgets_jobs.cpp: the ws::jobs bridge's out-of-line half - the JobProgress
   mirror's store and the job_view state-to-view mapping (the row and toast
