@@ -82,6 +82,7 @@
 #include "terrain_import.hpp"
 #include "terrain_world_io.hpp"
 #include "voxel_audio.hpp"
+#include "game_state.hpp"
 
 namespace {
 
@@ -232,7 +233,7 @@ class VoxelApp final : public ws::ui::App {
     ws::input::EventDispatcher d{e};
     (void)d.dispatch<ws::input::MouseMovedEvent>(
         [this](const ws::input::MouseMovedEvent& ev) {
-          if (!entry_menu_ && !paused_ && !inventory_open_ && !crafting_open_ && !settings_open_ && have_last_mouse_) {
+          if (state_.gameplay_input() && have_last_mouse_) {
             look_dx_ += ev.x - last_mouse_x_;
             look_dy_ += ev.y - last_mouse_y_;
           }
@@ -248,7 +249,7 @@ class VoxelApp final : public ws::ui::App {
     // break/place pass never sees it.
     (void)d.dispatch<ws::input::MouseButtonPressedEvent>(
         [this](const ws::input::MouseButtonPressedEvent& ev) {
-          if (entry_menu_ || paused_ || inventory_open_ || crafting_open_ || settings_open_) {
+          if (state_.modal_ui()) {
             clicked_ = ev.button == 0;
             if (clicked_) return true;  // modal UI owns this click
           }
@@ -279,8 +280,9 @@ class VoxelApp final : public ws::ui::App {
     const bool terrain_requested =
         has_terrain_png || has_terrain_meta || has_terrain_voxels;
     const float bench_seconds = voxel::bench::bench_seconds_from_env();
-    entry_menu_ = !terrain_requested && bench_seconds <= 0.0f;
-    if (!terrain_requested && !entry_menu_) {
+    if (terrain_requested || bench_seconds > 0.0f) state_.enter_world();
+    if (!terrain_requested &&
+        state_.current() != voxel::game::GameState::EntryMenu) {
       world_.generate(kSeed);
     } else if (terrain_requested) {
       if (!has_terrain_png || !has_terrain_meta) {
@@ -341,8 +343,8 @@ class VoxelApp final : public ws::ui::App {
         return;
       }
     }
-    world_loaded_ = !entry_menu_;
-    if (!entry_menu_) {
+    world_loaded_ = state_.current() != voxel::game::GameState::EntryMenu;
+    if (world_loaded_) {
       const float generation_ms = voxel::perf::ms_since(generation_start);
 
       // The player queries the world's chunk storage directly. Terrain is
@@ -397,7 +399,8 @@ class VoxelApp final : public ws::ui::App {
 
     // Show an existing PNG immediately, but keep the 3D world unloaded until
     // PLAY WORLD is selected. The channel sheet is display-only.
-    if (entry_menu_ && saved_map_available()) {
+    if (state_.current() == voxel::game::GameState::EntryMenu &&
+        saved_map_available()) {
       try {
         load_saved_png_preview();
         generation_status_ = "Saved PNG preview ready. Press PLAY WORLD to enter.";
@@ -440,7 +443,7 @@ class VoxelApp final : public ws::ui::App {
     // The mouse-look grab: the OS pointer vanishes and motion arrives as
     // raw deltas (never a cursor pinned at a screen edge). ESC's pause
     // menu is the one place that hands the visible pointer back.
-    set_cursor_mode(entry_menu_ ? ws::ui::CursorMode::normal
+    set_cursor_mode(state_.modal_ui() ? ws::ui::CursorMode::normal
                                 : ws::ui::CursorMode::hidden);
 
     // The scripted benchmark (WS_VOXEL_BENCH=<seconds>): the frame loop
@@ -506,7 +509,7 @@ class VoxelApp final : public ws::ui::App {
     const ws::input::InputFrame& input = ws::input::frame_input();
     const r2d::FrameSize frame = r2d::frame_size();
 
-    if (entry_menu_) {
+    if (state_.current() == voxel::game::GameState::EntryMenu) {
       entry_menu_action(frame);
       draw_entry_menu_frame(frame);
       return;
@@ -519,9 +522,8 @@ class VoxelApp final : public ws::ui::App {
     // look-delta accumulator is gated in on_event, and the click flag
     // is consumed here, so no paused-frame input leaks into the game.)
     if (input.key_pressed[256]) {  // GLFW_KEY_ESCAPE
-      if (settings_open_) settings_open_ = false;
-      else paused_ = !paused_;
-      set_cursor_mode((paused_ || settings_open_)
+      state_.esc_pressed();
+      set_cursor_mode(state_.modal_ui()
                           ? ws::ui::CursorMode::normal
                           : ws::ui::CursorMode::hidden);
       clicked_ = false;
@@ -532,13 +534,14 @@ class VoxelApp final : public ws::ui::App {
       look_dy_ = 0.0f;
     }
 
-    if (!paused_ && input.key_pressed[80]) {  // P opens settings
-      settings_open_ = !settings_open_;
-      set_cursor_mode(settings_open_ ? ws::ui::CursorMode::normal
-                                     : ws::ui::CursorMode::hidden);
+    if (state_.current() != voxel::game::GameState::Paused &&
+        input.key_pressed[80]) {  // P opens settings
+      state_.toggle_settings();
+      set_cursor_mode(state_.modal_ui() ? ws::ui::CursorMode::normal
+                                        : ws::ui::CursorMode::hidden);
       clicked_ = false;
     }
-    if (settings_open_) {
+    if (state_.current() == voxel::game::GameState::Settings) {
       settings_action(frame);
       r2d::begin(); r2d::set_layer(0);
       r2d::draw_quad(0, 0, frame.width, frame.height, r2d::rgba(135,196,250));
@@ -557,7 +560,7 @@ class VoxelApp final : public ws::ui::App {
       return;
     }
 
-    if (paused_) {
+    if (state_.current() == voxel::game::GameState::Paused) {
       // --- the paused frame: last game state + the menu overlay ------------
       menu_action(frame);
       r2d::begin();  // the 2D epoch: records first, paints first
@@ -584,23 +587,22 @@ class VoxelApp final : public ws::ui::App {
     }
 
     if (input.key_pressed[kKeyE]) {
-      inventory_open_ = !inventory_open_;
-      if (inventory_open_) crafting_open_ = false;
-      set_cursor_mode((inventory_open_ || crafting_open_)
+      state_.toggle_inventory();
+      set_cursor_mode(state_.modal_ui()
                           ? ws::ui::CursorMode::normal
                           : ws::ui::CursorMode::hidden);
       clicked_ = false;
     }
     if (input.key_pressed[kKeyC]) {
-      crafting_open_ = !crafting_open_;
-      if (crafting_open_) inventory_open_ = false;
-      set_cursor_mode((inventory_open_ || crafting_open_)
+      state_.toggle_crafting();
+      set_cursor_mode(state_.modal_ui()
                           ? ws::ui::CursorMode::normal
                           : ws::ui::CursorMode::hidden);
       clicked_ = false;
     }
-    if (inventory_open_ || crafting_open_) {
-      if (crafting_open_) {
+    if (state_.current() == voxel::game::GameState::Inventory ||
+        state_.current() == voxel::game::GameState::Crafting) {
+      if (state_.current() == voxel::game::GameState::Crafting) {
         // F-key shortcuts cover the first 12 recipes (F1-F12). The rest are
         // click-only; the panel shows the hint only when a shortcut exists.
         constexpr int kMaxShortcuts = 12;
@@ -963,7 +965,7 @@ class VoxelApp final : public ws::ui::App {
         return;
       }
     }
-    entry_menu_ = false;
+    state_.enter_world();
     clicked_ = false;
     look_dx_ = 0.0f;
     look_dy_ = 0.0f;
@@ -1428,7 +1430,7 @@ class VoxelApp final : public ws::ui::App {
   void inventory_action(const r2d::FrameSize& frame) {
     if (!clicked_) return;
     clicked_ = false;
-    if (inventory_open_) {
+    if (state_.current() == voxel::game::GameState::Inventory) {
       const float x = frame.width * 0.5f - 350.0f;
       const float y = (frame.height - 370.0f) * 0.5f;
       const float gx = x + 28.0f, gy = y + 100.0f;
@@ -1445,7 +1447,7 @@ class VoxelApp final : public ws::ui::App {
         }
         return;
       }
-    } else if (crafting_open_) {
+    } else if (state_.current() == voxel::game::GameState::Crafting) {
       const float x = (frame.width - CraftPanel::kWidth) * 0.5f;
       const float y = (frame.height - CraftPanel::kHeight) * 0.5f;
       for (std::size_t i = 0; i < voxel::kRecipes.size(); ++i) {
@@ -1462,7 +1464,8 @@ class VoxelApp final : public ws::ui::App {
 
   void draw_inventory_panels(const r2d::FrameSize& frame) {
     if (font_.empty()) return;
-    const bool inventory_view = inventory_open_;
+    const bool inventory_view =
+        state_.current() == voxel::game::GameState::Inventory;
     const float panel_w = inventory_view ? 700.0f : CraftPanel::kWidth;
     const float panel_h = inventory_view ? 370.0f : CraftPanel::kHeight;
     const float x = (frame.width - panel_w) * 0.5f;
@@ -1644,7 +1647,7 @@ class VoxelApp final : public ws::ui::App {
 
   // --- the pause menu ----------------------------------------------------------------
   // The layout + hit test live in menu.hpp (engine-free, pinned by the
-  // logic suite); this side owns the state (paused_, the cursor mode,
+  // logic suite); this side owns the state (the pause overlay, the cursor mode,
   // the consumed click) and the painting - plain quads + text in the
   // game's own look, no widget framework.
 
@@ -1658,7 +1661,7 @@ class VoxelApp final : public ws::ui::App {
         mouse_x_, mouse_y_);
     clicked_ = false;  // eaten either way: the modal shade owns the screen
     if (action == 0) {  // resume: the ESC-toggle path, shared verbatim
-      paused_ = false;
+      state_.resume();
       set_cursor_mode(ws::ui::CursorMode::hidden);
       look_dx_ = 0.0f;
       look_dy_ = 0.0f;
@@ -1764,7 +1767,6 @@ class VoxelApp final : public ws::ui::App {
   voxel::VoxelRenderer voxel_renderer_;
   voxel::Player player_;
   voxel::settings_menu::Settings settings_{};
-  bool settings_open_ = false;
   ws::ui::r3d::Mesh target_outline_{};
   ws::ui::r3d::Mesh crack_mesh_{};
   std::array<ws::ui::r2d::Texture, 10> crack_textures_{};
@@ -1772,16 +1774,13 @@ class VoxelApp final : public ws::ui::App {
   ws::gameplay::MiningSession mining_;
   int hotbar_ = 0;
   voxel::Inventory inventory_{};
-  bool inventory_open_ = false;
-  bool crafting_open_ = false;
-  // The pause menu's state: paused_ gates the whole simulation (the
-  // controller tick, physics, break/place all skip while it is up) and
-  // owns the cursor mode; mouse_x_/mouse_y_ is the live OS pointer -
-  // the menu hit-tests it; clicked_ is the frame's menu click,
-  // consumed by the frame that reads it.
-  bool paused_ = false;
-  // The title screen owns generation/loading until the player selects a world.
-  bool entry_menu_ = false;
+  // The UI state machine (game_state.hpp): ONE place decides cursor
+  // ownership and gameplay-input routing (the flat flags it replaced
+  // could legally disagree with each other, which is why on_event used
+  // to spell every flag into every condition). mouse_x_/mouse_y_ is
+  // the live OS pointer - the menus hit-test it; clicked_ is the
+  // frame's menu click, consumed by the frame that reads it.
+  voxel::game::StateMachine state_{};
   bool world_loaded_ = false;
   bool entry_preview_loaded_ = false;
   r2d::Texture terrain_preview_texture_{};

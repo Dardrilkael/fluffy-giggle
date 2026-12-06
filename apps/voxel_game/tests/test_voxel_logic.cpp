@@ -33,6 +33,7 @@
 #include "hotbar.hpp"
 #include "settings_menu.hpp"
 #include "player.hpp"
+#include "game_state.hpp"
 #include "texture_atlas.hpp"
 #include "world.hpp"
 #include "inventory.hpp"
@@ -1855,4 +1856,82 @@ TEST_CASE("async mesher: destruction safely joins pending workers") {
     CHECK(mesher.stats().queued <= voxel::AsyncChunkMesher::kQueueCapacity);
   }
   CHECK(true);
+}
+
+TEST_CASE("game state: the transition table is pinned") {
+  using voxel::game::GameState;
+  using SM = voxel::game::StateMachine;
+
+  // Construction starts at the title screen.
+  SM sm;
+  CHECK(sm.current() == GameState::EntryMenu);
+  CHECK(sm.modal_ui());
+  CHECK_FALSE(sm.gameplay_input());
+
+  // enter_world is the only way out of EntryMenu (bench/terrain runs).
+
+  sm.enter_world();
+  CHECK(sm.current() == GameState::Playing);
+  CHECK_FALSE(sm.modal_ui());
+  CHECK(sm.gameplay_input());
+  // enter_world from play is a no-op (never re-enters).
+  sm.enter_world();
+  CHECK(sm.current() == GameState::Playing);
+
+  // esc toggles the pause overlay; P opens settings and remembers
+  // where to close back to.
+  sm.esc_pressed();
+  CHECK(sm.current() == GameState::Paused);
+  CHECK(sm.modal_ui());
+  // The original P handler gated on "!paused" - the pause menu owns the
+  // whole screen, so P cannot open settings over it.
+  sm.toggle_settings();
+  CHECK(sm.current() == GameState::Paused);
+  sm.esc_pressed();
+  CHECK(sm.current() == GameState::Playing);
+  // Settings opened from play returns to play (P again closes it).
+  sm.toggle_settings();
+  CHECK(sm.current() == GameState::Settings);
+  sm.toggle_settings();
+  CHECK(sm.current() == GameState::Playing);
+
+  // E/C open the panels from play and are mutually exclusive.
+  sm.toggle_inventory();
+  CHECK(sm.current() == GameState::Inventory);
+  sm.toggle_crafting();  // C from inventory switches to crafting
+  CHECK(sm.current() == GameState::Crafting);
+  sm.toggle_inventory();  // and E switches back
+  CHECK(sm.current() == GameState::Inventory);
+  sm.toggle_inventory();  // E again closes to play
+  CHECK(sm.current() == GameState::Playing);
+  sm.toggle_crafting();
+  sm.toggle_crafting();
+  CHECK(sm.current() == GameState::Playing);
+
+  // Settings remembers the inventory it was opened over (P works in
+  // every non-paused gameplay screen; esc returns to it).
+  sm.toggle_inventory();
+  sm.toggle_settings();
+  CHECK(sm.current() == GameState::Settings);
+  sm.esc_pressed();
+  CHECK(sm.current() == GameState::Inventory);
+
+  // The pause menu's resume lands on play from anywhere but the title.
+  sm.resume();
+  CHECK(sm.current() == GameState::Playing);
+  sm.to_entry_menu();
+  CHECK(sm.current() == GameState::EntryMenu);
+  sm.resume();  // the title screen is not resumable
+  CHECK(sm.current() == GameState::EntryMenu);
+
+  // Pause and the entry screen ignore the E/C/P transitions.
+  SM fresh;
+  fresh.toggle_inventory();
+  CHECK(fresh.current() == GameState::EntryMenu);
+  fresh.toggle_crafting();
+  CHECK(fresh.current() == GameState::EntryMenu);
+  fresh.toggle_settings();
+  CHECK(fresh.current() == GameState::EntryMenu);
+  fresh.esc_pressed();
+  CHECK(fresh.current() == GameState::EntryMenu);
 }

@@ -93,7 +93,7 @@ Written against the code as read on 2026-12-06 (`main`). Re-verify any claim bef
 
 Goal: `VoxelApp` becomes a thin shell composing modules that can be unit-tested headless.
 
-- [ ] **T1.1 Extract state machine.** `GameState {EntryMenu, Playing, Paused, Inventory, Crafting, Settings}` with explicit transitions and one place that decides cursor/input capture. Replace the repeated `!entry_menu_ && !paused_ && ...` condition chains in `on_event`.
+- [x] **T1.1 Extract state machine.** `GameState {EntryMenu, Playing, Paused, Inventory, Crafting, Settings}` with explicit transitions and one place that decides cursor/input capture. Replace the repeated `!entry_menu_ && !paused_ && ...` condition chains in `on_event`.
 - [ ] **T1.2 Extract modules into `apps/voxel_game/src/`:** `input_mapper` (events -> intent struct), `gameplay_session` (world+player+inventory+mining, no UI/GPU), `hud`, `menus`, `world_loader` (wraps `terrain_world_io`), `audio_bridge` (wraps `voxel_audio.hpp`). `main.cpp` keeps only `ws::ui::App` hooks.
 - [ ] **T1.3 Headless session test.** `gameplay_session` can be driven by scripted input intents with no window/GPU: walk, jump, mine, place, craft. Add to `test_voxel_logic` or a new `test_voxel_session`.
 - [ ] **T1.4 Frame-time guard.** Keep `perf.hpp` counters; verify no regression vs T0.3 baseline.
