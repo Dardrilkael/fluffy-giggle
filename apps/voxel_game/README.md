@@ -240,16 +240,54 @@ camera builder mirrors the player's pose).
 
 ## Known limits (the honest list)
 
+This is the live source of truth for what the game does NOT do yet; each
+production-plan task that changes ownership or behavior edits this list
+(the work itself is tracked in `docs/VOXEL_GAME_PRODUCTION_PLAN.md`).
+
+**World and simulation**
+- No chunk streaming: the 16×16 world (256×256×64) exists up front as a
+  fixed box surrounded by void. The 3D cave and ore fields add CPU work
+  during startup generation; terrain is generated once rather than
+  streamed (streaming is plan Phase 2).
+- No persistence of player edits, inventory or player state: only the
+  terrain PNG + metadata are saved. Editing blocks and quitting loses the
+  edits (persistence is plan Phase 3).
+- No lighting beyond one fixed directional light + ambient:
+  `BlockDef::emitted_light` is declared but unused; there is no
+  day/night cycle, fog or clouds (plan Phase 5).
+- Water renders exposed top surfaces for lakes and river channels, but
+  has no side-wall rendering, animated flow, swimming or buoyancy
+  physics.
+- No entities, mobs or dropped items; no health/hunger, combat,
+  containers or furnaces (plan Phase 6). Several placeholder blocks drop
+  dirt instead of real items.
 - The voxel collision view reads the world's current chunk data on every
   query. Edits become collision-visible immediately; there is no
   collision-mesh rebuild or per-voxel rigid-body lifecycle. Out-of-world
   cells are empty, matching the world's open-void boundary policy.
-- Water renders exposed top surfaces for lakes and river channels, but
-  does not yet have side-wall rendering, animated flow, swimming or
-  buoyancy physics.
+
+**Rendering**
+- Rendering goes through the generic `ws::ui` r3d path: 32-byte
+  `Vertex3D`, one mesh handle per chunk per tile, one directional light,
+  one fitted orthographic shadow map (opt-in for benchmark experiments
+  only, disabled in the normal scene), no instancing, indirect draws or
+  LOD (plan Phase 4).
+
+**Input, UI, platforms**
 - Mouse look is free-cursor (window-edge clamped): the shell has no
   pointer-lock seam yet; the deltas are the same, the pointer stays
   visible.
-- No chunk streaming: the 16×16 world exists up front. The new 3D cave
-  and ore fields add CPU work during startup generation; terrain is still
-  generated once rather than streamed.
+- Controls are hard-coded keys, not rebindable; there is no gamepad
+  support (plan Phase 8).
+- Android: tap-to-break works (touch bridges to mouse button 0) but there
+  is no drag-look, virtual joystick or on-screen buttons yet, and the
+  HUD is desktop-sized.
+- UI strings are hard-coded English; there is no string table yet.
+
+**Engineering**
+- `src/main.cpp` is still a large `VoxelApp` monolith mixing menus,
+  input, world IO, gameplay, HUD and audio; plan Phase 1 decomposes it
+  into testable modules.
+- The GPU frame harness (`WS_VOXEL_GPU_TESTS`) runs only where a Vulkan
+  device exists: CI has none, so it is exercised on Windows GPU hardware
+  and smoke-tested on software Vulkan (llvmpipe).

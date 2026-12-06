@@ -85,7 +85,7 @@ Written against the code as read on 2026-12-06 (`main`). Re-verify any claim bef
   - Source original or permissively licensed art (own pixel art, CC0 packs); record each asset's license in `apps/voxel_game/assets/LICENSES.md`.
   - Remove the Minecraft pack from docs and scripts; regenerate `texture_atlas.hpp`; keep the compile-time guard that atlas rows match the `Block` enum.
   - Also audit: block names, UI wording and any other Mojang-derived content so the game has its own identity (D1).
-- [ ] **T0.5 Resolve known-limit docs.** Make `README.md` "Known limits" the live source of truth; each later task edits it.
+- [x] **T0.5 Resolve known-limit docs.** Make `README.md` "Known limits" the live source of truth; each later task edits it.
 
 ---
 
