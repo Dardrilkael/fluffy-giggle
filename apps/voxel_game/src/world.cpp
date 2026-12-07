@@ -416,34 +416,75 @@ bool is_solid(Block block) {
 }
 
 void World::reset_empty() {
-  blocks_.reset(Block::air);
-  column_metadata_.fill(ColumnMetadata{});
+  // Unloading is the sparse world's reset: every read then answers its
+  // default (air, plains/0), which is exactly what the old fixed volume's
+  // air fill read back.
+  chunks_.clear();
 }
+
+const Chunk* World::find_chunk(int cx, int cz) const noexcept {
+  return chunks_.find(ws::world::ChunkCoord{cx, cz});
+}
+
+Chunk* World::find_chunk(int cx, int cz) noexcept {
+  return chunks_.find(ws::world::ChunkCoord{cx, cz});
+}
+
+bool World::has_chunk(int cx, int cz) const noexcept {
+  return find_chunk(cx, cz) != nullptr;
+}
+
+Chunk& World::load_chunk(int cx, int cz) {
+  return chunks_.load(ws::world::ChunkCoord{cx, cz});
+}
+
+bool World::unload_chunk(int cx, int cz) noexcept {
+  return chunks_.unload(ws::world::ChunkCoord{cx, cz});
+}
+
+std::size_t World::chunk_count() const noexcept { return chunks_.size(); }
+
+bool World::empty() const noexcept { return chunks_.empty(); }
 
 bool World::set_column_metadata(
     int x, int z, Biome biome, std::uint8_t feature_flags) noexcept {
-  if (x < 0 || x >= kWorldSizeX || z < 0 || z >= kWorldSizeZ ||
-      static_cast<std::size_t>(biome) >=
-          static_cast<std::size_t>(Biome::count_)) {
+  if (static_cast<std::size_t>(biome) >=
+      static_cast<std::size_t>(Biome::count_)) {
     return false;
   }
-  const auto index = static_cast<std::size_t>(x) +
-                     static_cast<std::size_t>(z) * kWorldSizeX;
-  column_metadata_[index] = ColumnMetadata{biome, feature_flags};
+  const auto cell = ws::world::block_of(x, 0, z, kChunkSizeX, kChunkSizeZ);
+  Chunk* chunk = find_chunk(cell.chunk.x, cell.chunk.z);
+  if (chunk == nullptr) {
+    return false;  // an unloaded column has nowhere to record metadata
+  }
+  chunk->columns[static_cast<std::size_t>(cell.x) +
+                 static_cast<std::size_t>(cell.z) * kChunkSizeX] =
+      ColumnMetadata{biome, feature_flags};
   return true;
 }
 
 ColumnMetadata World::column_metadata(int x, int z) const noexcept {
-  if (x < 0 || x >= kWorldSizeX || z < 0 || z >= kWorldSizeZ) {
+  const auto cell = ws::world::block_of(x, 0, z, kChunkSizeX, kChunkSizeZ);
+  const Chunk* chunk = find_chunk(cell.chunk.x, cell.chunk.z);
+  if (chunk == nullptr) {
     return {};
   }
-  const auto index = static_cast<std::size_t>(x) +
-                     static_cast<std::size_t>(z) * kWorldSizeX;
-  return column_metadata_[index];
+  return chunk->columns[static_cast<std::size_t>(cell.x) +
+                        static_cast<std::size_t>(cell.z) * kChunkSizeX];
 }
 
 void World::generate(std::uint32_t seed) {
   reset_empty();
+
+  // The legacy generator is a SEED-region filler: it loads the 16x16
+  // block of chunks the terrain loader maps one to one, then writes
+  // through each chunk's own storage. A streaming generator (T2.4) loads
+  // only what the region it was asked for covers.
+  for (int cz = 0; cz < kSeedChunksZ; ++cz) {
+    for (int cx = 0; cx < kSeedChunksX; ++cx) {
+      (void)load_chunk(cx, cz);
+    }
+  }
 
   struct TreeSite { int x; int z; int height; };
   std::vector<TreeSite> tree_sites;
@@ -451,9 +492,9 @@ void World::generate(std::uint32_t seed) {
   // Generate chunk-by-chunk for contiguous writes. Every noise field
   // still uses WORLD coordinates, so adjacent chunks share continuous
   // terrain; all calculations for a column are independent of traversal order.
-  for (int cz = 0; cz < kWorldChunksZ; ++cz) {
-    for (int cx = 0; cx < kWorldChunksX; ++cx) {
-      auto chunk = blocks_.chunk(cx, cz);
+  for (int cz = 0; cz < kSeedChunksZ; ++cz) {
+    for (int cx = 0; cx < kSeedChunksX; ++cx) {
+      Chunk& chunk = *find_chunk(cx, cz);
       const int chunk_origin_x = cx * kChunkSizeX;
       const int chunk_origin_z = cz * kChunkSizeZ;
       for (int lz = 0; lz < kChunkSizeZ; ++lz) {
@@ -505,9 +546,14 @@ void World::generate(std::uint32_t seed) {
                               : desert ? Biome::desert
                               : forest ? Biome::forest
                                        : Biome::plains;
-          (void)set_column_metadata(wx, wz, biome, 0);
-    
-    
+          // The chunk is already in hand here; write its column metadata
+          // directly instead of re-resolving (and re-bounds-checking) the
+          // chunk for every one of the region's columns.
+          chunk.columns[static_cast<std::size_t>(lx) +
+                        static_cast<std::size_t>(lz) * kChunkSizeX] =
+              ColumnMetadata{biome, 0};
+
+
           for (int y = kWorldFloor; y <= height; ++y) {
             Block block = Block::stone;
             if (y == height) {
@@ -539,12 +585,12 @@ void World::generate(std::uint32_t seed) {
                 block = y < 11 ? Block::coal_ore : Block::iron_ore;
               }
             }
-            chunk[static_cast<std::size_t>(block_index(lx, y, lz))] = block;
+            chunk.blocks[static_cast<std::size_t>(block_index(lx, y, lz))] = block;
           }
-    
+
           // Water fills low ground, including the carved river channels.
           for (int y = height + 1; y <= kWaterLevel; ++y) {
-            chunk[static_cast<std::size_t>(block_index(lx, y, lz))] = Block::water;
+            chunk.blocks[static_cast<std::size_t>(block_index(lx, y, lz))] = Block::water;
           }
     
           if (has_tree) tree_sites.push_back(TreeSite{wx, wz, height});
@@ -583,16 +629,31 @@ void World::generate(std::uint32_t seed) {
   }
 }
 Block World::block_at(int x, int y, int z) const {
-  const Block* block = blocks_.try_at(x, y, z);
-  return block != nullptr ? *block : Block::air;
+  if (y < 0 || y >= kChunkSizeY) return Block::air;
+  // block_of is the floor-division decomposition, so a negative world
+  // coordinate resolves to its NEGATIVE chunk at a positive local offset
+  // instead of silently aliasing a neighbour's storage.
+  const auto cell = ws::world::block_of(x, y, z, kChunkSizeX, kChunkSizeZ);
+  const Chunk* chunk = find_chunk(cell.chunk.x, cell.chunk.z);
+  if (chunk == nullptr) return Block::air;
+  return chunk->blocks[static_cast<std::size_t>(
+      block_index(cell.x, cell.y, cell.z))];
 }
 
 bool World::set_block(int x, int y, int z, Block block) {
-  Block* slot = blocks_.try_at(x, y, z);
-  if (slot == nullptr || *slot == block) {
-    return false;
-  }
-  *slot = block;
+  if (y < 0 || y >= kChunkSizeY) return false;
+  const auto cell = ws::world::block_of(x, y, z, kChunkSizeX, kChunkSizeZ);
+  Chunk* chunk = find_chunk(cell.chunk.x, cell.chunk.z);
+  if (chunk == nullptr) return false;  // an unloaded chunk is not an edit target
+  Block& slot = chunk->blocks[static_cast<std::size_t>(
+      block_index(cell.x, cell.y, cell.z))];
+  if (slot == block) return false;
+  slot = block;
+  // The chunk now owes its mesh and its save. The dirty flags ride with
+  // the chunk from here on (T2.3 is where the load lifecycle starts
+  // gating on them).
+  chunk->state.mark_dirty(ws::world::DirtyFlag::kMesh |
+                          ws::world::DirtyFlag::kSave);
   return true;
 }
 
@@ -612,9 +673,19 @@ std::vector<ChunkMeshData> World::build_chunk_meshes(
   return out;
 }
 
+std::span<const Block> World::chunk_data(int cx, int cz) const noexcept {
+  // Empty for an unloaded chunk - the caller's size check turns that into
+  // an empty snapshot (all-air halo) rather than an out-of-bounds read.
+  const Chunk* chunk = find_chunk(cx, cz);
+  if (chunk == nullptr) return {};
+  return std::span<const Block>(chunk->blocks.data(), chunk->blocks.size());
+}
+
 ChunkMeshSnapshot World::snapshot_chunk(int cx, int cz, std::uint64_t revision) const {
   ChunkMeshSnapshot s{}; s.cx = cx; s.cz = cz; s.revision = revision;
-  if (cx < 0 || cx >= kWorldChunksX || cz < 0 || cz >= kWorldChunksZ) return s;
+  // No extent test: an unloaded address is simply absent, in either
+  // direction, and the halo below reads air for it (chunk_data's empty
+  // span is the same answer). Only a loaded chunk has interior data.
   const auto chunk = chunk_data(cx, cz);
   if (chunk.size() != static_cast<std::size_t>(kBlocksPerChunk)) return s;
   const int ox = cx * kChunkSizeX, oz = cz * kChunkSizeZ;
@@ -633,7 +704,10 @@ ChunkMeshSnapshot World::snapshot_chunk(int cx, int cz, std::uint64_t revision) 
 void mesh_chunk_snapshot(const ChunkMeshSnapshot& snapshot, std::vector<CpuMeshData>& tile_meshes) {
   tile_meshes.resize(atlas::kTileCount);
   for (auto& g : tile_meshes) { g.vertices.clear(); g.indices.clear(); }
-  if (snapshot.cx < 0 || snapshot.cx >= kWorldChunksX || snapshot.cz < 0 || snapshot.cz >= kWorldChunksZ) return;
+  // An all-air snapshot meshes to nothing, so the old out-of-range guard
+  // is unnecessary: it exists only to keep emit_quad's chunk-origin
+  // arithmetic honest, and a loaded chunk at any address (negative
+  // included) is equally inside the lattice.
   const FaceTileCache cache = classify_chunk_faces(snapshot);
   for (int fi = 0; fi < 6; ++fi) greedy_faces(cache, fi, snapshot.cx, snapshot.cz, tile_meshes);
 }
@@ -657,19 +731,23 @@ bool World::is_exposed(int x, int y, int z) const {
     return false;
   }
   // An exposed cell has at least one non-solid in-bounds neighbor. The
-  // out-of-world side reads SOLID (world.hpp's note): the border's
-  // outboard faces are not reachable, and y's outside reads solid too
-  // (a pillar's cap and the y=0 floor are interior questions, not
-  // shell questions). In-bounds neighbors consult the table.
+  // out-of-world side reads SOLID (world.hpp's note): a y outside the
+  // chunk column is solid for this test, and so is an UNLOADED chunk -
+  // the mesh of a loaded chunk at the world's edge is culled the same
+  // way whether the neighbor is absent or merely not loaded yet, which
+  // is what makes streaming invisible to the mesher.
   static constexpr int kDirs[6][3] = {{0, 1, 0},  {0, -1, 0}, {1, 0, 0},
                                        {-1, 0, 0}, {0, 0, 1},  {0, 0, -1}};
   for (const auto& d : kDirs) {
     const int nx = x + d[0];
     const int ny = y + d[1];
     const int nz = z + d[2];
-    if (nx < 0 || nx >= kWorldSizeX || nz < 0 || nz >= kWorldSizeZ ||
-        ny < 0 || ny >= kChunkSizeY) {
+    if (ny < 0 || ny >= kChunkSizeY) {
       continue;  // the void: reads solid for this test
+    }
+    const auto cell = ws::world::block_of(nx, ny, nz, kChunkSizeX, kChunkSizeZ);
+    if (find_chunk(cell.chunk.x, cell.chunk.z) == nullptr) {
+      continue;  // unloaded: reads solid, exactly like the old border
     }
     if (!is_solid(block_at(nx, ny, nz))) {
       return true;  // a face open to air or water
@@ -689,10 +767,26 @@ bool World::solid_query(const void* context, int x, int y,
 }
 
 ws::physics3d::VoxelGrid3D World::collision_grid() const noexcept {
+  // The grid's extent is the LOADED region, so it follows streaming
+  // instead of pinning a world size. Blocks live in world coordinates
+  // (a chunk at cx covers [cx*16, (cx+1)*16), including the negative
+  // half), so the origin is the loaded box's minimum corner.
+  //
+  // An empty world answers a 1x1x1 box at the origin: valid() stays
+  // true and every query misses, which is the same "reads air" answer
+  // block_at gives for an unloaded chunk. The grid is rebuilt per query
+  // (it is copiable metadata, not cached state), so a load or unload
+  // between ticks is picked up without invalidating anything.
+  const ChunkStore::Box box = chunks_.bounds();
+  const int min_cx = box.empty() ? 0 : box.min_x;
+  const int min_cz = box.empty() ? 0 : box.min_z;
+  const int span_cx = box.empty() ? 1 : box.max_x - box.min_x + 1;
+  const int span_cz = box.empty() ? 1 : box.max_z - box.min_z + 1;
   return ws::physics3d::VoxelGrid3D{
       ws::physics3d::VoxelGrid3D::Desc{
-          ws::math::IVec3{0, 0, 0},
-          ws::math::IVec3{kWorldSizeX, kChunkSizeY, kWorldSizeZ},
+          ws::math::IVec3{min_cx * kChunkSizeX, 0, min_cz * kChunkSizeZ},
+          ws::math::IVec3{span_cx * kChunkSizeX, kChunkSizeY,
+                          span_cz * kChunkSizeZ},
           this, &World::solid_query}};
 }
 

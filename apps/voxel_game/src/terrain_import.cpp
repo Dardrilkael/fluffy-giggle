@@ -81,8 +81,8 @@ using ws::rgba_terrain_core::VoxelVolume;
 
 ws::core::Result<TerrainImportReport> import_terrain_volume(
     World& world, const VoxelVolume& volume) {
-  if (volume.width != static_cast<std::size_t>(kWorldSizeX) ||
-      volume.depth != static_cast<std::size_t>(kWorldSizeZ) ||
+  if (volume.width != static_cast<std::size_t>(kSeedSizeX) ||
+      volume.depth != static_cast<std::size_t>(kSeedSizeZ) ||
       volume.height != static_cast<std::size_t>(kChunkSizeY)) {
     return import_error(
         TerrainImportError::dimensions_mismatch,
@@ -171,6 +171,15 @@ ws::core::Result<TerrainImportReport> import_terrain_volume(
   // known to be representable. Replace the world in its native coordinate
   // frame (X east, Y up, Z south), preserving every X/Z sample exactly.
   world.reset_empty();
+  // Writes refuse an unloaded chunk, so the LOADER loads the seed region
+  // explicitly before the write loop. This is the streaming contract in
+  // miniature: a chunk exists because a loader decided it does, never
+  // because something happened to write to it.
+  for (int cz = 0; cz < kSeedChunksZ; ++cz) {
+    for (int cx = 0; cx < kSeedChunksX; ++cx) {
+      (void)world.load_chunk(cx, cz);
+    }
+  }
   for (std::size_t y = 0; y < volume.height; ++y) {
     for (std::size_t z = 0; z < volume.depth; ++z) {
       for (std::size_t x = 0; x < volume.width; ++x) {

@@ -62,8 +62,8 @@ constexpr std::uint32_t kH = 240;
 // The app's own constants, spelled once here (main.cpp's kSeed, the
 // center spawn cell) so the harness renders THE shipped scene.
 constexpr std::uint32_t kSeed = 0xC0FFEEu;
-constexpr int kSpawnX = voxel::kWorldSizeX / 2;
-constexpr int kSpawnZ = voxel::kWorldSizeZ / 2;
+constexpr int kSpawnX = voxel::kSeedSizeX / 2;
+constexpr int kSpawnZ = voxel::kSeedSizeZ / 2;
 
 // The sky the app paints: rgba(135, 196, 250).
 constexpr int kSkyR = 135, kSkyG = 196, kSkyB = 250;

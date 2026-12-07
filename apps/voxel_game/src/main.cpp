@@ -135,15 +135,18 @@ class VoxelApp final : public ws::ui::App {
       session_.spawn();
       voxel::perf::FrameTimings startup_metrics{};
       voxel_renderer_.rebuild_all(session_.world(), &startup_metrics);
-      constexpr float kChunkCount = static_cast<float>(
-          voxel::kWorldChunksX * voxel::kWorldChunksZ);
+      // The per-chunk averages divide by the loaded count, which follows
+      // the loader rather than a fixed extent (a streamed world would
+      // otherwise report a per-chunk cost for chunks that never loaded).
+      const float chunk_count =
+          static_cast<float>(session_.world().chunk_count());
       ws::core::info(
           "voxel: startup generation {:.2f} ms ({:.3f} ms/chunk); "
           "CPU meshing {:.2f} ms ({:.3f} ms/chunk); "
           "CPU upload {:.2f} ms, {} bytes",
-          generation_ms, generation_ms / kChunkCount,
+          generation_ms, generation_ms / chunk_count,
           startup_metrics.cpu_mesh_ms,
-          startup_metrics.cpu_mesh_ms / kChunkCount,
+          startup_metrics.cpu_mesh_ms / chunk_count,
           startup_metrics.upload_ms, startup_metrics.upload_bytes);
     }
 
@@ -213,7 +216,7 @@ class VoxelApp final : public ws::ui::App {
     collect_gpu_stats(timings);
     const auto priority = session_.player().eye_position();
     voxel_renderer_.set_priority_origin(priority.x, priority.z);
-    voxel_renderer_.process_completed(2, &timings);
+    voxel_renderer_.process_completed(session_.world(), 2, &timings);
 
     const r2d::FrameSize frame = r2d::frame_size();
     const float fw = frame.width, fh = frame.height;

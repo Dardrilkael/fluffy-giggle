@@ -72,8 +72,10 @@ The app owns the adapter between `ws::rgba_terrain_core`'s generic
 voxel IDs and this game's `Block`/`Biome` vocabulary. `terrain_world_io.cpp`
 also owns the title screen's saved-map path (`worlds/generated-world/`) and
 writes the generator's RGBA v2 PNG + metadata pair. The reusable terrain
-library does not depend on the game. The fixed world is 256x256x64 (16x16
-chunks), matching the current 256x256 data-map resolution without resampling.
+library does not depend on the game. The terrain source is a 256x256 map
+mapped one to one onto a 256x256 SEED REGION of a world with no fixed
+extent (`ws::world::ChunkDirectory` - the loaded set IS the world), which
+keeps the current 256x256 data-map resolution without resampling.
 
 The import preflights dimensions, voxel kinds, supported material IDs, biome
 IDs, full/empty density and column-consistent feature metadata before clearing the world. Generic

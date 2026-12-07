@@ -3,11 +3,15 @@
 // THE DESIGN (CPU-only world data and geometry):
 //   - Blocks: compact IDs for air, terrain, vegetation and ores. Rendering
 //     policy and GPU mesh ownership live outside this data model.
-//   - Storage: 16x16 chunks of 16x64x16 blocks in one contiguous,
-//     chunk-major allocation. Within each chunk x is fastest, then z,
-//     then y: x + z*16 + y*256. Chunk spans are direct contiguous views.
+//   - Storage: a SPARSE directory of loaded chunks (ws::world's
+//     ChunkDirectory). Each chunk is one dense contiguous block volume,
+//     x fastest then z then y: x + z*16 + y*256. Between chunks the world
+//     is sparse and has no fixed extent - the player can walk west of
+//     x=0, and loading/unloading a chunk is a directory operation, not a
+//     reallocation of everything. (T2.2: this used to be one fixed
+//     256x256 chunk-major volume addressed by array index.)
 //   - Meshing: CPU-only per-chunk/tile snapshots with greedy face merging.
-//     A face between two occluding solid blocks never emits. The result
+//     A face between two occluding solid block never emits. The result
 //     contains ordinary vertex/index arrays; VoxelRenderer owns GPU upload,
 //     mesh replacement and draw handles.
 //   - Interaction: the Amanatides & Woo DDA voxel raycast (game space)
@@ -38,7 +42,9 @@
 
 #include "voxel_mesh.hpp"
 
-#include <ws/world/chunked_grid3d.hpp>
+#include <ws/world/chunk_directory.hpp>
+#include <ws/world/chunk_state.hpp>
+#include <ws/world/coords.hpp>
 #include <ws/physics/3d/voxel_grid.hpp>
 
 namespace voxel {
@@ -131,27 +137,52 @@ inline constexpr int kChunkSizeZ = 16;
 inline constexpr int kChunkSizeY = 64;
 inline constexpr int kBlocksPerChunk =
     kChunkSizeX * kChunkSizeZ * kChunkSizeY;
-// The fixed world: 16x16 chunks = 256 x 256 blocks, 64 tall. This
-// matches the RGBA terrain data-map's native 256x256 spatial resolution;
-// no resampling or loss of source columns is needed. Every mesh exists up
-// front - no streaming in this first build.
-inline constexpr int kWorldChunksX = 16;
-inline constexpr int kWorldChunksZ = 16;
-inline constexpr int kWorldSizeX = kWorldChunksX * kChunkSizeX;
-inline constexpr int kWorldSizeZ = kWorldChunksZ * kChunkSizeZ;
 
-// Chunk storage moved to ws::world in T2.1 (production plan phase 2):
-// the fixed 16x16 world still uses the same chunk-major volume, it just
-// belongs to the lib that owns world storage now. The streaming work in
-// phase 2 replaces this alias's backing type with a sparse directory.
-using BlockStorage = ws::world::ChunkedGrid3D<
-    Block, kWorldChunksX, kWorldChunksZ,
-    kChunkSizeX, kChunkSizeY, kChunkSizeZ>;
+// The SEED region: what the loader fills at startup. This is NOT the
+// world's extent - the world is the set of loaded chunks and has none
+// (block_at outside the loaded set reads air). These numbers survive only
+// because the RGBA data-map is natively 256x256 and the current loader
+// maps it one to one, so no source column is lost to resampling.
+// T2.4 (sampler regions) and T2.8 (spawn and boundaries) retire them.
+inline constexpr int kSeedChunksX = 16;
+inline constexpr int kSeedChunksZ = 16;
+inline constexpr int kSeedSizeX = kSeedChunksX * kChunkSizeX;
+inline constexpr int kSeedSizeZ = kSeedChunksZ * kChunkSizeZ;
 
-// In-chunk linear index, forwarded to the shared storage contract.
-[[nodiscard]] inline constexpr int block_index(int x, int y, int z) {
-  return static_cast<int>(BlockStorage::cell_index(x, y, z));
+// In-chunk linear index: x fastest, then z, then y. Chunk-local by
+// contract - every caller passes offsets from ws::world::block_of, which
+// are inside [0, chunk_size) by construction (negative world coordinates
+// belong to a NEGATIVE chunk at a positive local offset, which is why
+// raw / and % must never be used to reach here).
+[[nodiscard]] inline constexpr int block_index(int x, int y, int z) noexcept {
+  return x + z * kChunkSizeX + y * (kChunkSizeX * kChunkSizeZ);
 }
+
+// One loaded chunk. Storage is dense and contiguous INSIDE the chunk (the
+// cell order above) while the WORLD is sparse between chunks: the
+// directory (ws::world::ChunkDirectory<Chunk>, see World below) holds
+// only what is loaded, so an unloaded column costs nothing.
+//
+// The per-column metadata that used to live in one fixed array over the
+// whole world moves here too - it describes THIS chunk's columns, and it
+// is unloaded with them.
+struct Chunk {
+  explicit Chunk(ws::world::ChunkCoord address) : coord(address) {
+    blocks.resize(static_cast<std::size_t>(kBlocksPerChunk), Block::air);
+  }
+
+  ws::world::ChunkCoord coord{};
+  ws::world::ChunkState state{};
+  std::vector<Block> blocks;
+  // kChunkSizeX * kChunkSizeZ entries, indexed x + z * kChunkSizeX.
+  std::array<ColumnMetadata, static_cast<std::size_t>(kChunkSizeX) *
+                                 kChunkSizeZ>
+      columns{};
+};
+
+// The directory the world reads its chunks from. Generic (it knows
+// nothing about blocks); the payload above is the game-specific half.
+using ChunkStore = ws::world::ChunkDirectory<Chunk>;
 
 // Immutable worker input: one chunk plus a one-cell X/Z halo.
 struct ChunkMeshSnapshot {
@@ -178,19 +209,52 @@ class World {
   // Keep this compatibility path isolated from production terrain tuning.
   void generate(std::uint32_t seed);
 
-  // Clears blocks and per-column metadata without regenerating terrain.
+  // Unloads every chunk: blocks and per-column metadata read as their
+  // defaults again (air, plains/0), exactly as the old fixed volume's
+  // reset read. Nothing is regenerated.
   void reset_empty();
+
+  // --- the loaded set -----------------------------------------------------------
+  // Reads never materialize a chunk: block_at/column_metadata of an
+  // unloaded chunk answer air/defaults. Writes REFUSE an unloaded chunk
+  // rather than conjuring one - whether a chunk should exist is the
+  // loader's decision (the lifecycle state machine, T2.3), not an
+  // incidental side effect of an edit.
+  [[nodiscard]] const Chunk* find_chunk(int cx, int cz) const noexcept;
+  [[nodiscard]] Chunk* find_chunk(int cx, int cz) noexcept;
+  [[nodiscard]] bool has_chunk(int cx, int cz) const noexcept;
+
+  // Loads the chunk (air-filled) when it is not loaded, and returns it.
+  // The reference is stable across further loads, so a generator may
+  // hold one while the directory keeps filling.
+  Chunk& load_chunk(int cx, int cz);
+
+  // Drops the chunk; false when it was not loaded. Unloading is how the
+  // world hands memory back.
+  bool unload_chunk(int cx, int cz) noexcept;
+
+  [[nodiscard]] std::size_t chunk_count() const noexcept;
+  [[nodiscard]] bool empty() const noexcept;
+
+  // Every loaded chunk, in the directory's deterministic address order.
+  // `visit` is called as (cx, cz).
+  template <class Fn>
+  void for_each_chunk(Fn&& visit) const {
+    chunks_.for_each([&visit](const Chunk& chunk) {
+      visit(chunk.coord.x, chunk.coord.z);
+    });
+  }
 
   [[nodiscard]] bool set_column_metadata(
       int x, int z, Biome biome, std::uint8_t feature_flags) noexcept;
   [[nodiscard]] ColumnMetadata column_metadata(int x, int z) const noexcept;
 
 
-  // The block at game-space integer coordinates; outside the region
+  // The block at game-space integer coordinates; outside the loaded set
   // reads air (the world floats in a void).
   [[nodiscard]] Block block_at(int x, int y, int z) const;
 
-  // Sets one in-bounds block; true when the table changed. The caller
+  // Sets one loaded chunk's block; true when the table changed. The caller
   // decides the mesh rebuild (the game rebuilds the touched chunk, and
   // a chunk-boundary block its neighbor's too).
   bool set_block(int x, int y, int z, Block block);
@@ -205,11 +269,14 @@ class World {
 
   // Direct read-only access to contiguous chunk storage. Chunk-local
   // algorithms use this for interior cells and block_at() only for the halo.
+  // Empty for an unloaded chunk.
   [[nodiscard]] std::span<const Block> chunk_data(
-      int cx, int cz) const noexcept { return blocks_.chunk(cx, cz); }
+      int cx, int cz) const noexcept;
 
   // A zero-copy, read-only collision view over the world's chunk data.
   // The view is cheap to copy and remains valid while this World lives.
+  // Its extent is the LOADED region, so it follows streaming instead of
+  // pinning a world size.
   [[nodiscard]] ws::physics3d::VoxelGrid3D collision_grid() const noexcept;
 
   // The highest solid block's y at a column, -1 when none (the spawn
@@ -237,12 +304,8 @@ class World {
   static bool solid_query(const void* context, int x, int y,
                           int z) noexcept;
 
-  // One contiguous chunk-major block volume; each chunk span contains
-  // kBlocksPerChunk cells with x fastest and y slowest.
-  BlockStorage blocks_;
-  std::array<ColumnMetadata,
-             static_cast<std::size_t>(kWorldSizeX) * kWorldSizeZ>
-      column_metadata_{};
+  // The sparse world: only the chunks that are loaded.
+  ChunkStore chunks_;
 };
 
 }  // namespace voxel

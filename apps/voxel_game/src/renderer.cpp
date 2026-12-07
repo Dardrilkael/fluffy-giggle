@@ -329,21 +329,23 @@ void VoxelRenderer::upload_result(
   finish_upload();
 }
 
-void VoxelRenderer::process_completed(std::size_t max_jobs,
+void VoxelRenderer::process_completed(const World& world, std::size_t max_jobs,
                                       perf::FrameTimings* timings) {
+  // Poll the LOADED set in the directory's deterministic order instead of
+  // sweeping a fixed slot grid. That was O(world chunks) per frame with a
+  // start cursor to spread the work; this is O(loaded chunks) and answers
+  // for the chunks that actually exist. Nothing is skipped by a stale
+  // cursor, because there is no cursor: a chunk whose result is not taken
+  // this frame is asked again next frame.
   std::size_t count = 0;
-  const std::size_t start = upload_cursor_;
-  for (std::size_t offset = 0; offset < kChunkCount && count < max_jobs;
-       ++offset) {
-    const std::size_t slot = (start + offset) % kChunkCount;
-    const int cx = static_cast<int>(slot % kWorldChunksX);
-    const int cz = static_cast<int>(slot / kWorldChunksX);
+  world.for_each_chunk([&](int cx, int cz) {
+    if (count >= max_jobs) return;
     float mesh_ms = 0.0f;
     std::uint32_t vertices = 0;
     std::uint32_t indices = 0;
     if (!async_mesher_.take_completed(cx, cz, cpu_mesh_scratch_,
                                       mesh_ms, vertices, indices)) {
-      continue;
+      return;
     }
     if (timings != nullptr) {
       timings->cpu_mesh_ms += mesh_ms;
@@ -353,8 +355,7 @@ void VoxelRenderer::process_completed(std::size_t max_jobs,
     }
     upload_result(cx, cz, cpu_mesh_scratch_, timings);
     ++count;
-    upload_cursor_ = (slot + 1) % kChunkCount;
-  }
+  });
 }
 
 void VoxelRenderer::rebuild_chunk(const World& world, int cx, int cz) {
@@ -364,22 +365,23 @@ void VoxelRenderer::rebuild_chunk(const World& world, int cx, int cz) {
 
 void VoxelRenderer::rebuild_all(const World& world,
                                 perf::FrameTimings* timings) {
+  // The loaded set, in the directory's own order - the same walk the
+  // fixed extent's row-major loops did, so a rebuilt caller sees no
+  // reordering.
   destroy_all();
-  for (int cz = 0; cz < kWorldChunksZ; ++cz) {
-    for (int cx = 0; cx < kWorldChunksX; ++cx) {
-      const auto mesh_start = std::chrono::steady_clock::now();
-      world.build_chunk_meshes(cx, cz, cpu_mesh_scratch_);
-      if (timings != nullptr) {
-        timings->cpu_mesh_ms += perf::ms_since(mesh_start);
-        for (const CpuMeshData& tile : cpu_mesh_scratch_) {
-          timings->mesh_vertices += tile.vertices.size();
-          timings->mesh_indices += tile.indices.size();
-        }
-        ++timings->mesh_jobs;
+  world.for_each_chunk([&](int cx, int cz) {
+    const auto mesh_start = std::chrono::steady_clock::now();
+    world.build_chunk_meshes(cx, cz, cpu_mesh_scratch_);
+    if (timings != nullptr) {
+      timings->cpu_mesh_ms += perf::ms_since(mesh_start);
+      for (const CpuMeshData& tile : cpu_mesh_scratch_) {
+        timings->mesh_vertices += tile.vertices.size();
+        timings->mesh_indices += tile.indices.size();
       }
-      upload_result(cx, cz, cpu_mesh_scratch_, timings);
+      ++timings->mesh_jobs;
     }
-  }
+    upload_result(cx, cz, cpu_mesh_scratch_, timings);
+  });
 }
 
 void VoxelRenderer::destroy_all() {
@@ -388,6 +390,39 @@ void VoxelRenderer::destroy_all() {
   chunk_meshes_.clear();
   replacement_scratch_.clear();
   // Retain CPU geometry and upload staging capacities for later rebuilds.
+}
+
+// Rebuilds the per-frame visibility scratch. There is no fixed slot grid
+// any more (the loaded set is sparse and unbounded), so instead of
+// indexing an array by chunk slot each mesh records its own chunk's
+// answer. A chunk's tile meshes occupy one contiguous run, so one AABB
+// test still covers them all.
+void VoxelRenderer::refresh_frustum(const culling::Frustum& frustum) const {
+  visibility_.assign(chunk_meshes_.size(), FrameVisibility{});
+  counted_.assign(chunk_meshes_.size(), false);
+  bool have_run = false;
+  int run_cx = 0;
+  int run_cz = 0;
+  std::size_t run_start = 0;
+  for (std::size_t i = 0; i < chunk_meshes_.size(); ++i) {
+    const ChunkMesh& chunk = chunk_meshes_[i];
+    if (!have_run || chunk.cx != run_cx || chunk.cz != run_cz) {
+      have_run = true;
+      run_cx = chunk.cx;
+      run_cz = chunk.cz;
+      run_start = i;
+      const float x0 = static_cast<float>(run_cx * kChunkSizeX);
+      const float z0 = static_cast<float>(run_cz * kChunkSizeZ);
+      const float rmin[3] = {x0, -static_cast<float>(kChunkSizeY),
+                             -(z0 + static_cast<float>(kChunkSizeZ))};
+      const float rmax[3] = {x0 + static_cast<float>(kChunkSizeX), 0.0f,
+                             -z0};
+      visibility_[i].in_frustum = culling::aabb_visible(frustum, rmin, rmax);
+    } else {
+      visibility_[i].in_frustum = visibility_[run_start].in_frustum;
+    }
+    visibility_[i].run = run_start;
+  }
 }
 
 void draw_world(const VoxelRenderer& renderer,
@@ -411,23 +446,7 @@ void draw_world(const VoxelRenderer& renderer,
       camera.near_z, camera.far_z);
   // Compute frustum visibility once per chunk, not once per material mesh.
   // A chunk may own several tile meshes, all sharing the same AABB test.
-  std::array<bool, kWorldChunksX * kWorldChunksZ> chunk_in_frustum{};
-  for (int cz = 0; cz < kWorldChunksZ; ++cz) {
-    for (int cx = 0; cx < kWorldChunksX; ++cx) {
-      const float x0 = static_cast<float>(cx * kChunkSizeX);
-      const float z0 = static_cast<float>(cz * kChunkSizeZ);
-      const float rmin[3] = {x0, -static_cast<float>(kChunkSizeY),
-                             -(z0 + static_cast<float>(kChunkSizeZ))};
-      const float rmax[3] = {x0 + static_cast<float>(kChunkSizeX), 0.0f, -z0};
-      const std::size_t index =
-          static_cast<std::size_t>(cz * kWorldChunksX + cx);
-      chunk_in_frustum[index] = culling::aabb_visible(fr, rmin, rmax);
-    }
-  }
-
-  // Counts chunks that actually submit geometry, distinct from the cached
-  // visibility result (an entirely occluded/empty chunk submits no draw).
-  std::array<bool, kWorldChunksX * kWorldChunksZ> visible_chunks{};
+  renderer.refresh_frustum(fr);
 
   if (counters != nullptr) {
     counters->draw_calls = 0;
@@ -437,23 +456,26 @@ void draw_world(const VoxelRenderer& renderer,
         renderer.chunk_meshes().size());
   }
 
-  const auto chunk_visible = [&](const VoxelRenderer::ChunkMesh& chunk) {
-    const std::size_t index =
-        static_cast<std::size_t>(chunk.cz * kWorldChunksX + chunk.cx);
-    return chunk_in_frustum[index];
+  const std::vector<VoxelRenderer::FrameVisibility>& visibility =
+      renderer.frame_visibility();
+  std::vector<bool>& counted = renderer.counted_scratch();
+
+  const auto chunk_visible = [&](std::size_t index) {
+    return visibility[index].in_frustum;
   };
 
-  const auto draw_chunk = [&](const VoxelRenderer::ChunkMesh& chunk, bool foliage) {
+  const auto draw_chunk = [&](const VoxelRenderer::ChunkMesh& chunk,
+                              std::size_t index, bool foliage) {
     if (chunk.index_count == 0) {
       return;
     }
     if (counters != nullptr) {
       ++counters->draw_calls;
       counters->triangles += chunk.index_count / 3;
-      const std::size_t index =
-          static_cast<std::size_t>(chunk.cz * kWorldChunksX + chunk.cx);
-      if (!visible_chunks[index]) {
-        visible_chunks[index] = true;
+      // One count per chunk, across both draw passes.
+      const std::size_t run = visibility[index].run;
+      if (!counted[run]) {
+        counted[run] = true;
         ++counters->chunk_vis;
       }
     }
@@ -476,24 +498,29 @@ void draw_world(const VoxelRenderer& renderer,
     ws::ui::r3d::draw_mesh(chunk.mesh, identity, material);
   };
 
+  const std::vector<VoxelRenderer::ChunkMesh>& meshes =
+      renderer.chunk_meshes();
+
   // Pass 1: all opaque terrain, in its normal chunk order.
-  for (const VoxelRenderer::ChunkMesh& chunk : renderer.chunk_meshes()) {
+  for (std::size_t index = 0; index < meshes.size(); ++index) {
+    const VoxelRenderer::ChunkMesh& chunk = meshes[index];
     if (chunk.index_count != 0 && !is_alpha_tile(chunk.tile) &&
-        chunk_visible(chunk)) {
-      draw_chunk(chunk, false);
+        chunk_visible(index)) {
+      draw_chunk(chunk, index, false);
     }
   }
 
   // Pass 2: cut-out materials, far-to-near by chunk center. At most two
-  // alpha tile meshes (leaves and glass/ice) can belong to each chunk.
-  constexpr std::size_t kMaxAlphaMeshes =
-      2u * static_cast<std::size_t>(kWorldChunksX * kWorldChunksZ);
-  std::array<const VoxelRenderer::ChunkMesh*, kMaxAlphaMeshes> alpha_meshes{};
-  std::size_t alpha_count = 0;
-  for (const VoxelRenderer::ChunkMesh& chunk : renderer.chunk_meshes()) {
+  // alpha tile meshes (leaves and glass/ice) can belong to each chunk,
+  // but the loaded set has no fixed size, so the bound is gone and the
+  // buffer's capacity is what survives between frames.
+  std::vector<VoxelRenderer::AlphaEntry>& alpha = renderer.alpha_scratch();
+  alpha.clear();
+  for (std::size_t index = 0; index < meshes.size(); ++index) {
+    const VoxelRenderer::ChunkMesh& chunk = meshes[index];
     if (chunk.index_count != 0 && is_alpha_tile(chunk.tile) &&
-        chunk_visible(chunk) && alpha_count < alpha_meshes.size()) {
-      alpha_meshes[alpha_count++] = &chunk;
+        chunk_visible(index)) {
+      alpha.push_back(VoxelRenderer::AlphaEntry{&chunk, index});
     }
   }
   const auto distance_sq = [&](const VoxelRenderer::ChunkMesh* chunk) {
@@ -504,13 +531,13 @@ void draw_world(const VoxelRenderer& renderer,
                      0.5f * static_cast<float>(kChunkSizeZ) - camera.eye[2];
     return dx * dx + dy * dy + dz * dz;
   };
-  std::sort(alpha_meshes.begin(),
-            alpha_meshes.begin() + static_cast<std::ptrdiff_t>(alpha_count),
-            [&](const VoxelRenderer::ChunkMesh* a, const VoxelRenderer::ChunkMesh* b) {
-              return distance_sq(a) > distance_sq(b);
+  std::sort(alpha.begin(), alpha.end(),
+            [&](const VoxelRenderer::AlphaEntry& a,
+                const VoxelRenderer::AlphaEntry& b) {
+              return distance_sq(a.mesh) > distance_sq(b.mesh);
             });
-  for (std::size_t i = 0; i < alpha_count; ++i) {
-    draw_chunk(*alpha_meshes[i], true);
+  for (const VoxelRenderer::AlphaEntry& entry : alpha) {
+    draw_chunk(*entry.mesh, entry.index, true);
   }
 }
 

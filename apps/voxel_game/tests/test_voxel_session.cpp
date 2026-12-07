@@ -73,9 +73,9 @@ TEST_CASE("session: spawn lands the player on solid ground") {
   session.spawn();
   const auto p = session.player().position();
   CHECK(p.x >= 0.0f);
-  CHECK(p.x <= static_cast<float>(voxel::kWorldSizeX));
+  CHECK(p.x <= static_cast<float>(voxel::kSeedSizeX));
   CHECK(p.z >= 0.0f);
-  CHECK(p.z <= static_cast<float>(voxel::kWorldSizeZ));
+  CHECK(p.z <= static_cast<float>(voxel::kSeedSizeZ));
   // Standing: the cell under the feet is solid, the body cells are not.
   const int bx = static_cast<int>(p.x);
   const int by = static_cast<int>(std::floor(p.y - session.player().tuning_half_height())) - 1;
@@ -461,8 +461,8 @@ TEST_CASE("session: state machine + session wiring is replay-safe") {
   Session b;
   run_script(a);
   run_script(b);
-  for (int x = 0; x < voxel::kWorldSizeX; x += 7) {
-    for (int z = 0; z < voxel::kWorldSizeZ; z += 7) {
+  for (int x = 0; x < voxel::kSeedSizeX; x += 7) {
+    for (int z = 0; z < voxel::kSeedSizeZ; z += 7) {
       for (int y = 0; y < voxel::kChunkSizeY; y += 5) {
         CHECK(a.world().block_at(x, y, z) == b.world().block_at(x, y, z));
       }

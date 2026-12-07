@@ -8,5 +8,6 @@ target_link_libraries(ws_world INTERFACE ws::core)
 ws_add_test(world SOURCES
   tests/test_coords.cpp
   tests/test_chunk_state.cpp
+  tests/test_chunk_directory.cpp
   tests/test_chunked_grid3d.cpp
   LINK ws::world)

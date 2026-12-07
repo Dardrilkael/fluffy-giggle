@@ -328,8 +328,10 @@ CMakeLists only wire ws libraries together.
 `apps/voxel_game/src/terrain_import.cpp` is the game-owned adapter between
 `ws::rgba_terrain_core` generic voxel/material/biome IDs and the game's
 `Block` and `Biome` enums. Do not move this mapping into the reusable
-terrain library. The game world is 256x256x64 (16x16 chunks) to preserve the
-current 256x256 source map without resampling.
+terrain library. The terrain source is a 256x256 map, which the loader
+maps one to one onto a 256x256 SEED REGION of a world that has no fixed
+extent - the world is the set of loaded chunks (T2.2's
+`ws::world::ChunkDirectory`), so this is map policy, not a world size.
 
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. The menu can load the saved PNG + metadata as a preview,

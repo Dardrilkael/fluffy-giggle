@@ -34,8 +34,8 @@ TEST_CASE("mining: wooden pickaxe on stone completes and drops cobblestone") {
 
   // Find a stone cell.
   int sx = -1, sy = -1, sz = -1;
-  for (int x = 0; x < kWorldSizeX && sx < 0; ++x) {
-    for (int z = 0; z < kWorldSizeZ && sx < 0; ++z) {
+  for (int x = 0; x < kSeedSizeX && sx < 0; ++x) {
+    for (int z = 0; z < kSeedSizeZ && sx < 0; ++z) {
       const int surface = world.surface_height(x, z);
       for (int y = surface - 3; y >= 0 && sx < 0; --y) {
         if (world.block_at(x, y, z) == Block::stone) {

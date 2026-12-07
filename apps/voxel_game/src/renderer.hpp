@@ -28,6 +28,7 @@
 
 #include "async_mesher.hpp"
 #include "crack_atlas.hpp"
+#include "frustum.hpp"
 #include "perf.hpp"
 #include "player.hpp"
 #include "texture_atlas.hpp"
@@ -104,7 +105,11 @@ class VoxelRenderer {
   // Updates the world-space X/Z origin used to prioritize queued mesh jobs.
   // The CPU mesher reads it under its queue mutex; no jobs need re-enqueueing.
   void set_priority_origin(float x, float z);
-  void process_completed(std::size_t max_jobs = 2,
+  // Drains up to `max_jobs` finished CPU meshes into GPU meshes. The world
+  // supplies the loaded set to poll: the renderer no longer owns a slot
+  // grid over a fixed extent, so it asks each LOADED chunk whether the
+  // mesher has an answer for it (in the directory's deterministic order).
+  void process_completed(const World& world, std::size_t max_jobs = 2,
                          perf::FrameTimings* timings = nullptr);
   void rebuild_all(const World& world,
                    perf::FrameTimings* timings = nullptr);
@@ -130,11 +135,41 @@ class VoxelRenderer {
     return chunk_meshes_;
   }
 
+  // --- draw_world's per-frame scratch -----------------------------------
+  // The fixed world addressed a chunk by a slot index into a fixed array;
+  // a sparse loaded set has no such index, so each mesh carries its own
+  // chunk's answer instead. A chunk's tile meshes stay in one contiguous
+  // run (an upload replaces the run in place), so one AABB test still
+  // covers them all and `run` identifies the chunk. Capacity is retained
+  // between frames. The members are mutable because draw_world works on
+  // a const renderer and these are the frame's answers, not state.
+  struct FrameVisibility {
+    bool in_frustum = false;
+    std::size_t run = 0;
+  };
+  // Rebuilds the visibility scratch from this frame's frustum.
+  void refresh_frustum(const culling::Frustum& frustum) const;
+  [[nodiscard]] const std::vector<FrameVisibility>& frame_visibility()
+      const noexcept {
+    return visibility_;
+  }
+  // One "already counted" bit per chunk run (the old fixed array's job),
+  // cleared by refresh_frustum.
+  [[nodiscard]] std::vector<bool>& counted_scratch() const noexcept {
+    return counted_;
+  }
+  // Retained alpha-pass buffer. Its old bound was two meshes per chunk
+  // times a fixed chunk count; the loaded set is unbounded, so the bound
+  // goes and the capacity stays.
+  struct AlphaEntry { const ChunkMesh* mesh; std::size_t index; };
+  [[nodiscard]] std::vector<AlphaEntry>& alpha_scratch() const noexcept {
+    return alpha_scratch_;
+  }
+
  private:
-  static constexpr std::size_t kChunkCount = static_cast<std::size_t>(kWorldChunksX*kWorldChunksZ);
   void upload_result(int cx, int cz, const std::vector<CpuMeshData>& tiles,
                      perf::FrameTimings* timings = nullptr);
-  [[nodiscard]] static constexpr std::size_t chunk_slot(int cx,int cz) { return static_cast<std::size_t>(cz*kWorldChunksX+cx); }
+
   std::vector<ChunkMesh> chunk_meshes_;
   // CPU worker output stays reusable across completed jobs.
   std::vector<CpuMeshData> cpu_mesh_scratch_;
@@ -142,8 +177,12 @@ class VoxelRenderer {
   ws::ui::r3d::MeshData upload_scratch_;
   // Atomic replacement staging; capacity is retained between chunk uploads.
   std::vector<ChunkMesh> replacement_scratch_;
-  std::size_t upload_cursor_=0;
   AsyncChunkMesher async_mesher_;
+  // Per-frame draw scratch (see the accessors above). Mutable: the frame's
+  // culling answers are recomputed per frame, not renderer state.
+  mutable std::vector<FrameVisibility> visibility_;
+  mutable std::vector<bool> counted_;
+  mutable std::vector<AlphaEntry> alpha_scratch_;
   ws::ui::r3d::Mesh crack_overlay_mesh_{};
   std::array<ws::ui::r2d::Texture, crack_atlas::kStageCount>
       crack_overlay_textures_{};

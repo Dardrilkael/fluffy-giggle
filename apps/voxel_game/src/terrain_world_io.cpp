@@ -320,8 +320,12 @@ void generate_png_map(const MapFiles& files, std::uint32_t seed) {
     throw std::invalid_argument("terrain output paths must not be empty");
   }
 
-  const auto width = static_cast<std::size_t>(kWorldSizeX);
-  const auto depth = static_cast<std::size_t>(kWorldSizeZ);
+  // The data-map's extent: the loader maps the RGBA/sampler region one
+  // to one onto the seed region (kSeedChunksX*16 by kSeedChunksZ*16), so
+  // no source column is lost to resampling. This is map policy, NOT a
+  // world extent - the world itself has none (see world.hpp).
+  const auto width = static_cast<std::size_t>(kSeedSizeX);
+  const auto depth = static_cast<std::size_t>(kSeedSizeZ);
   auto plan = terrain_world_profile::make_world_plan(
       static_cast<std::int64_t>(width), static_cast<std::int64_t>(depth), seed);
 
@@ -496,8 +500,12 @@ TerrainImportReport import_png_map(
     World& world, const MapFiles& files) {
   const auto metadata =
       ws::rgba_terrain_core::load_metadata(files.metadata.string());
-  const auto width = static_cast<std::size_t>(kWorldSizeX);
-  const auto depth = static_cast<std::size_t>(kWorldSizeZ);
+  // The data-map's extent: the loader maps the RGBA/sampler region one
+  // to one onto the seed region (kSeedChunksX*16 by kSeedChunksZ*16), so
+  // no source column is lost to resampling. This is map policy, NOT a
+  // world extent - the world itself has none (see world.hpp).
+  const auto width = static_cast<std::size_t>(kSeedSizeX);
+  const auto depth = static_cast<std::size_t>(kSeedSizeZ);
 
   // New worlds are reconstructed from the typed environmental maps. The
   // RGBA v2 PNG remains a compatibility fallback for older saved worlds.

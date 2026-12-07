@@ -13,8 +13,8 @@ namespace {
 
 ws::rgba_terrain_core::VoxelVolume make_empty_game_volume() {
   ws::rgba_terrain_core::VoxelVolume volume;
-  volume.width = voxel::kWorldSizeX;
-  volume.depth = voxel::kWorldSizeZ;
+  volume.width = voxel::kSeedSizeX;
+  volume.depth = voxel::kSeedSizeZ;
   volume.height = voxel::kChunkSizeY;
   volume.voxels.resize(volume.width * volume.depth * volume.height);
   for (auto& v : volume.voxels) {

@@ -25,9 +25,16 @@ Header-only. INTERFACE target, no `.cpp` files.
 - `chunk_state.hpp` - `DirtyFlag` + `ChunkState` (revision, dirty flags).
   The revision answers "did the content move underneath a job that read
   it?"; the flags answer "which pass still has to run?".
+- `chunk_directory.hpp` - `ChunkDirectory<ChunkT>`, the sparse
+  address -> chunk map the streaming world actually loads from, with
+  `load` / `find` / `unload` / `clear` / `for_each` / `bounds` and the
+  z-major `ChunkAddressLess` that pins its iteration order. This is the
+  shape that replaced the fixed volume; the voxel app's `World` is a
+  `ChunkDirectory` plus its own block/column payload.
 - `chunked_grid3d.hpp` - `ChunkedGrid3D`, the fixed-dimension chunk-major
-  volume. Moved here from `ws::gameplay` in T2.1 as-is; it is what the
-  current fixed 256x256 world still uses.
+  volume. Moved here from `ws::gameplay` in T2.1 as-is; it is now
+  superseded by `chunk_directory.hpp` for the voxel app, and stays only
+  until the `ws::gameplay` alias's removal release (see Rules).
 
 ## Rules
 
@@ -35,13 +42,23 @@ Header-only. INTERFACE target, no `.cpp` files.
   format, no renderer concept. If a change needs one of those it belongs
   in the consumer, not here.
 - **Headless and pure.** Only `<cstdint>`, `<cstddef>`, `<span>`,
-  `<vector>` and `ws/core`'s assert/result surface if needed. No I/O, no
-  threads, no GPU, no time. Every function is either `constexpr` or a
-  plain value operation so the tests need no harness.
+  `<vector>`, `<map>` and `ws/core`'s assert/result surface if needed.
+  No I/O, no threads, no GPU, no time. Every function is either
+  `constexpr` or a plain value operation so the tests need no harness.
 - **Negative coordinates are the design case.** Any new addressing helper
   rounds toward negative infinity. The fixed world's bounds checks hide
   the difference; a streaming world does not, and a helper that is wrong
   by one chunk at x = -1 is wrong exactly where the player can walk.
+- **A directory lookup never mutates.** `find` returns nullptr for an
+  unloaded chunk; only `load` creates one, and only a caller that has
+  decided the chunk should exist calls it. A probe that materialized a
+  chunk would leak it - nothing would ever free a chunk a stray read
+  conjured.
+- **Iteration order is deterministic.** `ChunkDirectory` uses an ordered
+  map (z-major) so `for_each` is reproducible run to run; the consumers
+  walk the loaded set to build meshes, and a hash map's unspecified order
+  would make the same build produce a different draw sequence. Do not
+  swap it for `unordered_map` for a constant factor.
 - **The revision/dirty split is deliberate.** Do not collapse them into
   one counter. A chunk edited twice before the mesher runs owes one mesh,
   not two, and only the first edit moves the revision - that is what lets
@@ -63,5 +80,9 @@ no GPU, no worker threads:
   owns `DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN` for the target.
 - `test_chunk_state.cpp` - revision bump once per NEW dirty flag, none
   on re-mark or on clear.
+- `test_chunk_directory.cpp` - load-once/find-never-creates, unload
+  destroys the payload (counted, not just forgotten), reference
+  stability across growth, the pinned z-major walk, a sign-mixed bounds
+  box that narrows on unload, and the empty directory's default box.
 - `test_chunked_grid3d.cpp` - the moved storage suite (chunk seams,
   out-of-range refusal, chunk spans aliasing the same cells).

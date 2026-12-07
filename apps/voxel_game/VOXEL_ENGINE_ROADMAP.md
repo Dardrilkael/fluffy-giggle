@@ -132,7 +132,12 @@ Dirt/grass/wood/planks are hand-harvestable but faster with the right tool.
 
 - [x] Move generic chunk storage from `ws::gameplay` to `ws::world`.
 - [x] Separate world/chunk coordinates from fixed world dimensions.
-- [ ] Sparse directory of loaded chunks; dense contiguous storage per chunk.
+- [x] Sparse directory of loaded chunks; dense contiguous storage per chunk.
+  (`ws::world::ChunkDirectory<Chunk>`; a read never materializes a chunk,
+  a write refuses an unloaded one, the seed region is a loader choice and
+  not an extent, and negative world coordinates resolve to negative
+  chunks. The removed `kWorldSizeX/Z`, `kChunkCount` and `chunk_slot()` are
+  not coming back.)
 - [ ] Explicit states: absent, requested, generating, resident, dirty,
   meshing, ready-to-upload, saving and evictable.
 - [ ] Add vertical chunking only when world-height/streaming requirements justify it.

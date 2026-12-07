@@ -82,8 +82,8 @@ TEST_CASE("worldgen: deterministic per seed, distinct across seeds") {
   voxel::World b = make_world();
   // Same seed -> identical block tables at a sample of columns.
   bool identical = true;
-  for (int x = 0; x < voxel::kWorldSizeX; x += 7) {
-    for (int z = 0; z < voxel::kWorldSizeZ; z += 5) {
+  for (int x = 0; x < voxel::kSeedSizeX; x += 7) {
+    for (int z = 0; z < voxel::kSeedSizeZ; z += 5) {
       for (int y = 0; y < voxel::kChunkSizeY; y += 3) {
         if (a.block_at(x, y, z) != b.block_at(x, y, z)) {
           identical = false;
@@ -98,8 +98,8 @@ TEST_CASE("worldgen: deterministic per seed, distinct across seeds") {
   voxel::World c;
   c.generate(0x1234u);
   bool any_differs = false;
-  for (int x = 0; x < voxel::kWorldSizeX && !any_differs; x += 3) {
-    for (int z = 0; z < voxel::kWorldSizeZ && !any_differs; z += 3) {
+  for (int x = 0; x < voxel::kSeedSizeX && !any_differs; x += 3) {
+    for (int z = 0; z < voxel::kSeedSizeZ && !any_differs; z += 3) {
       for (int y = 0; y < 30 && !any_differs; y += 2) {
         if (a.block_at(x, y, z) != c.block_at(x, y, z)) {
           any_differs = true;
@@ -115,8 +115,8 @@ TEST_CASE("worldgen: the column spell - stone deep, dirt under the top") {
   int grass_columns = 0;
   int sand_columns = 0;
   int stone_deep = 0;
-  for (int x = 0; x < voxel::kWorldSizeX; x += 5) {
-    for (int z = 0; z < voxel::kWorldSizeZ; z += 5) {
+  for (int x = 0; x < voxel::kSeedSizeX; x += 5) {
+    for (int z = 0; z < voxel::kSeedSizeZ; z += 5) {
       const int surface = world.surface_height(x, z);
       REQUIRE(surface >= 0);
       const voxel::Block top = world.block_at(x, surface, z);
@@ -188,7 +188,7 @@ TEST_CASE("raycast: the place cell is hit + normal, one up") {
   int z = 40;
   int surface = world.surface_height(x, z);
   int radius = 0;
-  const int max_radius = voxel::kWorldSizeX + voxel::kWorldSizeZ;
+  const int max_radius = voxel::kSeedSizeX + voxel::kSeedSizeZ;
   while (radius < max_radius &&
          (surface < 0 ||
           world.block_at(x, surface + 1, z) == voxel::Block::water)) {
@@ -201,8 +201,8 @@ TEST_CASE("raycast: the place cell is hit + normal, one up") {
         if (ring != radius) continue;  // the ring edge only
         const int nx = 40 + dx;
         const int nz = 40 + dz;
-        if (nx < 0 || nx >= voxel::kWorldSizeX || nz < 0 ||
-            nz >= voxel::kWorldSizeZ) {
+        if (nx < 0 || nx >= voxel::kSeedSizeX || nz < 0 ||
+            nz >= voxel::kSeedSizeZ) {
           continue;
         }
         const int ns = world.surface_height(nx, nz);
@@ -345,8 +345,8 @@ TEST_CASE("worldgen: water sits only at or below its level") {
   const voxel::World world = make_world();
   // The water level constant (world.cpp's kWaterLevel = 12).
   constexpr int kWaterLevel = 12;
-  for (int x = 0; x < voxel::kWorldSizeX; x += 11) {
-    for (int z = 0; z < voxel::kWorldSizeZ; z += 11) {
+  for (int x = 0; x < voxel::kSeedSizeX; x += 11) {
+    for (int z = 0; z < voxel::kSeedSizeZ; z += 11) {
       for (int y = kWaterLevel + 1; y < voxel::kChunkSizeY; ++y) {
         CHECK(world.block_at(x, y, z) != voxel::Block::water);
       }
@@ -355,8 +355,8 @@ TEST_CASE("worldgen: water sits only at or below its level") {
   // And somewhere in the world there IS water (the level is chosen so
   // lakes exist).
   bool any_water = false;
-  for (int x = 0; x < voxel::kWorldSizeX && !any_water; x += 3) {
-    for (int z = 0; z < voxel::kWorldSizeZ && !any_water; z += 3) {
+  for (int x = 0; x < voxel::kSeedSizeX && !any_water; x += 3) {
+    for (int z = 0; z < voxel::kSeedSizeZ && !any_water; z += 3) {
       for (int y = 0; y <= kWaterLevel && !any_water; ++y) {
         if (world.block_at(x, y, z) == voxel::Block::water) {
           any_water = true;
@@ -378,8 +378,8 @@ TEST_CASE("shell: is_exposed is the solid-with-an-open-face oracle") {
                           {-1, 0, 0}, {0, 0, 1},  {0, 0, -1}};
   int checked = 0;
   int exposed_cells = 0;
-  for (int x = 0; x < voxel::kWorldSizeX; x += 3) {
-    for (int z = 0; z < voxel::kWorldSizeZ; z += 3) {
+  for (int x = 0; x < voxel::kSeedSizeX; x += 3) {
+    for (int z = 0; z < voxel::kSeedSizeZ; z += 3) {
       const int top = world.surface_height(x, z);
       REQUIRE(top >= 0);
       for (int y = 0; y <= top + 1; ++y) {
@@ -389,8 +389,8 @@ TEST_CASE("shell: is_exposed is the solid-with-an-open-face oracle") {
             const int nx = x + d[0];
             const int ny = y + d[1];
             const int nz = z + d[2];
-            if (nx < 0 || nx >= voxel::kWorldSizeX || nz < 0 ||
-                nz >= voxel::kWorldSizeZ || ny < 0 ||
+            if (nx < 0 || nx >= voxel::kSeedSizeX || nz < 0 ||
+                nz >= voxel::kSeedSizeZ || ny < 0 ||
                 ny >= voxel::kChunkSizeY) {
               continue;  // the void reads solid
             }
@@ -552,8 +552,8 @@ TEST_CASE("culling: sampled chunk AABBs are never rejected when a sample is insi
   // The support-vertex AABB test is conservative at frustum corners, so
   // the key chunk invariant is no false negatives against dense samples.
   int sampled_visible_chunks = 0;
-  for (int cz = 0; cz < voxel::kWorldChunksZ; ++cz) {
-    for (int cx = 0; cx < voxel::kWorldChunksX; ++cx) {
+  for (int cz = 0; cz < voxel::kSeedChunksZ; ++cz) {
+    for (int cx = 0; cx < voxel::kSeedChunksX; ++cx) {
       const float lo[3] = {
           static_cast<float>(cx * voxel::kChunkSizeX),
           -static_cast<float>(voxel::kChunkSizeY),
@@ -1103,8 +1103,8 @@ TEST_CASE("worldgen: climate fields create distinct plains, desert and mountain 
   int grass = 0;
   int sand = 0;
   int exposed_stone = 0;
-  for (int x = 0; x < voxel::kWorldSizeX; ++x) {
-    for (int z = 0; z < voxel::kWorldSizeZ; ++z) {
+  for (int x = 0; x < voxel::kSeedSizeX; ++x) {
+    for (int z = 0; z < voxel::kSeedSizeZ; ++z) {
       const int y = world.surface_height(x, z);
       if (y < 0) continue;
       const auto top = world.block_at(x, y, z);
@@ -1122,8 +1122,8 @@ TEST_CASE("worldgen: lakes and river channels reach the water plane") {
   const voxel::World world = make_world();
   int water_cells = 0;
   int exposed_water_tops = 0;
-  for (int x = 0; x < voxel::kWorldSizeX; ++x) {
-    for (int z = 0; z < voxel::kWorldSizeZ; ++z) {
+  for (int x = 0; x < voxel::kSeedSizeX; ++x) {
+    for (int z = 0; z < voxel::kSeedSizeZ; ++z) {
       for (int y = 0; y < voxel::kChunkSizeY - 1; ++y) {
         if (world.block_at(x, y, z) != voxel::Block::water) continue;
         ++water_cells;
@@ -1140,8 +1140,8 @@ TEST_CASE("worldgen: lakes and river channels reach the water plane") {
 TEST_CASE("worldgen: 3D caves carve connected underground air pockets") {
   const voxel::World world = make_world();
   int underground_air = 0;
-  for (int x = 1; x < voxel::kWorldSizeX - 1; ++x) {
-    for (int z = 1; z < voxel::kWorldSizeZ - 1; ++z) {
+  for (int x = 1; x < voxel::kSeedSizeX - 1; ++x) {
+    for (int z = 1; z < voxel::kSeedSizeZ - 1; ++z) {
       const int surface = world.surface_height(x, z);
       for (int y = 4; y < surface - 4; ++y) {
         underground_air += world.block_at(x, y, z) == voxel::Block::air;
@@ -1154,8 +1154,8 @@ TEST_CASE("worldgen: 3D caves carve connected underground air pockets") {
 TEST_CASE("worldgen: ore veins form neighboring deposits") {
   const voxel::World world = make_world();
   int adjacent_ore_pairs = 0;
-  for (int x = 1; x < voxel::kWorldSizeX - 1; ++x) {
-    for (int z = 1; z < voxel::kWorldSizeZ - 1; ++z) {
+  for (int x = 1; x < voxel::kSeedSizeX - 1; ++x) {
+    for (int z = 1; z < voxel::kSeedSizeZ - 1; ++z) {
       for (int y = 4; y < 23; ++y) {
         const auto block = world.block_at(x, y, z);
         if (block != voxel::Block::coal_ore &&
@@ -1173,8 +1173,8 @@ TEST_CASE("worldgen: ore veins form neighboring deposits") {
 TEST_CASE("worldgen: ores and leaves use the expanded block palette") {
   const voxel::World world = make_world();
   int coal = 0, iron = 0, leaves = 0;
-  for (int x = 0; x < voxel::kWorldSizeX; ++x)
-    for (int z = 0; z < voxel::kWorldSizeZ; ++z)
+  for (int x = 0; x < voxel::kSeedSizeX; ++x)
+    for (int z = 0; z < voxel::kSeedSizeZ; ++z)
       for (int y = 0; y < voxel::kChunkSizeY; ++y) {
         const auto b = world.block_at(x,y,z);
         coal += b == voxel::Block::coal_ore;
@@ -1260,8 +1260,8 @@ TEST_CASE("culling: independent frustum oracle covers multiple camera poses") {
     int accepted_chunks = 0;
     int rejected_chunks = 0;
 
-    for (int cz = 0; cz < voxel::kWorldChunksZ; ++cz) {
-      for (int cx = 0; cx < voxel::kWorldChunksX; ++cx) {
+    for (int cz = 0; cz < voxel::kSeedChunksZ; ++cz) {
+      for (int cx = 0; cx < voxel::kSeedChunksX; ++cx) {
         const float lo[3] = {
             static_cast<float>(cx * voxel::kChunkSizeX),
             -static_cast<float>(voxel::kChunkSizeY),
@@ -1481,7 +1481,7 @@ TEST_CASE("meshing: CPU chunk geometry has valid indices and finite attributes")
     }
   }
   CHECK(world.build_chunk_meshes(-1, 4).empty());
-  CHECK(world.build_chunk_meshes(4, voxel::kWorldChunksZ).empty());
+  CHECK(world.build_chunk_meshes(4, voxel::kSeedChunksZ).empty());
 }
 
 TEST_CASE("meshing: immutable worker snapshots match live-world output") {
@@ -1642,9 +1642,9 @@ TEST_CASE("worldgen: tree crowns extend across chunk boundaries") {
 
   bool found_cross_chunk_crown = false;
   const auto check_x_seams = [&] {
-    for (int seam = voxel::kChunkSizeX; seam < voxel::kWorldSizeX;
+    for (int seam = voxel::kChunkSizeX; seam < voxel::kSeedSizeX;
          seam += voxel::kChunkSizeX) {
-      for (int z = 1; z < voxel::kWorldSizeZ - 1; ++z) {
+      for (int z = 1; z < voxel::kSeedSizeZ - 1; ++z) {
         for (int y = 2; y < voxel::kChunkSizeY - 3; ++y) {
           const auto is_trunk_base = [&](int x) {
             return world.block_at(x, y, z) == voxel::Block::wood &&
@@ -1666,9 +1666,9 @@ TEST_CASE("worldgen: tree crowns extend across chunk boundaries") {
     return false;
   };
   const auto check_z_seams = [&] {
-    for (int seam = voxel::kChunkSizeZ; seam < voxel::kWorldSizeZ;
+    for (int seam = voxel::kChunkSizeZ; seam < voxel::kSeedSizeZ;
          seam += voxel::kChunkSizeZ) {
-      for (int x = 1; x < voxel::kWorldSizeX - 1; ++x) {
+      for (int x = 1; x < voxel::kSeedSizeX - 1; ++x) {
         for (int y = 2; y < voxel::kChunkSizeY - 3; ++y) {
           const auto is_trunk_base = [&](int z) {
             return world.block_at(x, y, z) == voxel::Block::wood &&
@@ -1850,8 +1850,8 @@ TEST_CASE("async mesher: destruction safely joins pending workers") {
   world.generate(0xA51C2u);
   {
     voxel::AsyncChunkMesher mesher;
-    for (int cz = 0; cz < voxel::kWorldChunksZ; ++cz)
-      for (int cx = 0; cx < voxel::kWorldChunksX; ++cx)
+    for (int cz = 0; cz < voxel::kSeedChunksZ; ++cz)
+      for (int cx = 0; cx < voxel::kSeedChunksX; ++cx)
         mesher.request(world, cx, cz);
     CHECK(mesher.stats().queued <= voxel::AsyncChunkMesher::kQueueCapacity);
   }

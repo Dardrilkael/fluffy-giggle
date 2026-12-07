@@ -19,8 +19,11 @@ Session::Session() {
 }
 
 void Session::spawn() {
-  const int origin_x = kWorldSizeX / 2;
-  const int origin_z = kWorldSizeZ / 2;
+  // Spawn at the seed region's centre. The region is a LOADER choice, not
+  // a world extent, so the probe below asks the world's loaded set rather
+  // than a bounds test that no longer exists.
+  const int origin_x = kSeedSizeX / 2;
+  const int origin_z = kSeedSizeZ / 2;
   int spawn_x = -1;
   int spawn_z = -1;
   int surface = -1;
@@ -28,8 +31,9 @@ void Session::spawn() {
   // Search outward in deterministic square rings. Water is walk-through
   // in this game but has no swimming yet, so prefer the nearest dry column.
   const auto try_column = [&](int x, int z) {
-    if (x < 0 || x >= kWorldSizeX || z < 0 || z >= kWorldSizeZ) {
-      return false;
+    const auto cell = ws::world::block_of(x, 0, z, kChunkSizeX, kChunkSizeZ);
+    if (!world_.has_chunk(cell.chunk.x, cell.chunk.z)) {
+      return false;  // an unloaded column has no surface to stand on
     }
     const int candidate_surface = world_.surface_height(x, z);
     if (candidate_surface < 0 ||
@@ -43,7 +47,7 @@ void Session::spawn() {
     return true;
   };
 
-  const int max_radius = kWorldSizeX + kWorldSizeZ;
+  const int max_radius = kSeedSizeX + kSeedSizeZ;
   for (int radius = 0; radius < max_radius && spawn_x < 0; ++radius) {
     for (int dx = -radius; dx <= radius && spawn_x < 0; ++dx) {
       if (try_column(origin_x + dx, origin_z - radius)) break;
@@ -215,22 +219,27 @@ bool Session::overlaps_player_(int x, int y, int z) const {
 }
 
 void Session::note_edit_around(int x, int z) {
-  const int cx = x / kChunkSizeX;
-  const int cz = z / kChunkSizeZ;
+  // ws::world::block_of, not raw / and %: C++ truncates toward zero, so
+  // (-1) / 16 == 0 would attribute a block at world x = -1 to chunk 0 and
+  // rebuild the WRONG chunk's mesh (and x % 16 == -15 never matched a
+  // seam condition, so the neighbor would be missed entirely). The
+  // floor-division split puts it in chunk -1 at local 15, where it belongs.
+  const auto cell =
+      ws::world::block_of(x, 0, z, kChunkSizeX, kChunkSizeZ);
+  const int cx = cell.chunk.x;
+  const int cz = cell.chunk.z;
   edits_.push_back(ChunkEdit{cx, cz});
-  // If the block sits on a chunk boundary, rebuild the neighbor too.
-  if (x % kChunkSizeX == 0 && cx > 0) {
-    edits_.push_back(ChunkEdit{cx - 1, cz});
-  }
-  if (x % kChunkSizeX == kChunkSizeX - 1 && cx < kWorldChunksX - 1) {
-    edits_.push_back(ChunkEdit{cx + 1, cz});
-  }
-  if (z % kChunkSizeZ == 0 && cz > 0) {
-    edits_.push_back(ChunkEdit{cx, cz - 1});
-  }
-  if (z % kChunkSizeZ == kChunkSizeZ - 1 && cz < kWorldChunksZ - 1) {
-    edits_.push_back(ChunkEdit{cx, cz + 1});
-  }
+  // If the block sits on a chunk boundary, rebuild the neighbor too. The
+  // neighbor is queued by has_chunk rather than a fixed extent: a seam
+  // against an unloaded chunk owes no rebuild, and the neighbor's own
+  // load (T2.3) is what will mesh it.
+  const auto queue_neighbor = [&](int ncx, int ncz) {
+    if (world_.has_chunk(ncx, ncz)) edits_.push_back(ChunkEdit{ncx, ncz});
+  };
+  if (cell.x == 0) queue_neighbor(cx - 1, cz);
+  if (cell.x == kChunkSizeX - 1) queue_neighbor(cx + 1, cz);
+  if (cell.z == 0) queue_neighbor(cx, cz - 1);
+  if (cell.z == kChunkSizeZ - 1) queue_neighbor(cx, cz + 1);
 }
 
 }  // namespace voxel::session

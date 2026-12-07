@@ -37,6 +37,7 @@ endif()
 # (ws_add_test's LINK is SINGLE-value).
 ws_add_test(voxel_logic
   SOURCES src/world.cpp tests/test_voxel_logic.cpp
+          tests/test_world_directory.cpp
   LINK ws::ui
   DEPENDS ws::physics ws::audio ws::gameplay ws::world)
 if(TARGET test_voxel_logic)

@@ -1,12 +1,12 @@
 // CPU-only asynchronous chunk meshing. No renderer or GPU dependency.
 #pragma once
 
-#include <array>
 #include <condition_variable>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -19,9 +19,13 @@ namespace voxel {
 
 class AsyncChunkMesher {
  public:
-  static constexpr std::size_t kChunkCount =
-      static_cast<std::size_t>(kWorldChunksX * kWorldChunksZ);
-  static constexpr std::size_t kQueueCapacity = kChunkCount;
+  // The in-flight queue DEPTH, deliberately independent of the loaded set.
+  // A streaming world has no fixed chunk count, so a queue sized from one
+  // would size its memory from one too (and a fixed 16x16 region's depth
+  // would silently become a 256-world cap as the loaded set grows). This
+  // bounds how many chunks may be mid-mesh at once; coalescing keeps one
+  // pending job per chunk address.
+  static constexpr std::size_t kQueueCapacity = 256;
 
   struct Stats {
     std::size_t queued = 0;
@@ -53,12 +57,15 @@ class AsyncChunkMesher {
   }
 
   void request(const World& world, int cx, int cz) {
-    if (cx < 0 || cx >= kWorldChunksX || cz < 0 || cz >= kWorldChunksZ)
-      return;
+    // The old fixed extent's bounds check becomes the directory's
+    // membership test. An unloaded chunk has nothing to mesh - the mesher
+    // never materializes one, exactly like World's reads.
+    if (!world.has_chunk(cx, cz)) return;
     std::lock_guard<std::mutex> lock(mutex_);
-    const std::size_t slot = slot_of(cx, cz);
-    const std::uint64_t revision = ++revisions_[slot];
-    completed_[slot].ready = false;
+    const ws::world::ChunkCoord address{cx, cz};
+    const std::uint64_t revision = ++revisions_[address];
+    auto published = completed_.find(address);
+    if (published != completed_.end()) published->second.ready = false;
     Job job{world.snapshot_chunk(cx, cz, revision)};
 
     for (std::size_t i = 0; i < queue_count_; ++i) {
@@ -70,8 +77,9 @@ class AsyncChunkMesher {
       }
     }
 
-    // Capacity equals the total chunk count. Coalescing means a full queue
-    // already contains every chunk; retain the nearest jobs defensively.
+    // A full queue holds kQueueCapacity DISTINCT chunks, not the whole
+    // world, so eviction is now the ordinary case rather than a defensive
+    // branch: drop the farthest queued job and keep the near one.
     if (queue_count_ == kQueueCapacity) {
       std::size_t farthest = 0;
       float farthest_d2 = -1.0f;
@@ -94,13 +102,14 @@ class AsyncChunkMesher {
   bool take_completed(int cx, int cz, std::vector<CpuMeshData>& out,
                       float& mesh_ms, std::uint32_t& vertex_count,
                       std::uint32_t& index_count) {
-    if (cx < 0 || cx >= kWorldChunksX || cz < 0 || cz >= kWorldChunksZ)
-      return false;
     std::lock_guard<std::mutex> lock(mutex_);
-    const std::size_t slot = slot_of(cx, cz);
-    Result& result = completed_[slot];
+    const ws::world::ChunkCoord address{cx, cz};
+    auto found = completed_.find(address);
+    if (found == completed_.end()) return false;
+    Result& result = found->second;
     if (!result.ready) return false;
-    if (result.revision != revisions_[slot]) {
+    const auto revision = revisions_.find(address);
+    if (revision == revisions_.end() || result.revision != revision->second) {
       result.ready = false;
       ++stale_discarded_;
       return false;
@@ -117,7 +126,9 @@ class AsyncChunkMesher {
     std::lock_guard<std::mutex> lock(mutex_);
     Stats out;
     out.queued = queue_count_;
-    for (const Result& result : completed_) out.completed += result.ready;
+    for (const auto& entry : completed_) {
+      if (entry.second.ready) ++out.completed;
+    }
     out.coalesced = coalesced_;
     out.stale_discarded = stale_discarded_;
     return out;
@@ -134,9 +145,16 @@ class AsyncChunkMesher {
     std::vector<CpuMeshData> tiles;
   };
 
-  [[nodiscard]] static constexpr std::size_t slot_of(int cx, int cz) {
-    return static_cast<std::size_t>(cz * kWorldChunksX + cx);
-  }
+  // Address-keyed (not slot-indexed) bookkeeping: the revision a chunk's
+  // next build must match, and the last result it published. The ordered
+  // z-major map keeps the walk deterministic like the directory it
+  // mirrors. Entries accumulate per DISTINCT chunk ever meshed; T2.3
+  // (the chunk lifecycle) is where an unload reclaims them.
+  using RevisionBook = std::map<ws::world::ChunkCoord, std::uint64_t,
+                               ws::world::ChunkAddressLess>;
+  using ResultBook = std::map<ws::world::ChunkCoord, Result,
+                              ws::world::ChunkAddressLess>;
+
   [[nodiscard]] float distance_sq(int cx, int cz) const {
     const float dx = (static_cast<float>(cx) + 0.5f) * kChunkSizeX - origin_x_;
     const float dz = (static_cast<float>(cz) + 0.5f) * kChunkSizeZ - origin_z_;
@@ -164,13 +182,14 @@ class AsyncChunkMesher {
 
       Result result;
       result.revision = job.snapshot.revision;
-      const std::size_t slot = slot_of(job.snapshot.cx, job.snapshot.cz);
+      const ws::world::ChunkCoord address{job.snapshot.cx, job.snapshot.cz};
       // The consumer swaps its previous scratch buffers back into this
-      // result slot. Reclaim them before meshing so each chunk reuses its
+      // chunk's slot. Reclaim them before meshing so each chunk reuses its
       // own tile-vector capacities instead of allocating on every edit.
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        result.tiles.swap(completed_[slot].tiles);
+        auto published = completed_.find(address);
+        if (published != completed_.end()) result.tiles.swap(published->second.tiles);
       }
       const auto mesh_start = std::chrono::steady_clock::now();
       mesh_chunk_snapshot(job.snapshot, result.tiles);
@@ -182,19 +201,22 @@ class AsyncChunkMesher {
       }
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        Result& published = completed_[slot];
-        if (result.revision == revisions_[slot]) {
-          published.ready = true;
-          published.revision = result.revision;
-          published.mesh_ms = result.mesh_ms;
-          published.vertex_count = result.vertex_count;
-          published.index_count = result.index_count;
-          published.tiles.swap(result.tiles);
+        auto published = completed_.find(address);
+        if (published == completed_.end()) {
+          published = completed_.emplace(address, Result{}).first;
+        }
+        Result& slot = published->second;
+        if (result.revision == revisions_[address]) {
+          slot.ready = true;
+          slot.revision = result.revision;
+          slot.mesh_ms = result.mesh_ms;
+          slot.vertex_count = result.vertex_count;
+          slot.index_count = result.index_count;
+          slot.tiles.swap(result.tiles);
         } else {
-          // A newer request owns the next build for this slot. Return the
+          // A newer request owns the next build for this chunk. Return the
           // completed stale buffers to the slot so that build can reuse them.
-          if (!published.ready && published.tiles.empty())
-            published.tiles.swap(result.tiles);
+          if (!slot.ready && slot.tiles.empty()) slot.tiles.swap(result.tiles);
           ++stale_discarded_;
         }
       }
@@ -205,8 +227,8 @@ class AsyncChunkMesher {
   std::size_t queue_count_ = 0;
   float origin_x_ = 0.0f;
   float origin_z_ = 0.0f;
-  std::array<std::uint64_t, kChunkCount> revisions_{};
-  std::array<Result, kChunkCount> completed_{};
+  RevisionBook revisions_;
+  ResultBook completed_;
   std::uint64_t coalesced_ = 0;
   std::uint64_t stale_discarded_ = 0;
   mutable std::mutex mutex_;
