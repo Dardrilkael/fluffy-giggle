@@ -130,8 +130,8 @@ Dirt/grass/wood/planks are hand-harvestable but faster with the right tool.
 
 ### 5 — chunk lifecycle and streaming
 
-- [ ] Move generic chunk storage from `ws::gameplay` to `ws::world`.
-- [ ] Separate world/chunk coordinates from fixed world dimensions.
+- [x] Move generic chunk storage from `ws::gameplay` to `ws::world`.
+- [x] Separate world/chunk coordinates from fixed world dimensions.
 - [ ] Sparse directory of loaded chunks; dense contiguous storage per chunk.
 - [ ] Explicit states: absent, requested, generating, resident, dirty,
   meshing, ready-to-upload, saving and evictable.

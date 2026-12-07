@@ -38,7 +38,7 @@
 
 #include "voxel_mesh.hpp"
 
-#include <ws/gameplay/chunked_grid3d.hpp>
+#include <ws/world/chunked_grid3d.hpp>
 #include <ws/physics/3d/voxel_grid.hpp>
 
 namespace voxel {
@@ -140,7 +140,11 @@ inline constexpr int kWorldChunksZ = 16;
 inline constexpr int kWorldSizeX = kWorldChunksX * kChunkSizeX;
 inline constexpr int kWorldSizeZ = kWorldChunksZ * kChunkSizeZ;
 
-using BlockStorage = ws::gameplay::ChunkedGrid3D<
+// Chunk storage moved to ws::world in T2.1 (production plan phase 2):
+// the fixed 16x16 world still uses the same chunk-major volume, it just
+// belongs to the lib that owns world storage now. The streaming work in
+// phase 2 replaces this alias's backing type with a sparse directory.
+using BlockStorage = ws::world::ChunkedGrid3D<
     Block, kWorldChunksX, kWorldChunksZ,
     kChunkSizeX, kChunkSizeY, kChunkSizeZ>;
 

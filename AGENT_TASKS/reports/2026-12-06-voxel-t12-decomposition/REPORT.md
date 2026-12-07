@@ -96,3 +96,9 @@ This llvmpipe table is the software half of T1.4. The hardware half
 the 5 % rule needs) is recorded separately in
 `AGENT_TASKS/reports/2026-12-06-voxel-t14-frame-time-guard/REPORT.md`,
 which is where T1.4 was ticked in the production plan.
+
+Phase 2 follow-up: T2.1 (`AGENT_TASKS/reports/2026-12-06-voxel-t21-world-lib/REPORT.md`)
+moved the chunk storage this decomposition left in `ws::gameplay`
+(`ChunkedGrid3D`) into the new `ws::world` lib; `world.hpp:41` now includes
+`<ws/world/chunked_grid3d.hpp>`, and `ws::gameplay` keeps a one-release alias
+for the old spelling. Nothing in this report's numbers changes.

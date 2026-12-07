@@ -55,6 +55,12 @@ One line each - the per-tree CLAUDE.md files carry the detail:
   GLFW-free event types + the `InputFrame` snapshot (touch/mouse -> one
   pointer list). Pure CPU, core-only; ws::ui's platform TUs are the only
   writers of an InputFrame.
+- `libs/world` - the generic chunk-storage vocabulary (voxel plan phase 2):
+  chunk/block coordinates with floor-division helpers (so positions west of
+  x=0 land in the right chunk), chunk revisions and dirty flags for the
+  async passes, and the fixed-dimension `ChunkedGrid3D` volume moved out of
+  ws::gameplay in T2.1. Header-only, core-only, no gameplay knowledge - see
+  `libs/world/CLAUDE.md`.
 - `libs/gfx` - the Vulkan device layer promoted out of ui (stage 3b):
   loader/instance, surface-via-callback, device/queue selection, the VMA
   allocator, the swapchain and frame sync, and (phase C) the

@@ -109,6 +109,13 @@ if(ws_want_net)
   # pattern, unconditional).
   add_subdirectory(net)
 endif()
+if(ws_want_world)
+  # ws::world is the generic chunk-storage vocabulary (production plan
+  # phase 2, T2.1): coordinates that go negative, chunk revisions and
+  # dirty flags. Header-only, core-only, no gameplay knowledge - the
+  # chunk storage T2.2's sparse directory and the async passes build on.
+  add_subdirectory(world)
+endif()
 if(ws_want_gameplay)
   add_subdirectory(gameplay)
 endif()

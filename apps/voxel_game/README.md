@@ -207,8 +207,8 @@ next pass (drag-look).
 
 Note: the app appears in the configure automatically only when its whole
 lib set is configured (`ws_want_voxel_game`); a subset build that omits
-`ui`, `physics`, `audio`, `gameplay` or `rgba_terrain_core` silently skips
-the app (the repo's gating contract).
+`ui`, `physics`, `audio`, `gameplay`, `world` or `rgba_terrain_core` silently
+skips the app (the repo's gating contract).
 
 ## The architecture
 

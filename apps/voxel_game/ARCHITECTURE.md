@@ -40,7 +40,7 @@ active graphics device.
 |---|---|---|
 | Character movement | `ws::physics3d::CharacterController` | Direct C++ type, no wrapper object or virtual dispatch. Collision uses the existing zero-copy `VoxelGrid3D` view. |
 | Voxel traversal and swept collision | `ws::physics3d::VoxelGrid3D` | Existing function-pointer occupancy seam; no world copy and work stays local to the ray or swept bounds. |
-| Chunk storage | `ws::gameplay::ChunkedGrid3D` | One contiguous allocation, chunk spans, compile-time dimensions, direct cell indexing. |
+| Chunk storage | `ws::world::ChunkedGrid3D` | One contiguous allocation, chunk spans, compile-time dimensions, direct cell indexing. Moved out of `ws::gameplay` into `ws::world` in T2.1 (production plan phase 2): chunk storage is world machinery, not a gameplay rule. `ws::gameplay` keeps a one-release alias for the old spelling; the phase-2 streaming work replaces this fixed volume with a sparse chunk directory. |
 | Inventory and crafting | `ws::gameplay::Inventory` | Fixed `std::array` storage and template item types; crafting is transactional and allocation-free. Item stacks carry wear; tools are unstackable. |
 | Tool capabilities and mining | `ws::gameplay::ToolCapability`, `MiningSession` | Pure constexpr dig calculation (hardness, group, level, speed); held-button state machine with completion latch and crack-stage mapping. No allocation or dispatch. |
 | Procedural fields | `ws::math::noise` | Inline deterministic hash, value noise and FBM helpers. Terrain parameters remain game-owned. |

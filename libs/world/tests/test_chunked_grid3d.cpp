@@ -1,12 +1,14 @@
+// No DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN here - test_coords.cpp owns
+// doctest's main for the ws::world suite.
 #include <doctest/doctest.h>
 
 #include <cstdint>
 
-#include <ws/gameplay/chunked_grid3d.hpp>
+#include <ws/world/chunked_grid3d.hpp>
 
 namespace {
-using Grid = ws::gameplay::ChunkedGrid3D<std::uint8_t, 2, 3, 4, 5, 6>;
-}
+using Grid = ws::world::ChunkedGrid3D<std::uint8_t, 2, 3, 4, 5, 6>;
+}  // namespace
 
 TEST_CASE("chunked grid: reset creates one bounded chunk-major volume") {
   Grid grid;
