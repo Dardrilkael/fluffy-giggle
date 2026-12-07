@@ -42,7 +42,10 @@
 
 #include "voxel_mesh.hpp"
 
+#include <ws/core/result.hpp>
+#include <ws/jobs/job_system.hpp>
 #include <ws/world/chunk_directory.hpp>
+#include <ws/world/chunk_lifecycle.hpp>
 #include <ws/world/chunk_state.hpp>
 #include <ws/world/coords.hpp>
 #include <ws/physics/3d/voxel_grid.hpp>
@@ -208,6 +211,15 @@ class World {
   // normal gameplay uses terrain_world_io + WorldSampler's RGBA v2 map.
   // Keep this compatibility path isolated from production terrain tuning.
   void generate(std::uint32_t seed);
+
+  // One independently generated chunk for the streaming path. The worker
+  // touches no World: terrain and any trees overlapping this chunk are pure
+  // functions of (address, seed), and the cancellation token is polled
+  // between columns and decoration passes. The result owns its cells until
+  // the streamer adopts it on the owner thread.
+  [[nodiscard]] static ws::core::Result<Chunk> generate_chunk(
+      ws::world::ChunkCoord address, std::uint32_t seed,
+      const ws::jobs::CancelToken& cancel = {});
 
   // Unloads every chunk: blocks and per-column metadata read as their
   // defaults again (air, plains/0), exactly as the old fixed volume's

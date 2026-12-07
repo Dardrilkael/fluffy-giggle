@@ -23,6 +23,7 @@
 // Opt-in like ui_mesh_gpu: WS_VOXEL_GPU_TESTS=ON; a missing Vulkan
 // device SKIPS (message, not failure).
 
+#define _CRT_SECURE_NO_WARNINGS
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
@@ -437,7 +438,8 @@ private:
     ws::gfx::Gpu gpu_;
     std::unique_ptr<Renderer2D> renderer_;
     std::unique_ptr<voxel::World> world_;
-    voxel::VoxelRenderer voxel_renderer_{};
+    ws::jobs::JobSystem jobs_;
+    voxel::VoxelRenderer voxel_renderer_{jobs_};
     voxel::Player player_{};
     std::array<ws::ui::r2d::Texture, voxel::atlas::kTileCount>
         tiles_{};  // the app's own per-tile loads

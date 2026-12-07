@@ -57,10 +57,11 @@ One line each - the per-tree CLAUDE.md files carry the detail:
   writers of an InputFrame.
 - `libs/world` - the generic chunk-storage vocabulary (voxel plan phase 2):
   chunk/block coordinates with floor-division helpers (so positions west of
-  x=0 land in the right chunk), chunk revisions and dirty flags for the
-  async passes, and the fixed-dimension `ChunkedGrid3D` volume moved out of
-  ws::gameplay in T2.1. Header-only, core-only, no gameplay knowledge - see
-  `libs/world/CLAUDE.md`.
+  x=0 land in the right chunk), the sparse `ChunkDirectory`, revisions and
+  dirty flags for async passes, and the explicit chunk-lifecycle transition
+  table. The fixed-dimension `ChunkedGrid3D` moved out of ws::gameplay in
+  T2.1 and remains for its one-release compatibility alias. Header-only,
+  core-only, no gameplay knowledge - see `libs/world/CLAUDE.md`.
 - `libs/gfx` - the Vulkan device layer promoted out of ui (stage 3b):
   loader/instance, surface-via-callback, device/queue selection, the VMA
   allocator, the swapchain and frame sync, and (phase C) the

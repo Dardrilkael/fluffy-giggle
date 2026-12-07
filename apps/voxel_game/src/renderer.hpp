@@ -96,23 +96,29 @@ class VoxelRenderer {
     std::uint32_t index_count = 0;
   };
 
-  VoxelRenderer();
+  explicit VoxelRenderer(ws::jobs::JobSystem& jobs);
   ~VoxelRenderer();
   VoxelRenderer(const VoxelRenderer&) = delete;
   VoxelRenderer& operator=(const VoxelRenderer&) = delete;
-  void rebuild_chunk(const World& world, int cx, int cz);
-  void request_rebuild_chunk(const World& world, int cx, int cz);
+  void rebuild_chunk(World& world, int cx, int cz,
+                     perf::FrameTimings* timings = nullptr);
+  bool request_rebuild_chunk(World& world, int cx, int cz);
+  // Admits at most max_jobs dirty chunks, nearest to the priority origin
+  // first. New generation and ordinary edits therefore share the same pool,
+  // admission policy and lifecycle transitions.
+  std::size_t request_dirty(World& world, std::size_t max_jobs = 4);
   // Updates the world-space X/Z origin used to prioritize queued mesh jobs.
-  // The CPU mesher reads it under its queue mutex; no jobs need re-enqueueing.
   void set_priority_origin(float x, float z);
-  // Drains up to `max_jobs` finished CPU meshes into GPU meshes. The world
-  // supplies the loaded set to poll: the renderer no longer owns a slot
-  // grid over a fixed extent, so it asks each LOADED chunk whether the
-  // mesher has an answer for it (in the directory's deterministic order).
-  void process_completed(const World& world, std::size_t max_jobs = 2,
+  // Drains up to `max_jobs` finished CPU meshes into GPU meshes. A failed,
+  // cancelled or content-stale job returns the chunk to dirty instead of
+  // uploading it or stranding the lifecycle in meshing.
+  void process_completed(World& world, std::size_t max_jobs = 2,
                          perf::FrameTimings* timings = nullptr);
-  void rebuild_all(const World& world,
+  void rebuild_all(World& world,
                    perf::FrameTimings* timings = nullptr);
+  // ChunkStreamer's pre-unload callback: cancel/forget the CPU job and retire
+  // every GPU mesh at this address before the World drops its cells.
+  void unload_chunk(int cx, int cz);
   void destroy_all();
 
   // The crack overlay's assets: loaded once (on_setup, when the GPU
@@ -167,7 +173,7 @@ class VoxelRenderer {
   }
 
  private:
-  void upload_result(int cx, int cz, const std::vector<CpuMeshData>& tiles,
+  bool upload_result(int cx, int cz, const std::vector<CpuMeshData>& tiles,
                      perf::FrameTimings* timings = nullptr);
 
   std::vector<ChunkMesh> chunk_meshes_;
@@ -178,6 +184,9 @@ class VoxelRenderer {
   // Atomic replacement staging; capacity is retained between chunk uploads.
   std::vector<ChunkMesh> replacement_scratch_;
   AsyncChunkMesher async_mesher_;
+  float priority_x_ = 0.0f;
+  float priority_z_ = 0.0f;
+  std::vector<ws::world::ChunkCoord> dirty_scratch_;
   // Per-frame draw scratch (see the accessors above). Mutable: the frame's
   // culling answers are recomputed per frame, not renderer state.
   mutable std::vector<FrameVisibility> visibility_;

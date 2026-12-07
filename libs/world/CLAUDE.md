@@ -10,7 +10,8 @@ consumers (`apps/voxel_game`, `ws::gameplay`).
 It exists because the voxel game outgrew a fixed world. Everything here is
 written for the streaming world the plan's Phase 2 builds on top of it:
 chunk addresses that go negative, revisions an async mesher can coalesce
-on, dirty flags that say WHICH pass still owes work.
+on, dirty flags that say WHICH pass still owes work, and lifecycle states
+that pin which transitions loading, meshing, saving and eviction may make.
 
 Header-only. INTERFACE target, no `.cpp` files.
 
@@ -22,9 +23,15 @@ Header-only. INTERFACE target, no `.cpp` files.
   raw `/` and `%`: C++ truncates toward zero, so `(-1) / 16 == 0` would
   put a block at world x = -1 in chunk 0 at local x = -15, outside that
   chunk's own span.
-- `chunk_state.hpp` - `DirtyFlag` + `ChunkState` (revision, dirty flags).
-  The revision answers "did the content move underneath a job that read
-  it?"; the flags answer "which pass still has to run?".
+- `chunk_state.hpp` - `DirtyFlag` + `ChunkState` (revision, dirty flags,
+  lifecycle). The revision answers "did the content move underneath a job
+  that read it?"; the flags answer "which pass still has to run?".
+- `chunk_lifecycle.hpp` - the generic `absent -> requested -> generating ->
+  resident -> dirty -> meshing -> ready_to_upload -> saving -> evictable`
+  vocabulary, its exact legal-edge table, `transition`, and the payload /
+  in-flight predicates. Cancellation and failure edges are explicit; an
+  illegal edge leaves the state unchanged, and saving never jumps directly
+  to eviction.
 - `chunk_directory.hpp` - `ChunkDirectory<ChunkT>`, the sparse
   address -> chunk map the streaming world actually loads from, with
   `load` / `find` / `unload` / `clear` / `for_each` / `bounds` and the
@@ -79,7 +86,10 @@ no GPU, no worker threads:
   `world_z_of`, and the negative cases plain division gets wrong. It
   owns `DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN` for the target.
 - `test_chunk_state.cpp` - revision bump once per NEW dirty flag, none
-  on re-mark or on clear.
+  on re-mark or on clear, and the absent lifecycle default.
+- `test_chunk_lifecycle.cpp` - the exact legal-edge table, invalid and
+  self-transition refusal, reachability to/from absent, and the payload /
+  in-flight predicates.
 - `test_chunk_directory.cpp` - load-once/find-never-creates, unload
   destroys the payload (counted, not just forgotten), reference
   stability across growth, the pinned z-major walk, a sign-mixed bounds

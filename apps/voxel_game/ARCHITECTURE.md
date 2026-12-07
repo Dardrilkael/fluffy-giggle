@@ -5,7 +5,7 @@ live in the workspace libraries; the app retains the block vocabulary,
 resource pack, world rules, and rendering composition.
 
 The desktop shell is a thin composition (`main.cpp`, the T1.2
-decomposition): the ws::ui App hooks wire eight app-owned modules, each
+decomposition): the ws::ui App hooks wire the app-owned modules, each
 owning one seam:
 
 | Module | Owns |
@@ -17,6 +17,7 @@ owning one seam:
 | `menus.hpp/.cpp` | entry/pause/settings/inventory painting and the engine-free click resolution |
 | `screens.hpp/.cpp` | the per-state frame bodies over the module bundle |
 | `world_loader.hpp/.cpp` | the title screen's map lifecycle: seed, async PNG generation, previews, the env-var terrain import |
+| `chunk_streamer.hpp/.cpp` | owner-thread request admission, distance priorities, cancellation, bounded Result adoption and farthest-first eviction; generation itself is an immutable-input `ws::jobs` task |
 | `audio_bridge.hpp/.cpp` | the session's sound events to the device (early reflections through `voxel_audio.hpp`) |
 
 The headless session suite (`test_voxel_session`) drives the gameplay
@@ -28,11 +29,15 @@ the voxel volume from the saved PNG + metadata, replaces the world,
 respawns the player and rebuilds GPU chunk meshes. No renderer or
 world-storage object is accessed by the worker.
 
-The voxel world's ownership boundary is CPU-only: `World` owns block storage
-and builds renderer-independent CPU mesh snapshots. `VoxelRenderer` owns GPU
-handles and performs upload/destruction/draw work on the render thread. The
-CPU mesher can therefore be tested and later scheduled on workers without an
-active graphics device.
+The voxel world's ownership boundary is CPU-only: `World` owns a sparse
+`ws::world::ChunkDirectory<Chunk>` and builds renderer-independent CPU mesh
+snapshots. `ChunkState` carries the generic lifecycle; `ChunkStreamer` and
+`VoxelRenderer` advance it only on the owner thread. Generation and meshing
+run on the same `ws::jobs::JobSystem`, with immutable inputs, distance
+priorities, cooperative cancellation and returned Results. `VoxelRenderer`
+owns GPU handles and performs upload/destruction/draw work on the render
+thread. Unload first cancels/reclaims the address's mesh job and then drops
+its CPU/GPU payloads; unsaved chunks and chunks in `saving` are retained.
 
 ## Shared code
 
@@ -40,7 +45,7 @@ active graphics device.
 |---|---|---|
 | Character movement | `ws::physics3d::CharacterController` | Direct C++ type, no wrapper object or virtual dispatch. Collision uses the existing zero-copy `VoxelGrid3D` view. |
 | Voxel traversal and swept collision | `ws::physics3d::VoxelGrid3D` | Existing function-pointer occupancy seam; no world copy and work stays local to the ray or swept bounds. |
-| Chunk storage | `ws::world::ChunkedGrid3D` | One contiguous allocation, chunk spans, compile-time dimensions, direct cell indexing. Moved out of `ws::gameplay` into `ws::world` in T2.1 (production plan phase 2): chunk storage is world machinery, not a gameplay rule. `ws::gameplay` keeps a one-release alias for the old spelling; the phase-2 streaming work replaces this fixed volume with a sparse chunk directory. |
+| Chunk storage and lifecycle | `ws::world::ChunkDirectory`, `ChunkState` | Sparse address-keyed loaded set with deterministic z-major iteration; dense contiguous storage per chunk. Reads never materialize chunks and writes refuse unloaded ones. `ChunkState` separates revisions, dirty passes and the exact lifecycle transition table. |
 | Inventory and crafting | `ws::gameplay::Inventory` | Fixed `std::array` storage and template item types; crafting is transactional and allocation-free. Item stacks carry wear; tools are unstackable. |
 | Tool capabilities and mining | `ws::gameplay::ToolCapability`, `MiningSession` | Pure constexpr dig calculation (hardness, group, level, speed); held-button state machine with completion latch and crack-stage mapping. No allocation or dispatch. |
 | Procedural fields | `ws::math::noise` | Inline deterministic hash, value noise and FBM helpers. Terrain parameters remain game-owned. |

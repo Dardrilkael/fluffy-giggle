@@ -19,6 +19,8 @@
 #include <cstdint>
 #include <type_traits>
 
+#include <ws/world/chunk_lifecycle.hpp>
+
 namespace ws::world {
 
 // The downstream passes a chunk can owe. Bitwise-combinable.
@@ -60,6 +62,9 @@ constexpr DirtyFlag& operator&=(DirtyFlag& left, DirtyFlag right) noexcept {
 struct ChunkState {
   std::uint64_t revision = 0;
   DirtyFlag dirty = DirtyFlag::kNone;
+  // Absent is the correct default for a not-yet-loaded payload. A directory
+  // consumer moves it to resident when it deliberately loads the chunk.
+  ChunkLifecycle lifecycle = ChunkLifecycle::kAbsent;
 
   // Marks the flags dirty and bumps the revision ONCE, for the flags that
   // were not already set. Re-marking an already-dirty flag is a no-op: two

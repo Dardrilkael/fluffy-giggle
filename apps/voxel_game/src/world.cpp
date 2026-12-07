@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include <ws/jobs/errors.hpp>
 #include <ws/math/noise.hpp>
 
 namespace voxel {
@@ -435,7 +436,16 @@ bool World::has_chunk(int cx, int cz) const noexcept {
 }
 
 Chunk& World::load_chunk(int cx, int cz) {
-  return chunks_.load(ws::world::ChunkCoord{cx, cz});
+  Chunk& chunk = chunks_.load(ws::world::ChunkCoord{cx, cz});
+  if (chunk.state.lifecycle == ws::world::ChunkLifecycle::kAbsent) {
+    (void)ws::world::transition(chunk.state.lifecycle,
+                                ws::world::ChunkLifecycle::kRequested);
+    (void)ws::world::transition(chunk.state.lifecycle,
+                                ws::world::ChunkLifecycle::kGenerating);
+    (void)ws::world::transition(chunk.state.lifecycle,
+                                ws::world::ChunkLifecycle::kResident);
+  }
+  return chunk;
 }
 
 bool World::unload_chunk(int cx, int cz) noexcept {
@@ -473,160 +483,235 @@ ColumnMetadata World::column_metadata(int x, int z) const noexcept {
                         static_cast<std::size_t>(cell.z) * kChunkSizeX];
 }
 
+namespace {
+
+struct ColumnProfile {
+  int height = 0;
+  Block surface = Block::air;
+  Biome biome = Biome::plains;
+  bool has_tree = false;
+};
+
+struct TreeSite { int x; int z; int height; };
+using TreeSites = std::vector<TreeSite>;
+
+// Every field is sampled in WORLD coordinates. Nothing here reads a chunk,
+// so independently generated neighbours necessarily evaluate the same
+// profile on their shared edge.
+[[nodiscard]] ColumnProfile column_profile(int wx, int wz,
+                                           std::uint32_t seed) {
+  const float continental =
+      fbm2d(wx * 0.010f, wz * 0.010f, seed ^ 0x31415926u);
+  const float hills = fbm2d(wx * 0.027f, wz * 0.027f, seed ^ 0x27182818u);
+  const float ridge_noise =
+      value_noise2d(wx * 0.018f, wz * 0.018f, seed ^ 0xA341316Cu);
+  const float ridge = 1.0f - std::abs(ridge_noise * 2.0f - 1.0f);
+  const float mountain_mask = smooth01((continental - 0.48f) * 3.2f);
+  const float temperature =
+      fbm2d(wx * 0.009f, wz * 0.009f, seed ^ 0xB5297A4Du);
+  const float moisture =
+      fbm2d(wx * 0.013f, wz * 0.013f, seed ^ 0x68E31DA4u);
+  const bool desert = temperature > 0.53f && moisture < 0.43f;
+  const bool forest = moisture > 0.54f && temperature > 0.30f;
+  const bool mountains = mountain_mask > 0.48f && ridge > 0.38f;
+
+  float terrain = 13.0f + (continental - 0.5f) * 19.0f +
+                  (hills - 0.5f) * 11.0f + mountain_mask * ridge * 23.0f;
+  terrain = std::clamp(terrain, 3.0f, 46.0f);
+
+  const float river_field =
+      value_noise2d(wx * 0.016f, wz * 0.016f, seed ^ 0xC0FFEE11u);
+  const float river_distance = std::abs(river_field - 0.5f);
+  const bool river = river_distance < 0.035f && !mountains;
+  const bool river_bank = river_distance < 0.065f && !mountains;
+  if (river) terrain = std::min(terrain, 10.0f + river_distance * 35.0f);
+
+  ColumnProfile profile{};
+  profile.height = std::clamp(static_cast<int>(terrain + 0.5f),
+                              kWorldFloor + 1, kChunkSizeY - 9);
+  const bool shoreline = profile.height <= kWaterLevel + 1;
+  profile.surface = (desert || river_bank || shoreline) ? Block::sand
+                    : (mountains ? Block::stone : Block::grass);
+  const float tree_density = forest ? 0.075f : 0.012f;
+  profile.has_tree = !desert && !mountains && !river_bank &&
+                     profile.height > kWaterLevel + 1 &&
+                     tree_at(wx, wz, seed, tree_density);
+  profile.biome = mountains ? Biome::mountain
+                  : desert ? Biome::desert
+                  : forest ? Biome::forest : Biome::plains;
+  return profile;
+}
+
+[[nodiscard]] bool generate_terrain(Chunk& chunk, std::uint32_t seed,
+                                    const ws::jobs::CancelToken& cancel,
+                                    TreeSites* tree_sites) {
+  const int chunk_origin_x = chunk.coord.x * kChunkSizeX;
+  const int chunk_origin_z = chunk.coord.z * kChunkSizeZ;
+  for (int lz = 0; lz < kChunkSizeZ; ++lz) {
+    if (cancel.cancelled()) return false;
+    const int wz = chunk_origin_z + lz;
+    for (int lx = 0; lx < kChunkSizeX; ++lx) {
+      const int wx = chunk_origin_x + lx;
+      const ColumnProfile profile = column_profile(wx, wz, seed);
+      chunk.columns[static_cast<std::size_t>(lx) +
+                    static_cast<std::size_t>(lz) * kChunkSizeX] =
+          ColumnMetadata{profile.biome, 0};
+
+      for (int y = kWorldFloor; y <= profile.height; ++y) {
+        Block block = Block::stone;
+        if (y == profile.height) {
+          block = profile.surface;
+        } else if (profile.surface == Block::stone) {
+          block = Block::stone;
+        } else if (y >= profile.height -
+                            (profile.surface == Block::sand ? 2 : 4)) {
+          block = profile.surface == Block::sand ? Block::sand : Block::dirt;
+        }
+
+        if (y > kWorldFloor + 2 && y < profile.height - 4) {
+          const float cave_a = value_noise3d(wx * 0.075f, y * 0.075f,
+                                      wz * 0.075f, seed ^ 0xDEADBEEFu);
+          const float cave_b = value_noise3d(wx * 0.145f, y * 0.145f,
+                                      wz * 0.145f, seed ^ 0x8BADF00Du);
+          if (cave_a > 0.64f && cave_b > 0.48f) block = Block::air;
+        }
+
+        if (block == Block::stone && y >= 4 && y <= 22) {
+          const float vein = value_noise3d(wx * 0.19f, y * 0.22f, wz * 0.19f,
+                                    seed ^ 0x51ED270Bu);
+          const float pockets = value_noise3d(wx * 0.065f, y * 0.08f,
+                                       wz * 0.065f, seed ^ 0xBADC0DEu);
+          if (vein > 0.69f && pockets > 0.48f) {
+            block = y < 11 ? Block::coal_ore : Block::iron_ore;
+          }
+        }
+        chunk.blocks[static_cast<std::size_t>(block_index(lx, y, lz))] = block;
+      }
+
+      for (int y = profile.height + 1; y <= kWaterLevel; ++y) {
+        chunk.blocks[static_cast<std::size_t>(block_index(lx, y, lz))] =
+            Block::water;
+      }
+      if (profile.has_tree && tree_sites != nullptr) {
+        tree_sites->push_back(TreeSite{wx, wz, profile.height});
+      }
+    }
+  }
+  return true;
+}
+
+// Tree order is global z/x order, not job completion order. Each chunk
+// derives the same two-cell tree halo, writes trunks before crowns, and only
+// writes its own cells. Overlapping features therefore resolve identically
+// no matter which neighbour was generated first.
+[[nodiscard]] TreeSites tree_halo(ws::world::ChunkCoord address,
+                                  std::uint32_t seed,
+                                  const ws::jobs::CancelToken& cancel) {
+  TreeSites sites;
+  const int origin_x = address.x * kChunkSizeX;
+  const int origin_z = address.z * kChunkSizeZ;
+  for (int wz = origin_z - 2; wz < origin_z + kChunkSizeZ + 2; ++wz) {
+    for (int wx = origin_x - 2; wx < origin_x + kChunkSizeX + 2; ++wx) {
+      if (cancel.cancelled()) return {};
+      const ColumnProfile profile = column_profile(wx, wz, seed);
+      if (profile.has_tree) sites.push_back(TreeSite{wx, wz, profile.height});
+    }
+  }
+  return sites;
+}
+
+}  // namespace
+
 void World::generate(std::uint32_t seed) {
   reset_empty();
 
-  // The legacy generator is a SEED-region filler: it loads the 16x16
-  // block of chunks the terrain loader maps one to one, then writes
-  // through each chunk's own storage. A streaming generator (T2.4) loads
-  // only what the region it was asked for covers.
+  // The compatibility path fills the whole seed region through exactly the
+  // same per-chunk terrain function the streaming worker uses. Only its
+  // whole-region tree pass differs in shape; the cell writes are identical.
+  TreeSites tree_sites;
   for (int cz = 0; cz < kSeedChunksZ; ++cz) {
     for (int cx = 0; cx < kSeedChunksX; ++cx) {
-      (void)load_chunk(cx, cz);
+      Chunk& chunk = load_chunk(cx, cz);
+      (void)generate_terrain(chunk, seed, ws::jobs::CancelToken{}, &tree_sites);
     }
   }
 
-  struct TreeSite { int x; int z; int height; };
-  std::vector<TreeSite> tree_sites;
+  const auto write_feature = [this](int x, int y, int z, Block block) {
+    if (y < 0 || y >= kChunkSizeY) return;
+    const auto cell = ws::world::block_of(x, y, z, kChunkSizeX, kChunkSizeZ);
+    Chunk* chunk = find_chunk(cell.chunk.x, cell.chunk.z);
+    if (chunk == nullptr) return;
+    Block& slot = chunk->blocks[static_cast<std::size_t>(
+        block_index(cell.x, cell.y, cell.z))];
+    if (slot == Block::air) slot = block;  // initial generation is not an edit
+  };
 
-  // Generate chunk-by-chunk for contiguous writes. Every noise field
-  // still uses WORLD coordinates, so adjacent chunks share continuous
-  // terrain; all calculations for a column are independent of traversal order.
-  for (int cz = 0; cz < kSeedChunksZ; ++cz) {
-    for (int cx = 0; cx < kSeedChunksX; ++cx) {
-      Chunk& chunk = *find_chunk(cx, cz);
-      const int chunk_origin_x = cx * kChunkSizeX;
-      const int chunk_origin_z = cz * kChunkSizeZ;
-      for (int lz = 0; lz < kChunkSizeZ; ++lz) {
-        const int wz = chunk_origin_z + lz;
-        for (int lx = 0; lx < kChunkSizeX; ++lx) {
-          const int wx = chunk_origin_x + lx;
-          const float continental = fbm2d(wx * 0.010f, wz * 0.010f,
-                                         seed ^ 0x31415926u);
-          const float hills = fbm2d(wx * 0.027f, wz * 0.027f,
-                                  seed ^ 0x27182818u);
-          const float ridge_noise = value_noise2d(wx * 0.018f, wz * 0.018f,
-                                            seed ^ 0xA341316Cu);
-          const float ridge = 1.0f - std::abs(ridge_noise * 2.0f - 1.0f);
-          const float mountain_mask = smooth01((continental - 0.48f) * 3.2f);
-          const float temperature = fbm2d(wx * 0.009f, wz * 0.009f,
-                                        seed ^ 0xB5297A4Du);
-          const float moisture = fbm2d(wx * 0.013f, wz * 0.013f,
-                                     seed ^ 0x68E31DA4u);
-          const bool desert = temperature > 0.53f && moisture < 0.43f;
-          const bool forest = moisture > 0.54f && temperature > 0.30f;
-          const bool mountains = mountain_mask > 0.48f && ridge > 0.38f;
-    
-          float terrain = 13.0f + (continental - 0.5f) * 19.0f +
-                          (hills - 0.5f) * 11.0f +
-                          mountain_mask * ridge * 23.0f;
-          terrain = std::clamp(terrain, 3.0f, 46.0f);
-    
-          // A low-frequency warped noise field creates winding river corridors.
-          // The channel floor approaches the water plane; nearby banks become sand.
-          const float river_field = value_noise2d(wx * 0.016f, wz * 0.016f,
-                                            seed ^ 0xC0FFEE11u);
-          const float river_distance = std::abs(river_field - 0.5f);
-          const bool river = river_distance < 0.035f && !mountains;
-          const bool river_bank = river_distance < 0.065f && !mountains;
-          if (river) terrain = std::min(terrain, 10.0f + river_distance * 35.0f);
-    
-          const int height = std::clamp(static_cast<int>(terrain + 0.5f),
-                                        kWorldFloor + 1, kChunkSizeY - 9);
-          const bool shoreline = height <= kWaterLevel + 1;
-          const Block surface_block =
-              (desert || river_bank || shoreline) ? Block::sand
-              : (mountains ? Block::stone : Block::grass);
-          const float tree_density = forest ? 0.075f : 0.012f;
-          const bool has_tree = !desert && !mountains && !river_bank &&
-                                height > kWaterLevel + 1 &&
-                                tree_at(wx, wz, seed, tree_density);
-
-          const Biome biome = mountains ? Biome::mountain
-                              : desert ? Biome::desert
-                              : forest ? Biome::forest
-                                       : Biome::plains;
-          // The chunk is already in hand here; write its column metadata
-          // directly instead of re-resolving (and re-bounds-checking) the
-          // chunk for every one of the region's columns.
-          chunk.columns[static_cast<std::size_t>(lx) +
-                        static_cast<std::size_t>(lz) * kChunkSizeX] =
-              ColumnMetadata{biome, 0};
-
-
-          for (int y = kWorldFloor; y <= height; ++y) {
-            Block block = Block::stone;
-            if (y == height) {
-              block = surface_block;
-            } else if (surface_block == Block::stone) {
-              block = Block::stone;  // exposed mountain rock continues below cap
-            } else if (y >= height - (surface_block == Block::sand ? 2 : 4)) {
-              block = surface_block == Block::sand ? Block::sand : Block::dirt;
-            }
-    
-            // 3D coherent density carves connected cave pockets below the
-            // surface. Keep a solid roof and floor so caves do not open
-            // randomly through the surface or world bottom.
-            if (y > kWorldFloor + 2 && y < height - 4) {
-              const float cave_a = value_noise3d(wx * 0.075f, y * 0.075f,
-                                           wz * 0.075f, seed ^ 0xDEADBEEFu);
-              const float cave_b = value_noise3d(wx * 0.145f, y * 0.145f,
-                                           wz * 0.145f, seed ^ 0x8BADF00Du);
-              if (cave_a > 0.64f && cave_b > 0.48f) block = Block::air;
-            }
-    
-            // Ore is placed in clustered 3D veins rather than isolated rolls.
-            if (block == Block::stone && y >= 4 && y <= 22) {
-              const float vein = value_noise3d(wx * 0.19f, y * 0.22f, wz * 0.19f,
-                                         seed ^ 0x51ED270Bu);
-              const float pockets = value_noise3d(wx * 0.065f, y * 0.08f,
-                                            wz * 0.065f, seed ^ 0xBADC0DEu);
-              if (vein > 0.69f && pockets > 0.48f) {
-                block = y < 11 ? Block::coal_ore : Block::iron_ore;
-              }
-            }
-            chunk.blocks[static_cast<std::size_t>(block_index(lx, y, lz))] = block;
-          }
-
-          // Water fills low ground, including the carved river channels.
-          for (int y = height + 1; y <= kWaterLevel; ++y) {
-            chunk.blocks[static_cast<std::size_t>(block_index(lx, y, lz))] = Block::water;
-          }
-    
-          if (has_tree) tree_sites.push_back(TreeSite{wx, wz, height});
-        }
-      }
-    }
-  }
-
-  // Trees are applied in world coordinates after every terrain column has
-  // been generated. Their trunks and crowns can therefore cross chunk seams.
-  // Trunks go first so a neighboring crown never overwrites a trunk.
   for (const TreeSite& tree : tree_sites) {
     for (int y = tree.height + 1; y <= tree.height + 4; ++y) {
-      if (y >= kChunkSizeY) continue;
-      if (block_at(tree.x, y, tree.z) == Block::air) {
-        (void)set_block(tree.x, y, tree.z, Block::wood);
-      }
+      write_feature(tree.x, y, tree.z, Block::wood);
     }
   }
   for (const TreeSite& tree : tree_sites) {
     for (int dy = 3; dy <= 5; ++dy) {
       const int radius = dy == 5 ? 1 : 2;
       const int y = tree.height + dy;
-      if (y >= kChunkSizeY) continue;
       for (int dx = -radius; dx <= radius; ++dx) {
         for (int dz = -radius; dz <= radius; ++dz) {
           if (dx == 0 && dz == 0 && dy <= 4) continue;
-          const int x = tree.x + dx;
-          const int z = tree.z + dz;
-          if (block_at(x, y, z) == Block::air) {
-            (void)set_block(x, y, z, Block::leaves);
-          }
+          write_feature(tree.x + dx, y, tree.z + dz, Block::leaves);
         }
       }
     }
   }
+}
+
+ws::core::Result<Chunk> World::generate_chunk(
+    ws::world::ChunkCoord address, std::uint32_t seed,
+    const ws::jobs::CancelToken& cancel) {
+  if (cancel.cancelled()) return ws::jobs::fail(ws::jobs::JobError::cancelled);
+  Chunk chunk(address);
+  if (!generate_terrain(chunk, seed, cancel, nullptr)) {
+    return ws::jobs::fail(ws::jobs::JobError::cancelled);
+  }
+  TreeSites sites = tree_halo(address, seed, cancel);
+  if (cancel.cancelled()) return ws::jobs::fail(ws::jobs::JobError::cancelled);
+
+  const int origin_x = address.x * kChunkSizeX;
+  const int origin_z = address.z * kChunkSizeZ;
+  const auto write_feature = [&](int x, int y, int z, Block block) {
+    if (x < origin_x || x >= origin_x + kChunkSizeX ||
+        z < origin_z || z >= origin_z + kChunkSizeZ ||
+        y < 0 || y >= kChunkSizeY) {
+      return;
+    }
+    Block& slot = chunk.blocks[static_cast<std::size_t>(
+        block_index(x - origin_x, y, z - origin_z))];
+    if (slot == Block::air) slot = block;
+  };
+
+  for (const TreeSite& tree : sites) {
+    if (cancel.cancelled()) {
+      return ws::jobs::fail(ws::jobs::JobError::cancelled);
+    }
+    for (int y = tree.height + 1; y <= tree.height + 4; ++y) {
+      write_feature(tree.x, y, tree.z, Block::wood);
+    }
+  }
+  for (const TreeSite& tree : sites) {
+    for (int dy = 3; dy <= 5; ++dy) {
+      const int radius = dy == 5 ? 1 : 2;
+      const int y = tree.height + dy;
+      for (int dx = -radius; dx <= radius; ++dx) {
+        for (int dz = -radius; dz <= radius; ++dz) {
+          if (dx == 0 && dz == 0 && dy <= 4) continue;
+          write_feature(tree.x + dx, y, tree.z + dz, Block::leaves);
+        }
+      }
+    }
+  }
+  if (cancel.cancelled()) return ws::jobs::fail(ws::jobs::JobError::cancelled);
+  chunk.state.lifecycle = ws::world::ChunkLifecycle::kGenerating;
+  return ws::core::Result<Chunk>{std::move(chunk)};
 }
 Block World::block_at(int x, int y, int z) const {
   if (y < 0 || y >= kChunkSizeY) return Block::air;
@@ -649,9 +734,19 @@ bool World::set_block(int x, int y, int z, Block block) {
       block_index(cell.x, cell.y, cell.z))];
   if (slot == block) return false;
   slot = block;
-  // The chunk now owes its mesh and its save. The dirty flags ride with
-  // the chunk from here on (T2.3 is where the load lifecycle starts
-  // gating on them).
+  // An edit while a pass is running leaves that pass in flight; its dirty
+  // flag records the rerun. A settled/ready chunk becomes dirty now, and an
+  // evictable one must be reclaimed before anybody can drop its cells.
+  using ws::world::ChunkLifecycle;
+  if (chunk->state.lifecycle == ChunkLifecycle::kEvictable) {
+    (void)ws::world::transition(chunk->state.lifecycle,
+                                ChunkLifecycle::kResident);
+  }
+  if (chunk->state.lifecycle == ChunkLifecycle::kResident ||
+      chunk->state.lifecycle == ChunkLifecycle::kReadyToUpload) {
+    (void)ws::world::transition(chunk->state.lifecycle,
+                                ChunkLifecycle::kDirty);
+  }
   chunk->state.mark_dirty(ws::world::DirtyFlag::kMesh |
                           ws::world::DirtyFlag::kSave);
   return true;

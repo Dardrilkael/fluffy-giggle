@@ -1742,7 +1742,8 @@ TEST_CASE("async mesher: rapid edits publish only the latest CPU revision") {
   constexpr int y = voxel::kChunkSizeY - 3;
   constexpr int z = cz * voxel::kChunkSizeZ + 7;
 
-  voxel::AsyncChunkMesher mesher;
+  ws::jobs::JobSystem jobs;
+  voxel::AsyncChunkMesher mesher{jobs};
   for (int i = 0; i < 24; ++i) {
     (void)world.set_block(x, y, z,
         (i & 1) ? voxel::Block::air : voxel::Block::stone);
@@ -1791,7 +1792,8 @@ TEST_CASE("async mesher: rapid edits publish only the latest CPU revision") {
 TEST_CASE("async mesher: a newer request invalidates a published result") {
   voxel::World world;
   world.generate(0xA51C1u);
-  voxel::AsyncChunkMesher mesher;
+  ws::jobs::JobSystem jobs;
+  voxel::AsyncChunkMesher mesher{jobs};
   constexpr int cx = 3, cz = 3;
   mesher.request(world, cx, cz);
 
@@ -1849,11 +1851,17 @@ TEST_CASE("async mesher: destruction safely joins pending workers") {
   voxel::World world;
   world.generate(0xA51C2u);
   {
-    voxel::AsyncChunkMesher mesher;
+    ws::jobs::JobSystem jobs;
+    voxel::AsyncChunkMesher mesher{jobs};
     for (int cz = 0; cz < voxel::kSeedChunksZ; ++cz)
       for (int cx = 0; cx < voxel::kSeedChunksX; ++cx)
         mesher.request(world, cx, cz);
     CHECK(mesher.stats().queued <= voxel::AsyncChunkMesher::kQueueCapacity);
+    const std::size_t tracked = mesher.stats().tracked;
+    CHECK(mesher.unload(0, 0));
+    CHECK(mesher.stats().tracked == tracked - 1);
+    CHECK_FALSE(mesher.has_job(0, 0));
+    CHECK_FALSE(mesher.unload(0, 0));
   }
   CHECK(true);
 }

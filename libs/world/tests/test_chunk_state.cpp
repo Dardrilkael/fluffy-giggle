@@ -17,6 +17,7 @@ TEST_CASE("chunk state: a new chunk owes nothing and has not moved") {
   CHECK_FALSE(state.is_dirty(ws::world::DirtyFlag::kMesh));
   CHECK_FALSE(state.is_dirty(ws::world::DirtyFlag::kSave));
   CHECK_FALSE(state.is_dirty(ws::world::DirtyFlag::kLight));
+  CHECK(state.lifecycle == ws::world::ChunkLifecycle::kAbsent);
 }
 
 TEST_CASE("chunk state: the first mark of a flag is the one that moves the revision") {

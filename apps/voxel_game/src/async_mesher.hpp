@@ -1,17 +1,17 @@
-// CPU-only asynchronous chunk meshing. No renderer or GPU dependency.
+// CPU-only asynchronous chunk meshing on the application's shared ws::jobs
+// pool. Workers consume immutable snapshots and return their meshes; only the
+// owner thread reads those Results. No renderer, GPU, World or mesher state is
+// touched by a worker.
 #pragma once
 
-#include <condition_variable>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <map>
-#include <memory>
-#include <mutex>
-#include <thread>
 #include <utility>
 #include <vector>
+
+#include <ws/jobs/job_system.hpp>
 
 #include "world.hpp"
 
@@ -19,115 +19,165 @@ namespace voxel {
 
 class AsyncChunkMesher {
  public:
-  // The in-flight queue DEPTH, deliberately independent of the loaded set.
-  // A streaming world has no fixed chunk count, so a queue sized from one
-  // would size its memory from one too (and a fixed 16x16 region's depth
-  // would silently become a 256-world cap as the loaded set grows). This
-  // bounds how many chunks may be mid-mesh at once; coalescing keeps one
-  // pending job per chunk address.
+  // Bound on DISTINCT busy addresses, independent of the world's extent.
+  // Completed results remain address-keyed until the renderer takes them;
+  // unload() reclaims both those results and the revision bookkeeping.
   static constexpr std::size_t kQueueCapacity = 256;
 
   struct Stats {
     std::size_t queued = 0;
     std::size_t completed = 0;
+    std::size_t tracked = 0;
     std::uint64_t coalesced = 0;
     std::uint64_t stale_discarded = 0;
   };
 
-  AsyncChunkMesher()
-      : jobs_(std::make_unique<Job[]>(kQueueCapacity)),
-        worker_(&AsyncChunkMesher::worker_loop, this) {}
+  explicit AsyncChunkMesher(ws::jobs::JobSystem& jobs) : jobs_(jobs) {}
 
-  ~AsyncChunkMesher() {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      stopping_ = true;
-    }
-    cv_.notify_all();
-    if (worker_.joinable()) worker_.join();
-  }
+  ~AsyncChunkMesher() { clear(); }
 
   AsyncChunkMesher(const AsyncChunkMesher&) = delete;
   AsyncChunkMesher& operator=(const AsyncChunkMesher&) = delete;
 
-  void set_priority_origin(float x, float z) {
-    std::lock_guard<std::mutex> lock(mutex_);
+  // Owner-thread state, like the renderer that owns this object. New and
+  // replacement jobs use the origin at submission time; JobSystem's three
+  // priority bands replace the old private worker's linear queue scan.
+  void set_priority_origin(float x, float z) noexcept {
     origin_x_ = x;
     origin_z_ = z;
   }
 
-  void request(const World& world, int cx, int cz) {
-    // The old fixed extent's bounds check becomes the directory's
-    // membership test. An unloaded chunk has nothing to mesh - the mesher
-    // never materializes one, exactly like World's reads.
-    if (!world.has_chunk(cx, cz)) return;
-    std::lock_guard<std::mutex> lock(mutex_);
+  // Returns false when the address is unloaded or the bounded admission
+  // policy rejects it. A same-address request cooperatively cancels and
+  // replaces the previous job, so only the newest snapshot can be taken.
+  bool request(const World& world, int cx, int cz) {
+    if (!world.has_chunk(cx, cz)) return false;
     const ws::world::ChunkCoord address{cx, cz};
-    const std::uint64_t revision = ++revisions_[address];
-    auto published = completed_.find(address);
-    if (published != completed_.end()) published->second.ready = false;
-    Job job{world.snapshot_chunk(cx, cz, revision)};
-
-    for (std::size_t i = 0; i < queue_count_; ++i) {
-      if (jobs_[i].snapshot.cx == cx && jobs_[i].snapshot.cz == cz) {
-        jobs_[i] = std::move(job);
-        ++coalesced_;
-        cv_.notify_one();
-        return;
-      }
-    }
-
-    // A full queue holds kQueueCapacity DISTINCT chunks, not the whole
-    // world, so eviction is now the ordinary case rather than a defensive
-    // branch: drop the farthest queued job and keep the near one.
-    if (queue_count_ == kQueueCapacity) {
-      std::size_t farthest = 0;
+    auto found = entries_.find(address);
+    if (found == entries_.end() && busy_count() >= kQueueCapacity) {
+      auto farthest = entries_.end();
       float farthest_d2 = -1.0f;
-      for (std::size_t i = 0; i < queue_count_; ++i) {
-        const float d2 = distance_sq(jobs_[i].snapshot.cx,
-                                     jobs_[i].snapshot.cz);
-        if (d2 > farthest_d2) { farthest_d2 = d2; farthest = i; }
+      for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+        if (!it->second.job.busy()) continue;
+        const float d2 = distance_sq(it->first.x, it->first.z);
+        if (d2 > farthest_d2) {
+          farthest = it;
+          farthest_d2 = d2;
+        }
       }
-      if (distance_sq(cx, cz) >= farthest_d2) return;
-      jobs_[farthest] = std::move(job);
-      cv_.notify_one();
-      return;
+      if (farthest == entries_.end() || distance_sq(cx, cz) >= farthest_d2) {
+        return false;
+      }
+      farthest->second.job.request_cancel();
+      entries_.erase(farthest);
+      found = entries_.end();
     }
-    jobs_[queue_count_++] = std::move(job);
-    cv_.notify_one();
-  }
 
-  // Transfers the latest completed CPU result to the caller. This is the
-  // only consumer operation; callers decide when/how to upload it.
-  bool take_completed(int cx, int cz, std::vector<CpuMeshData>& out,
-                      float& mesh_ms, std::uint32_t& vertex_count,
-                      std::uint32_t& index_count) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const ws::world::ChunkCoord address{cx, cz};
-    auto found = completed_.find(address);
-    if (found == completed_.end()) return false;
-    Result& result = found->second;
-    if (!result.ready) return false;
-    const auto revision = revisions_.find(address);
-    if (revision == revisions_.end() || result.revision != revision->second) {
-      result.ready = false;
-      ++stale_discarded_;
-      return false;
+    if (found == entries_.end()) {
+      found = entries_.emplace(address, Entry{}).first;
+    } else {
+      if (found->second.job.busy()) {
+        ++coalesced_;
+      } else if (found->second.job.state() == ws::jobs::JobState::done) {
+        // A completed, untaken mesh is invalidated by the newer snapshot.
+        ++stale_discarded_;
+      }
+      found->second.job.request_cancel();
     }
-    out.swap(result.tiles);
-    mesh_ms = result.mesh_ms;
-    vertex_count = result.vertex_count;
-    index_count = result.index_count;
-    result.ready = false;
+
+    Entry& entry = found->second;
+    const std::uint64_t revision = ++entry.revision;
+    Job input{world.snapshot_chunk(cx, cz, revision)};
+    input.result.tiles.swap(entry.scratch);
+    const ws::jobs::Priority priority = priority_for(distance_sq(cx, cz));
+    entry.job = jobs_.submit<MeshResult>(
+        [input = std::move(input)](ws::jobs::JobContext& context) mutable
+        -> ws::core::Result<MeshResult> {
+          WS_TRY(context.check_cancel());
+          MeshResult& result = input.result;
+          result.revision = input.snapshot.revision;
+          const auto mesh_start = std::chrono::steady_clock::now();
+          mesh_chunk_snapshot(input.snapshot, result.tiles);
+          result.mesh_ms = std::chrono::duration<float, std::milli>(
+              std::chrono::steady_clock::now() - mesh_start).count();
+          for (const CpuMeshData& tile : result.tiles) {
+            result.vertex_count +=
+                static_cast<std::uint32_t>(tile.vertices.size());
+            result.index_count +=
+                static_cast<std::uint32_t>(tile.indices.size());
+          }
+          WS_TRY(context.check_cancel());
+          return std::move(result);
+        }, priority);
     return true;
   }
 
+  // Takes the newest completed Result directly from its job handle. There is
+  // deliberately no completion callback: polling is bounded by the renderer's
+  // upload budget and no worker ever calls into this object.
+  bool take_completed(int cx, int cz, std::vector<CpuMeshData>& out,
+                      float& mesh_ms, std::uint32_t& vertex_count,
+                      std::uint32_t& index_count) {
+    const ws::world::ChunkCoord address{cx, cz};
+    auto found = entries_.find(address);
+    if (found == entries_.end()) return false;
+    Entry& entry = found->second;
+    const ws::jobs::JobState state = entry.job.state();
+    if (state != ws::jobs::JobState::done &&
+        state != ws::jobs::JobState::failed &&
+        state != ws::jobs::JobState::cancelled) {
+      return false;
+    }
+    auto result = entry.job.take();
+    entry.job = {};
+    if (!result) return false;
+    if (result->revision != entry.revision) {
+      ++stale_discarded_;
+      return false;
+    }
+    out.swap(result->tiles);
+    mesh_ms = result->mesh_ms;
+    vertex_count = result->vertex_count;
+    index_count = result->index_count;
+    // The consumer handed its previous tile vectors back through `out`;
+    // retain them for this chunk's next job instead of allocating per edit.
+    entry.scratch.swap(result->tiles);
+    return true;
+  }
+
+  // True while this address still owns a live or untaken terminal handle.
+  // False after a failed Result was consumed, which lets the renderer put a
+  // meshing chunk back into its dirty state instead of stranding it there.
+  [[nodiscard]] bool has_job(int cx, int cz) const {
+    const auto found = entries_.find(ws::world::ChunkCoord{cx, cz});
+    return found != entries_.end() && !found->second.job.null();
+  }
+
+  // Cancels and forgets one address. A running worker owns only its snapshot,
+  // so erasing the handle cannot strand a pointer back into this object.
+  bool unload(int cx, int cz) {
+    const auto found = entries_.find(ws::world::ChunkCoord{cx, cz});
+    if (found == entries_.end()) return false;
+    found->second.job.request_cancel();
+    entries_.erase(found);
+    return true;
+  }
+
+  // Shutdown joins every job still owned here before the snapshots/results
+  // are released. Jobs already displaced by admission own themselves and have
+  // no route back into this object.
+  void clear() {
+    for (auto& [address, entry] : entries_) entry.job.request_cancel();
+    for (auto& [address, entry] : entries_) (void)entry.job.wait();
+    entries_.clear();
+  }
+
   [[nodiscard]] Stats stats() const {
-    std::lock_guard<std::mutex> lock(mutex_);
     Stats out;
-    out.queued = queue_count_;
-    for (const auto& entry : completed_) {
-      if (entry.second.ready) ++out.completed;
+    out.tracked = entries_.size();
+    for (const auto& [address, entry] : entries_) {
+      if (entry.job.busy()) ++out.queued;
+      if (entry.job.state() == ws::jobs::JobState::done) ++out.completed;
     }
     out.coalesced = coalesced_;
     out.stale_discarded = stale_discarded_;
@@ -135,106 +185,53 @@ class AsyncChunkMesher {
   }
 
  private:
-  struct Job { ChunkMeshSnapshot snapshot{}; };
-  struct Result {
-    bool ready = false;
+  struct MeshResult {
     std::uint64_t revision = 0;
     float mesh_ms = 0.0f;
     std::uint32_t vertex_count = 0;
     std::uint32_t index_count = 0;
     std::vector<CpuMeshData> tiles;
   };
+  struct Job {
+    ChunkMeshSnapshot snapshot{};
+    MeshResult result{};
+  };
+  struct Entry {
+    std::uint64_t revision = 0;
+    ws::jobs::JobHandle<MeshResult> job{};
+    std::vector<CpuMeshData> scratch;
+  };
+  using EntryBook = std::map<ws::world::ChunkCoord, Entry,
+                             ws::world::ChunkAddressLess>;
 
-  // Address-keyed (not slot-indexed) bookkeeping: the revision a chunk's
-  // next build must match, and the last result it published. The ordered
-  // z-major map keeps the walk deterministic like the directory it
-  // mirrors. Entries accumulate per DISTINCT chunk ever meshed; T2.3
-  // (the chunk lifecycle) is where an unload reclaims them.
-  using RevisionBook = std::map<ws::world::ChunkCoord, std::uint64_t,
-                               ws::world::ChunkAddressLess>;
-  using ResultBook = std::map<ws::world::ChunkCoord, Result,
-                              ws::world::ChunkAddressLess>;
-
-  [[nodiscard]] float distance_sq(int cx, int cz) const {
-    const float dx = (static_cast<float>(cx) + 0.5f) * kChunkSizeX - origin_x_;
-    const float dz = (static_cast<float>(cz) + 0.5f) * kChunkSizeZ - origin_z_;
+  [[nodiscard]] float distance_sq(int cx, int cz) const noexcept {
+    const float dx =
+        (static_cast<float>(cx) + 0.5f) * kChunkSizeX - origin_x_;
+    const float dz =
+        (static_cast<float>(cz) + 0.5f) * kChunkSizeZ - origin_z_;
     return dx * dx + dz * dz;
   }
 
-  void worker_loop() {
-    for (;;) {
-      Job job;
-      {
-        std::unique_lock<std::mutex> lock(mutex_);
-        cv_.wait(lock, [this] { return stopping_ || queue_count_ != 0; });
-        if (stopping_ && queue_count_ == 0) return;
-        std::size_t best = 0;
-        float best_d2 = std::numeric_limits<float>::max();
-        for (std::size_t i = 0; i < queue_count_; ++i) {
-          const float d2 = distance_sq(jobs_[i].snapshot.cx,
-                                        jobs_[i].snapshot.cz);
-          if (d2 < best_d2) { best_d2 = d2; best = i; }
-        }
-        job = std::move(jobs_[best]);
-        --queue_count_;
-        if (best != queue_count_) jobs_[best] = std::move(jobs_[queue_count_]);
-      }
-
-      Result result;
-      result.revision = job.snapshot.revision;
-      const ws::world::ChunkCoord address{job.snapshot.cx, job.snapshot.cz};
-      // The consumer swaps its previous scratch buffers back into this
-      // chunk's slot. Reclaim them before meshing so each chunk reuses its
-      // own tile-vector capacities instead of allocating on every edit.
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto published = completed_.find(address);
-        if (published != completed_.end()) result.tiles.swap(published->second.tiles);
-      }
-      const auto mesh_start = std::chrono::steady_clock::now();
-      mesh_chunk_snapshot(job.snapshot, result.tiles);
-      result.mesh_ms = std::chrono::duration<float, std::milli>(
-          std::chrono::steady_clock::now() - mesh_start).count();
-      for (const CpuMeshData& tile : result.tiles) {
-        result.vertex_count += static_cast<std::uint32_t>(tile.vertices.size());
-        result.index_count += static_cast<std::uint32_t>(tile.indices.size());
-      }
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        auto published = completed_.find(address);
-        if (published == completed_.end()) {
-          published = completed_.emplace(address, Result{}).first;
-        }
-        Result& slot = published->second;
-        if (result.revision == revisions_[address]) {
-          slot.ready = true;
-          slot.revision = result.revision;
-          slot.mesh_ms = result.mesh_ms;
-          slot.vertex_count = result.vertex_count;
-          slot.index_count = result.index_count;
-          slot.tiles.swap(result.tiles);
-        } else {
-          // A newer request owns the next build for this chunk. Return the
-          // completed stale buffers to the slot so that build can reuse them.
-          if (!slot.ready && slot.tiles.empty()) slot.tiles.swap(result.tiles);
-          ++stale_discarded_;
-        }
-      }
-    }
+  [[nodiscard]] static ws::jobs::Priority priority_for(float d2) noexcept {
+    if (d2 <= 64.0f * 64.0f) return ws::jobs::Priority::high;
+    if (d2 <= 192.0f * 192.0f) return ws::jobs::Priority::normal;
+    return ws::jobs::Priority::low;
   }
 
-  std::unique_ptr<Job[]> jobs_;
-  std::size_t queue_count_ = 0;
+  [[nodiscard]] std::size_t busy_count() const noexcept {
+    std::size_t count = 0;
+    for (const auto& [address, entry] : entries_) {
+      if (entry.job.busy()) ++count;
+    }
+    return count;
+  }
+
+  ws::jobs::JobSystem& jobs_;
   float origin_x_ = 0.0f;
   float origin_z_ = 0.0f;
-  RevisionBook revisions_;
-  ResultBook completed_;
+  EntryBook entries_;
   std::uint64_t coalesced_ = 0;
   std::uint64_t stale_discarded_ = 0;
-  mutable std::mutex mutex_;
-  std::condition_variable cv_;
-  bool stopping_ = false;
-  std::thread worker_;
 };
 
 }  // namespace voxel

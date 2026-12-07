@@ -213,9 +213,12 @@ skips the app (the repo's gating contract).
 ## The architecture
 
 ```
-src/world.hpp/.cpp    the voxel data model and 3D detail pass (caves, ore,
-                      vegetation), greedy meshing and a zero-copy
-                      VoxelGrid3D view over chunks.
+src/world.hpp/.cpp    the sparse voxel data model and 3D detail pass (caves, ore,
+                      vegetation), independent chunk generation, greedy meshing
+                      and a zero-copy VoxelGrid3D view over chunks.
+src/chunk_streamer.hpp/.cpp
+                      bounded generation requests/Results and eviction on the
+                      shared ws::jobs pool; only the owner thread mutates World.
 src/terrain_world_profile.hpp
                       shared world-unit scales and output settings for the
                       authoritative WorldSampler pipeline.
@@ -245,10 +248,12 @@ production-plan task that changes ownership or behavior edits this list
 (the work itself is tracked in `docs/VOXEL_GAME_PRODUCTION_PLAN.md`).
 
 **World and simulation**
-- No chunk streaming: the 16×16 world (256×256×64) exists up front as a
-  fixed box surrounded by void. The 3D cave and ore fields add CPU work
-  during startup generation; terrain is generated once rather than
-  streamed (streaming is plan Phase 2).
+- Chunk lifecycle and bounded streaming run for the legacy/benchmark
+  procedural world on the shared `ws::jobs` pool, including cancellation,
+  distance priorities and mesh-job reclamation on unload. Normal PNG-based
+  gameplay still reconstructs only its 256×256 seed region; direct
+  `WorldSampler` region streaming is T2.4. The ten-minute walking and
+  frame-time acceptance run for the complete streaming phase remains open.
 - No persistence of player edits, inventory or player state: only the
   terrain PNG + metadata are saved. Editing blocks and quitting loses the
   edits (persistence is plan Phase 3).

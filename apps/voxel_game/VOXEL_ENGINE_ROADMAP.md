@@ -18,7 +18,7 @@ memory, low frame-time variance and static dispatch.
 
 | Module | Responsibility |
 |---|---|
-| `ws::world` (future) | Chunk storage, coordinates, revisions, dirty state, load/evict lifecycle, CPU mesh data |
+| `ws::world` | Chunk storage, coordinates, revisions, dirty state and the generic load/evict lifecycle; mesh data stays renderer-independent in the app |
 | `ws::world::generation` (future) | Deterministic terrain, biome, cave, ore and decoration passes |
 | `voxel` application | Block/item IDs, material definitions, rules, recipes and game content |
 | `voxel::VoxelRenderer` | GPU chunk meshes, uploads, draw ordering and GPU lifetime |
@@ -26,8 +26,9 @@ memory, low frame-time variance and static dispatch.
 | `ws::gameplay` | Inventory, crafting and tool capability evaluation |
 | `ws::audio` | Audio DSP and playback |
 
-The generic chunk-storage template currently lives in `ws::gameplay`; move it
-only as a deliberate API migration, never by duplicating the implementation.
+The generic storage lives in `ws::world`: the app uses its sparse
+`ChunkDirectory`; the old fixed `ChunkedGrid3D` remains only beside the
+one-release `ws::gameplay` alias pending that compatibility removal.
 
 ## Milestones
 
@@ -138,11 +139,15 @@ Dirt/grass/wood/planks are hand-harvestable but faster with the right tool.
   not an extent, and negative world coordinates resolve to negative
   chunks. The removed `kWorldSizeX/Z`, `kChunkCount` and `chunk_slot()` are
   not coming back.)
-- [ ] Explicit states: absent, requested, generating, resident, dirty,
-  meshing, ready-to-upload, saving and evictable.
+- [x] Explicit states: absent, requested, generating, resident, dirty,
+  meshing, ready-to-upload, saving and evictable (`ws::world` owns the exact
+  transition table; the app owns generation/mesh/eviction policy).
+- [x] Generate and mesh on one `ws::jobs` pool, prioritized by player distance,
+  with cooperative cancellation outside the keep band and bounded per-frame
+  generation, Result integration, mesh admission/upload and unload work.
 - [ ] Add vertical chunking only when world-height/streaming requirements justify it.
 - [ ] Benchmark 16³, 16×32×16 and current 16×64×16 layouts.
-- [ ] Bound generation and unload work per frame.
+- [x] Bound generation and unload work per frame.
 
 Do not blindly copy Luanti's 16³ MapBlock. The current 16×64×16 chunk has
 16,384 cells. A 16³ chunk has 4,096 cells and would produce four times as

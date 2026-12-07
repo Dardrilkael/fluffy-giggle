@@ -4,7 +4,7 @@
 # supplies the generic RGBA voxel format. The app-owned terrain adapter
 # translates generic voxel IDs into this game's block and biome vocabulary.
 find_package(Threads REQUIRED)
-ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::world ws::rgba_terrain_core ws::image)
+ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::world ws::jobs ws::rgba_terrain_core ws::image)
 target_sources(voxel_game PRIVATE
   src/terrain_import.cpp src/terrain_world_io.cpp
   src/gameplay_session.cpp src/screens.cpp src/menus.cpp src/hud.cpp
@@ -20,7 +20,7 @@ ws_add_test(voxel_session
   SOURCES src/world.cpp src/gameplay_session.cpp src/menus.cpp src/hud.cpp
           tests/test_voxel_session.cpp
   LINK ws::ui
-  DEPENDS ws::physics ws::audio ws::gameplay ws::world)
+  DEPENDS ws::physics ws::audio ws::gameplay ws::world ws::jobs)
 if(TARGET test_voxel_session)
   target_include_directories(test_voxel_session PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -39,7 +39,7 @@ ws_add_test(voxel_logic
   SOURCES src/world.cpp tests/test_voxel_logic.cpp
           tests/test_world_directory.cpp
   LINK ws::ui
-  DEPENDS ws::physics ws::audio ws::gameplay ws::world)
+  DEPENDS ws::physics ws::audio ws::gameplay ws::world ws::jobs)
 if(TARGET test_voxel_logic)
   # The suite uses the public VoxelGrid3D API; add the physics include
   # path explicitly because LINK is link-only for non-library consumers.
@@ -52,7 +52,7 @@ endif()
 ws_add_test(voxel_block_defs
   SOURCES src/world.cpp tests/test_block_defs.cpp
   LINK ws::ui
-  DEPENDS ws::physics ws::gameplay ws::world)
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs)
 if(TARGET test_voxel_block_defs)
   target_include_directories(test_voxel_block_defs PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -62,7 +62,7 @@ endif()
 ws_add_test(voxel_mining
   SOURCES src/world.cpp tests/test_mining.cpp
   LINK ws::ui
-  DEPENDS ws::physics ws::gameplay ws::world)
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs)
 if(TARGET test_voxel_mining)
   target_include_directories(test_voxel_mining PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -72,11 +72,24 @@ endif()
 ws_add_test(voxel_terrain_import
   SOURCES src/world.cpp src/terrain_import.cpp tests/test_terrain_import.cpp
   LINK ws::ui
-  DEPENDS ws::physics ws::gameplay ws::world ws::rgba_terrain_core)
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::rgba_terrain_core)
 if(TARGET test_voxel_terrain_import)
   target_include_directories(test_voxel_terrain_import PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
+endif()
+
+# T2.3: bounded generation/integration/unload on the same ws::jobs pool as
+# meshing. The generators in this suite are tiny deterministic chunks; no GPU.
+ws_add_test(voxel_streaming
+  SOURCES src/world.cpp src/chunk_streamer.cpp tests/test_chunk_streamer.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs)
+if(TARGET test_voxel_streaming)
+  target_include_directories(test_voxel_streaming PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+  target_link_libraries(test_voxel_streaming PRIVATE Threads::Threads)
 endif()
 
 # The frame harness: the app's own frame rendered headless on a real
@@ -95,7 +108,7 @@ if(WS_VOXEL_GPU_TESTS)
     SOURCES src/renderer.cpp src/world.cpp
             tests/test_voxel_frame_gpu.cpp
     LINK ws::ui
-    DEPENDS ws::gfx ws::physics ws::gameplay ws::world)
+    DEPENDS ws::gfx ws::physics ws::gameplay ws::world ws::jobs)
   if(TARGET test_voxel_frame_gpu)
     target_include_directories(test_voxel_frame_gpu PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}/src"

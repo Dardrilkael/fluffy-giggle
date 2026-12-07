@@ -40,6 +40,7 @@
 
 #include "audio_bridge.hpp"
 #include "bench.hpp"
+#include "chunk_streamer.hpp"
 #include "game_state.hpp"
 #include "gameplay_session.hpp"
 #include "hud.hpp"
@@ -70,7 +71,17 @@ constexpr std::uint32_t kSeed = 0xC0FFEEu;
 
 class VoxelApp final : public ws::ui::App {
  public:
-  explicit VoxelApp(const ws::ui::AppConfig& config) : App(config) {}
+  explicit VoxelApp(const ws::ui::AppConfig& config)
+      : App(config),
+        voxel_renderer_(jobs_),
+        streamer_(jobs_, [](ws::world::ChunkCoord address,
+                            const ws::jobs::CancelToken& cancel) {
+          return voxel::World::generate_chunk(address, kSeed, cancel);
+        }) {
+    streamer_.set_unload_callback([this](int cx, int cz) {
+      voxel_renderer_.unload_chunk(cx, cz);
+    });
+  }
 
  protected:
   void on_event(ws::input::Event& e) override {
@@ -91,6 +102,7 @@ class VoxelApp final : public ws::ui::App {
   }
 
   void on_setup() override {
+    install_job_system(jobs_);
     // A benchmark distance override changes only the view range; the
     // world, seed, spawn point and camera orientation remain identical
     // between runs.
@@ -110,6 +122,10 @@ class VoxelApp final : public ws::ui::App {
     if (terrain_requested || bench_seconds > 0.0f) state_.enter_world();
     if (!terrain_requested &&
         state_.current() != voxel::game::GameState::EntryMenu) {
+      // The compatibility world starts from the legacy seed region. T2.3
+      // streams beyond it; PNG imports stay authoritative and are not handed
+      // to the procedural generator (direct sampler regions are T2.4).
+      streamer_enabled_ = true;
       session_.generate(kSeed);
     } else if (terrain_requested) {
       // PNG + metadata are authoritative (the optional voxel artifact
@@ -127,6 +143,11 @@ class VoxelApp final : public ws::ui::App {
     world_loaded_ =
         state_.current() != voxel::game::GameState::EntryMenu;
     if (world_loaded_) {
+      voxel::ChunkStreamer::Config stream_config;
+      stream_config.view_radius = std::max(1, static_cast<int>(
+          settings_.render_distance / static_cast<float>(voxel::kChunkSizeX)));
+      stream_config.keep_radius = stream_config.view_radius + 2;
+      streamer_.set_config(stream_config);
       const float generation_ms =
           voxel::perf::ms_since(generation_start);
       // The player queries the world's chunk storage directly. Terrain
@@ -216,6 +237,10 @@ class VoxelApp final : public ws::ui::App {
     collect_gpu_stats(timings);
     const auto priority = session_.player().eye_position();
     voxel_renderer_.set_priority_origin(priority.x, priority.z);
+    if (streamer_enabled_ && world_loaded_) {
+      streamer_.update(session_.world(), priority.x, priority.z);
+      voxel_renderer_.request_dirty(session_.world(), 4);
+    }
     voxel_renderer_.process_completed(session_.world(), 2, &timings);
 
     const r2d::FrameSize frame = r2d::frame_size();
@@ -272,7 +297,7 @@ class VoxelApp final : public ws::ui::App {
   }
 
   [[nodiscard]] bool wants_frame() const override {
-    return loader_.generating();
+    return loader_.generating() || (streamer_enabled_ && world_loaded_);
   }
 
  private:
@@ -392,8 +417,12 @@ class VoxelApp final : public ws::ui::App {
   }
 
   // --- the state -----------------------------------------------------------------
+  // Declaration order is teardown order's contract: streamer and renderer
+  // join their handles before the shared pool is destroyed.
+  ws::jobs::JobSystem jobs_{};
   voxel::session::Session session_{};
   voxel::VoxelRenderer voxel_renderer_;
+  voxel::ChunkStreamer streamer_;
   voxel::settings_menu::Settings settings_{};
   voxel::game::StateMachine state_{};
   voxel::input::Mapper input_{};
@@ -402,6 +431,7 @@ class VoxelApp final : public ws::ui::App {
   voxel::hud::FpsCounter fps_{};
 
   bool world_loaded_ = false;
+  bool streamer_enabled_ = false;
   bool entry_preview_loaded_ = false;
   r2d::Texture terrain_preview_texture_{};
   bool combined_rgb_preview_ = false;
