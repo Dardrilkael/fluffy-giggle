@@ -148,6 +148,15 @@ Dirt/grass/wood/planks are hand-harvestable but faster with the right tool.
 - [ ] Add vertical chunking only when world-height/streaming requirements justify it.
 - [ ] Benchmark 16³, 16×32×16 and current 16×64×16 layouts.
 - [x] Bound generation and unload work per frame.
+- [x] Generate normal Play directly from typed `WorldSampler` regions, with
+  one shared, lazily initialized hydrology cache per sampler/plan. No PNG is
+  generated, written, read or reconstructed in continuous production
+  streaming; PNG is an explicit preview/import product only.
+- [x] Make the current production boundary explicit: a 4096×4096 plan at
+  routing scale 8, mapped to signed game X/Z `[-2048,2047]`. Out-of-plan
+  requests are refused before job submission and terminal out-of-plan Results
+  are discarded once. Larger hydrological worlds still require cached
+  regional flow graphs, not an "unlimited world" claim.
 
 Do not blindly copy Luanti's 16³ MapBlock. The current 16×64×16 chunk has
 16,384 cells. A 16³ chunk has 4,096 cells and would produce four times as

@@ -15,6 +15,20 @@ inline constexpr float kMaximumHeight = 56.0f;
 inline constexpr std::uint32_t kVolumeHeight = 64;
 inline constexpr std::uint32_t kSeaLevel = 12;
 
+// One finite production plan, centered on signed game coordinate zero. The
+// 512x512 routing grid stays below WorldSampler's one-million-cell safety cap.
+inline constexpr std::int64_t kProductionWidth = 4096;
+inline constexpr std::int64_t kProductionDepth = 4096;
+inline constexpr std::int64_t kProductionOriginX = -kProductionWidth / 2;
+inline constexpr std::int64_t kProductionOriginZ = -kProductionDepth / 2;
+inline constexpr std::int64_t kPreviewOriginX =
+    (kProductionWidth - 256) / 2;
+inline constexpr std::int64_t kPreviewOriginZ =
+    (kProductionDepth - 256) / 2;
+inline constexpr std::uint32_t kGeneratorVersion = 1;
+inline constexpr const char* kGeneratorIdentity =
+    "ws.voxel.world-sampler";
+
 inline constexpr double kContinentScale = 133.12;
 inline constexpr double kProvinceScale = 58.88;
 inline constexpr double kEcosystemScale = 30.72;
@@ -34,6 +48,20 @@ inline constexpr double kRoutingCellScale = 8.0;
     plan.hydrology.routing_cell_scale = kRoutingCellScale;
     plan.validate();
     return plan;
+}
+
+[[nodiscard]] inline ws::rgba_terrain_core::WorldPlan make_production_plan(
+    std::uint64_t seed) {
+    return make_world_plan(kProductionWidth, kProductionDepth, seed);
+}
+
+// The only signed-game -> finite-plan translation used by production terrain.
+[[nodiscard]] inline constexpr std::int64_t plan_x(std::int64_t game_x) {
+    return game_x - kProductionOriginX;
+}
+
+[[nodiscard]] inline constexpr std::int64_t plan_z(std::int64_t game_z) {
+    return game_z - kProductionOriginZ;
 }
 
 [[nodiscard]] inline ws::rgba_terrain_core::TerrainSettings settings() {

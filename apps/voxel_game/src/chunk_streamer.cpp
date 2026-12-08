@@ -32,6 +32,13 @@ ChunkStreamer::ChunkStreamer(ws::jobs::JobSystem& jobs, Generator generator,
 
 ChunkStreamer::~ChunkStreamer() { clear(); }
 
+void ChunkStreamer::reset_generator(Generator generator,
+                                    AdmissionPredicate admission) {
+  clear();
+  generator_ = std::move(generator);
+  admission_ = std::move(admission);
+}
+
 void ChunkStreamer::set_config(Config config) noexcept {
   config.view_radius = std::max(0, config.view_radius);
   config.keep_radius = std::max(config.view_radius, config.keep_radius);
@@ -70,6 +77,10 @@ void ChunkStreamer::integrate_completed(World& world, ChunkCoord focus) {
     it = requests_.erase(it);
     ++integrated;
 
+    if (admission_ && !admission_(address)) {
+      ++discards_;
+      continue;  // terminal out-of-plan work must not be admitted again
+    }
     if (!generated) {
       if (state == ws::jobs::JobState::cancelled) {
         ++cancellations_;
@@ -110,7 +121,8 @@ void ChunkStreamer::admit(World& world, ChunkCoord focus) {
     for (int dx = -config_.view_radius; dx <= config_.view_radius; ++dx) {
       const ChunkCoord address{focus.x + dx, focus.z + dz};
       const int d = std::max(std::abs(dx), std::abs(dz));
-      if (!world.has_chunk(address.x, address.z) &&
+      if ((!admission_ || admission_(address)) &&
+          !world.has_chunk(address.x, address.z) &&
           requests_.find(address) == requests_.end()) {
         candidates.push_back(Candidate{address, d});
       }

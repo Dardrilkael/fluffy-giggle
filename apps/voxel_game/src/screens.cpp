@@ -61,30 +61,11 @@ void refresh_preview_texture(const Context& context) {
 }
 
 void enter_current_world(const Context& context) {
-  if (!*context.preview_loaded) {
-    context.loader->set_status(
-        "Load or generate a PNG preview before playing.");
-    return;
-  }
-  if (!*context.world_loaded) {
-    try {
-      context.loader->import_map(context.session->world());
-      context.session->spawn();
-      perf::FrameTimings rebuild_metrics{};
-      context.renderer->rebuild_all(context.session->world(),
-                                    &rebuild_metrics);
-      *context.world_loaded = true;
-    } catch (const std::exception& exception) {
-      context.loader->set_status(std::string("Could not load world: ") +
-                                 exception.what());
-      ws::core::error("voxel: {}", context.loader->status());
-      return;
-    }
-  }
-  context.state->enter_world();
+  // Production Play is seed-driven and never imports a preview. The app enters
+  // gameplay only after pre-warm and spawn-chunk residency have completed.
+  context.loader->start_play();
   (void)context.input->take_click();
   context.input->reset_look();
-  // The shell sets the hidden cursor mode itself (the app hook).
 }
 
 void execute_entry_action(const Context& context,
@@ -150,9 +131,7 @@ bool apply_overlay_keys(const Context& context, const input::Intents& intents) {
   return true;
 }
 
-void poll_generation(const Context& context) {
-  using State = loader::WorldLoader::State;
-  if (context.loader->poll() != State::PreviewReady) return;
+void refresh_completed_preview(const Context& context) {
   try {
     refresh_preview_texture(context);
     *context.preview_loaded = true;

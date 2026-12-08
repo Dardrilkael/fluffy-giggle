@@ -46,6 +46,7 @@
 #include "hud.hpp"
 #include "input_mapper.hpp"
 #include "perf.hpp"
+#include "production_terrain.hpp"
 #include "renderer.hpp"
 #include "screens.hpp"
 #include "settings_menu.hpp"
@@ -222,7 +223,13 @@ class VoxelApp final : public ws::ui::App {
     if (dead_) {
       return;
     }
-    voxel::screens::poll_generation(context());
+    const auto loader_state = loader_.poll();
+    if (loader_state == voxel::loader::WorldLoader::State::PreviewReady) {
+      voxel::screens::refresh_completed_preview(context());
+    } else if (loader_state ==
+               voxel::loader::WorldLoader::State::ProductionReady) {
+      start_production_world();
+    }
     const auto now = std::chrono::steady_clock::now();
     const float dt =
         last_time_.has_value()
@@ -238,8 +245,23 @@ class VoxelApp final : public ws::ui::App {
     const auto priority = session_.player().eye_position();
     voxel_renderer_.set_priority_origin(priority.x, priority.z);
     if (streamer_enabled_ && world_loaded_) {
-      streamer_.update(session_.world(), priority.x, priority.z);
+      streamer_.update(session_.world(),
+                       awaiting_production_spawn_ ? 0.0f : priority.x,
+                       awaiting_production_spawn_ ? 0.0f : priority.z);
       voxel_renderer_.request_dirty(session_.world(), 4);
+      if (awaiting_production_spawn_ &&
+          session_.world().has_chunk(0, 0)) {
+        try {
+          session_.spawn(0, 0);
+          awaiting_production_spawn_ = false;
+          state_.enter_world();
+          loader_.set_status("Production world ready.");
+        } catch (const std::exception& exception) {
+          loader_.set_status(std::string("Could not spawn: ") + exception.what());
+          streamer_enabled_ = false;
+          awaiting_production_spawn_ = false;
+        }
+      }
     }
     voxel_renderer_.process_completed(session_.world(), 2, &timings);
 
@@ -301,6 +323,33 @@ class VoxelApp final : public ws::ui::App {
   }
 
  private:
+  void start_production_world() {
+    const auto sampler = loader_.sampler();
+    if (!sampler) {
+      loader_.set_status("Production terrain has no initialized sampler.");
+      return;
+    }
+    const voxel::ProductionTerrainGenerator generator{sampler};
+    // Join the old jobs and discard its GPU meshes before resetting its cells.
+    streamer_.reset_generator(
+        [generator](ws::world::ChunkCoord address,
+                    const ws::jobs::CancelToken& cancel) {
+          return generator.generate(address, cancel);
+        },
+        voxel::production_plan_contains);
+    voxel_renderer_.destroy_all();
+    session_.world().reset_empty();
+    voxel::ChunkStreamer::Config config;
+    config.view_radius = std::max(1, static_cast<int>(
+        settings_.render_distance / static_cast<float>(voxel::kChunkSizeX)));
+    config.keep_radius = config.view_radius + 2;
+    streamer_.set_config(config);
+    world_loaded_ = true;
+    streamer_enabled_ = true;
+    awaiting_production_spawn_ = true;
+    loader_.set_status("Streaming spawn terrain...");
+  }
+
   // --- the playing frame ----------------------------------------------------
   void run_playing_frame(const voxel::input::Intents& intents,
                          bool instant_dig, float frame_dt, float fw,
@@ -432,6 +481,7 @@ class VoxelApp final : public ws::ui::App {
 
   bool world_loaded_ = false;
   bool streamer_enabled_ = false;
+  bool awaiting_production_spawn_ = false;
   bool entry_preview_loaded_ = false;
   r2d::Texture terrain_preview_texture_{};
   bool combined_rgb_preview_ = false;

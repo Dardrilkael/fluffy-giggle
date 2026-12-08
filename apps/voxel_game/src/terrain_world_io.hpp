@@ -5,6 +5,8 @@
 
 #include "terrain_import.hpp"
 
+namespace ws::rgba_terrain_core { class WorldSampler; }
+
 namespace voxel::terrain_world_io {
 
 struct MapFiles {
@@ -25,6 +27,9 @@ struct MapFiles {
 // currently uses native 256x256 X/Z
 // resolution; one map pixel corresponds to one horizontal metre (one block).
 void generate_png_map(const MapFiles& files, std::uint32_t seed);
+// Shares the caller's already-cached production plan with normal Play.
+void generate_png_map(const MapFiles& files,
+                      const ws::rgba_terrain_core::WorldSampler& sampler);
 
 // Writes a display-only 2x2 grayscale sheet of the PNG's exact R, G, B and A
 // bytes. The authoritative terrain PNG and its encoded pixels are untouched.

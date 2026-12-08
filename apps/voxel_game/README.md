@@ -7,13 +7,18 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
 
 ## What you get
 
-- **A procedurally generated 256 × 64 × 256 voxel world** (16×16 chunks of
-  16×64×16): the authoritative `rgba_terrain_core::WorldSampler` generates
-  the 2D elevation, climate, biome, and globally routed hydrology fields.
-  The existing voxel pass adds underground caves, clustered ore veins and
-  trees on top of that sampled surface. All generation is deterministic per
-  seed (default seed `0xC0FFEE`).
-- **World entry screen**: a fresh launch starts with no terrain world generated or loaded. Choose a seed, increment/decrement it or randomize it, then select **Generate / Regenerate PNG**. Terrain sampling runs in the background and writes the authoritative RGBA PNG plus metadata. The result is loaded as a preview behind the menu; it does not enter gameplay. **Load Saved PNG / Preview** loads the previous map without starting the game. **Play World** is enabled only after a map has been previewed and is the only menu action that enters gameplay.
+- **A streamed, deterministic production world**: 16×64×16 chunks are
+  generated directly from `rgba_terrain_core::WorldSampler`'s typed elevation,
+  climate, biome and globally routed hydrology regions. Normal Play performs
+  no PNG encoding, decoding or file I/O. The current production plan is a
+  finite 4096×4096-block world centered on signed game coordinates
+  `[-2048,2047]` (default seed `0xC0FFEE`).
+- **World entry screen**: choose or randomize a seed, then select **Play
+  World**. The app pre-warms shared plan hydrology on a worker, streams the
+  spawn chunk and enters gameplay only after it is resident; no preview is
+  required. **Generate Optional PNG Preview** separately exports a centered
+  256×256 region of the same plan for inspection or bounded import. **Load
+  Saved PNG / Preview** loads that export without starting gameplay.
 - **A first-person player**: WASD movement, mouse look, space jump
   (~1.5 m apex — clears a full block with margin), shift sprint. The
   player uses a backend-independent swept-AABB character controller
@@ -33,7 +38,8 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
 ## Terrain-generation ownership
 
 `libs/rgba_terrain_core/src/world_sampler.cpp` is the single authoritative
-2D world generator used by the voxel game's PNG pipeline. It owns gradient
+2D world generator used by both direct production streaming and the optional
+PNG preview/import pipeline. It owns gradient
 noise, continental and regional terrain, climate, biome selection, and
 finite-world hydrology. The game-specific world profile is centralized in
 `src/terrain_world_profile.hpp`; its feature scales are expressed in world
@@ -66,10 +72,16 @@ gameplay world-generation path.
 
 ## Generating and loading worlds
 
-The title screen generates the game's native 256×256 map without an external
-script. The seed is editable with the minus/plus buttons or **randomize**.
-**Generate New World / Play** writes these authoritative files relative to
-the process working directory:
+**Play World** needs only the selected seed. It initializes the shared
+4096×4096 plan hydrology once on a worker, then each generation job samples
+and reconstructs only its own 16×16 typed region. Chunks can stream across
+signed coordinates and beyond the old 256×256 preview footprint. Out-of-plan
+addresses are rejected before submission.
+
+**Generate Optional PNG Preview** independently exports the centered 256×256
+region at sampler origin `(1920,1920)`, corresponding to signed game origin
+`(-128,-128)`, and writes these files relative to the process working
+directory:
 
 ```
 worlds/generated-world/terrain.png
@@ -77,8 +89,10 @@ worlds/generated-world/terrain.rgba-terrain
 ```
 
 The PNG uses RGBA terrain v2: R/G are 16-bit height, B stores the surface
-material and feature flags, and A stores the full biome ID. The game rebuilds
-the voxel volume from those two files and imports it directly.
+material and feature flags, and A stores the full biome ID. Its sidecar also
+records the seed, 4096×4096 plan, preview origin and generator identity.
+Only an explicit preview/import action reconstructs a bounded voxel volume
+from these files.
 
 
 The same generation pass also writes the typed, reusable data-map collection
@@ -102,9 +116,9 @@ display-only diagnostics:
 
 The original RGBA v2 `terrain.png` and `.rgba-terrain` sidecar remain the
 voxel import source. The additional maps do not change or participate in the
-game's terrain reconstruction. The current game profile remains 256x256 at 1 metre per pixel (one terrain
-sample per 1-metre voxel block). Larger resolutions and multi-resolution
-regional tiling are future work, not part of this first export implementation.
+game's terrain reconstruction. The exported preview is 256×256 at 1 metre per
+pixel, while the production sampler plan is 4096×4096. Multi-resolution
+regional tiling and hydrology beyond that finite plan are future work.
 
 Each generated world also writes diagnostic preview PNGs under
 `worlds/generated-world/diagnostics/`. These are display-only outputs and do
@@ -130,8 +144,9 @@ previews use normalization across the entire routing grid, so their values
 remain visually consistent when the same world is generated in separate
 regions. The watershed, Strahler and river-class layers are categorical
 diagnostics; their labels are stable for a given seed and world extent. A separate
-`.rgba-voxels` file is not required. Generation stays on a worker thread;
-the PNG import and GPU chunk-mesh upload happen on the main/render thread.
+`.rgba-voxels` file is not required. Preview generation and Play pre-warm stay
+on workers. Normal chunk generation also runs on workers; world adoption and
+GPU mesh upload happen on the main/render thread.
 
 On Android, the app's working directory is changed to its private internal
 data directory, so the generated files stay inside app storage. The desktop
@@ -248,12 +263,12 @@ production-plan task that changes ownership or behavior edits this list
 (the work itself is tracked in `docs/VOXEL_GAME_PRODUCTION_PLAN.md`).
 
 **World and simulation**
-- Chunk lifecycle and bounded streaming run for the legacy/benchmark
-  procedural world on the shared `ws::jobs` pool, including cancellation,
-  distance priorities and mesh-job reclamation on unload. Normal PNG-based
-  gameplay still reconstructs only its 256×256 seed region; direct
-  `WorldSampler` region streaming is T2.4. The ten-minute walking and
-  frame-time acceptance run for the complete streaming phase remains open.
+- Chunk lifecycle and bounded streaming run for both production and the
+  legacy/benchmark world on the shared `ws::jobs` pool. Normal Play samples
+  typed regions directly, with shared hydrology and no PNG work. Production
+  is finite at 4096×4096 blocks; larger globally routed/eroded worlds require
+  cached regional flow graphs. The ten-minute walking, boundary-safety and
+  target-GPU frame-time acceptance runs remain open.
 - No persistence of player edits, inventory or player state: only the
   terrain PNG + metadata are saved. Editing blocks and quitting loses the
   edits (persistence is plan Phase 3).

@@ -6,7 +6,7 @@
 find_package(Threads REQUIRED)
 ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::world ws::jobs ws::rgba_terrain_core ws::image)
 target_sources(voxel_game PRIVATE
-  src/terrain_import.cpp src/terrain_world_io.cpp
+  src/terrain_import.cpp src/terrain_world_io.cpp src/production_terrain.cpp
   src/gameplay_session.cpp src/screens.cpp src/menus.cpp src/hud.cpp
   src/world_loader.cpp src/audio_bridge.cpp)
 target_link_libraries(voxel_game PRIVATE Threads::Threads)
@@ -90,6 +90,20 @@ if(TARGET test_voxel_streaming)
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
   target_link_libraries(test_voxel_streaming PRIVATE Threads::Threads)
+endif()
+
+# T2.4: production sampler regions become owned chunks without World or PNG
+# access. Streaming integration drives signed coordinates and the finite edge.
+ws_add_test(voxel_production_terrain
+  SOURCES src/world.cpp src/production_terrain.cpp src/chunk_streamer.cpp
+          tests/test_production_terrain.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::rgba_terrain_core)
+if(TARGET test_voxel_production_terrain)
+  target_include_directories(test_voxel_production_terrain PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+  target_link_libraries(test_voxel_production_terrain PRIVATE Threads::Threads)
 endif()
 
 # The frame harness: the app's own frame rendered headless on a real

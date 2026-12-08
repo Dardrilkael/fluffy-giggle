@@ -1,5 +1,7 @@
 #include "terrain_import.hpp"
 
+#include "terrain_mapping.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -17,64 +19,6 @@ using ws::rgba_terrain_core::VoxelVolume;
     TerrainImportError code, std::string message) {
   return ws::core::fail(static_cast<std::int32_t>(code),
                         "voxel.terrain_import", std::move(message));
-}
-
-[[nodiscard]] bool map_solid_material(std::uint8_t material,
-                                      Block& block) noexcept {
-  // RGBA terrain v2 surface-material vocabulary. ID 5 remains a
-  // legacy stone alias; IDs 6..15 were added with the expanded biome plan.
-  switch (material) {
-    case 1: block = Block::grass; return true;
-    case 2: block = Block::dirt; return true;
-    case 3: block = Block::stone; return true;
-    case 4: block = Block::sand; return true;
-    case 5: block = Block::stone; return true;
-    case 6: block = Block::gravel; return true;
-    case 7: block = Block::clay; return true;
-    case 8: block = Block::snow; return true;
-    case 9: block = Block::ice; return true;
-    case 10: block = Block::sandstone; return true;
-    case 11: block = Block::mud; return true;
-    case 12: block = Block::mossy_stone; return true;
-    case 13: block = Block::red_sand; return true;
-    case 14: block = Block::basalt; return true;
-    case 15: block = Block::peat; return true;
-    default: return false;
-  }
-}
-
-[[nodiscard]] bool map_biome(std::uint8_t biome, Biome& result) noexcept {
-  // Preserve the legacy v1 biome meanings (IDs 0..7). The v2 generator
-  // deliberately starts detailed land biomes at ID 8 so old PNGs never
-  // acquire a different biome simply because the vocabulary expanded.
-  switch (biome) {
-    case 0: result = Biome::plains; return true;  // ocean
-    case 1: result = Biome::forest; return true;
-    case 2: result = Biome::forest; return true;
-    case 3: result = Biome::forest; return true;
-    case 4: result = Biome::desert; return true;
-    case 5: result = Biome::mountain; return true;
-    case 6: result = Biome::forest; return true;
-    case 7: result = Biome::mountain; return true;
-    default:
-      if (biome < 8 || biome > 27) return false;
-      result = static_cast<Biome>(biome - 4);
-      return true;
-  }
-}
-
-[[nodiscard]] bool map_voxel(const Voxel& voxel, Block& block) noexcept {
-  switch (voxel.kind) {
-    case VoxelKind::Air:
-      block = Block::air;
-      return true;
-    case VoxelKind::Water:
-      block = Block::water;
-      return true;
-    case VoxelKind::Solid:
-      return map_solid_material(voxel.material_id, block);
-  }
-  return false;
 }
 
 }  // namespace
@@ -107,7 +51,7 @@ ws::core::Result<TerrainImportReport> import_terrain_volume(
       for (std::size_t x = 0; x < volume.width; ++x) {
         const Voxel& voxel = volume.at(x, y, z);
         Block block = Block::air;
-        if (!map_voxel(voxel, block)) {
+        if (!terrain_mapping::map_voxel(voxel, block)) {
           const auto kind = static_cast<unsigned>(voxel.kind);
           if (voxel.kind == VoxelKind::Solid) {
             return import_error(
@@ -123,10 +67,7 @@ ws::core::Result<TerrainImportReport> import_terrain_volume(
                   " at x=" + std::to_string(x) + " y=" +
                   std::to_string(y) + " z=" + std::to_string(z));
         }
-        const bool density_supported =
-            (voxel.kind == VoxelKind::Air && voxel.density == 0) ||
-            (voxel.kind == VoxelKind::Solid && voxel.density == 255) ||
-            (voxel.kind == VoxelKind::Water && voxel.density == 255);
+        const bool density_supported = terrain_mapping::supported_density(voxel);
         if (!density_supported) {
           return import_error(
               TerrainImportError::unsupported_density,
@@ -147,7 +88,7 @@ ws::core::Result<TerrainImportReport> import_terrain_volume(
     for (std::size_t x = 0; x < volume.width; ++x) {
       const Voxel& first = volume.at(x, 0, z);
       Biome biome = Biome::plains;
-      if (!map_biome(first.biome_id, biome)) {
+      if (!terrain_mapping::map_biome(first.biome_id, biome)) {
         return import_error(
             TerrainImportError::unsupported_biome_id,
             "unsupported biome ID " + std::to_string(first.biome_id) +
@@ -185,7 +126,7 @@ ws::core::Result<TerrainImportReport> import_terrain_volume(
       for (std::size_t x = 0; x < volume.width; ++x) {
         const Voxel& voxel = volume.at(x, y, z);
         Block block = Block::air;
-        (void)map_voxel(voxel, block);  // guaranteed by the preflight pass
+        (void)terrain_mapping::map_voxel(voxel, block);  // guaranteed by the preflight pass
         (void)world.set_block(static_cast<int>(x), static_cast<int>(y),
                               static_cast<int>(z), block);
       }
@@ -195,7 +136,7 @@ ws::core::Result<TerrainImportReport> import_terrain_volume(
     for (std::size_t x = 0; x < volume.width; ++x) {
       const Voxel& first = volume.at(x, 0, z);
       Biome biome = Biome::plains;
-      (void)map_biome(first.biome_id, biome);  // guaranteed by preflight
+      (void)terrain_mapping::map_biome(first.biome_id, biome);  // guaranteed by preflight
       (void)world.set_column_metadata(
           static_cast<int>(x), static_cast<int>(z), biome,
           first.feature_flags);

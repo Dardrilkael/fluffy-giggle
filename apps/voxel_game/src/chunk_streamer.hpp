@@ -36,6 +36,8 @@ class ChunkStreamer {
   // Called immediately before World::unload_chunk. The renderer uses this to
   // cancel/forget meshing and destroy every GPU mesh for the address.
   using UnloadCallback = std::function<void(int, int)>;
+  // Finite generators reject addresses here, before a job is allocated.
+  using AdmissionPredicate = std::function<bool(ws::world::ChunkCoord)>;
 
   struct Stats {
     std::size_t in_flight = 0;
@@ -56,6 +58,10 @@ class ChunkStreamer {
   ChunkStreamer& operator=(const ChunkStreamer&) = delete;
 
   void set_config(Config config) noexcept;
+  // Owner-thread-only generator swap: joins old generation work before a new
+  // world can admit jobs. World contents are deliberately left to the caller.
+  void reset_generator(Generator generator,
+                       AdmissionPredicate admission = {});
   void set_unload_callback(UnloadCallback on_unload) {
     on_unload_ = std::move(on_unload);
   }
@@ -91,6 +97,7 @@ class ChunkStreamer {
 
   ws::jobs::JobSystem& jobs_;
   Generator generator_;
+  AdmissionPredicate admission_;
   Config config_{};
   UnloadCallback on_unload_;
   RequestBook requests_;

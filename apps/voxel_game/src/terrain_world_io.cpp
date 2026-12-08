@@ -155,7 +155,8 @@ void write_watershed_ids(
 [[nodiscard]] std::string maps_manifest_text(
     const ws::rgba_terrain_core::WorldDataMapImages& maps,
     std::size_t width, std::size_t depth,
-    const ws::rgba_terrain_core::TerrainSettings& settings) {
+    const ws::rgba_terrain_core::TerrainSettings& settings,
+    std::uint64_t seed) {
   std::ostringstream json;
   json << std::setprecision(17);
   json
@@ -163,10 +164,15 @@ void write_watershed_ids(
       << "  \"schema_version\": 1,\n"
       << "  \"width\": " << width << ",\n"
       << "  \"height\": " << depth << ",\n"
-      << "  \"origin_world\": [0, 0],\n"
-      << "  \"coordinate_convention\": \"X east, Z south; row-major; pixel (0,0) is world coordinate (0,0)\",\n"
+      << "  \"origin_world\": [" << terrain_world_profile::kPreviewOriginX
+      << ", " << terrain_world_profile::kPreviewOriginZ << "],\n"
+      << "  \"coordinate_convention\": \"X east, Z south; row-major; pixel (0,0) is the recorded origin_world\",\n"
       << "  \"horizontal_scale_m_per_pixel\": 1.0,\n"
-      << "  \"world_extent_m\": [" << width << ", " << depth << "],\n"
+      << "  \"world_extent_m\": [" << terrain_world_profile::kProductionWidth
+      << ", " << terrain_world_profile::kProductionDepth << "],\n"
+      << "  \"world_seed\": " << seed << ",\n"
+      << "  \"generator\": \"" << terrain_world_profile::kGeneratorIdentity << "\",\n"
+      << "  \"generator_version\": " << terrain_world_profile::kGeneratorVersion << ",\n"
       << "  \"maps\": [\n";
 
   struct Entry {
@@ -237,7 +243,8 @@ void write_world_data_maps(
     const std::filesystem::path& directory,
     const ws::rgba_terrain_core::WorldDataMapImages& maps,
     std::size_t width, std::size_t depth,
-    const ws::rgba_terrain_core::TerrainSettings& settings) {
+    const ws::rgba_terrain_core::TerrainSettings& settings,
+    std::uint64_t seed) {
   std::filesystem::create_directories(directory);
 #define WS_WRITE_GRAY16(name, filename) write_gray16_map(directory / filename, maps.name)
   WS_WRITE_GRAY16(elevation, "elevation.png");
@@ -276,16 +283,17 @@ void write_world_data_maps(
   if (!manifest) {
     throw std::runtime_error("could not create world maps manifest");
   }
-  manifest << maps_manifest_text(maps, width, depth, settings);
+  manifest << maps_manifest_text(maps, width, depth, settings, seed);
   manifest.flush();
   if (!manifest) {
     throw std::runtime_error("could not finish writing world maps manifest");
   }
 }
 
-[[nodiscard]] std::string metadata_text() {
-  return
-      "# RGBA terrain data map v2\n"
+[[nodiscard]] std::string metadata_text(std::uint64_t seed) {
+  std::ostringstream text;
+  text
+      << "# RGBA terrain data map v2\n"
       "format_version=2\n"
       "channel.r=height16_msb\n"
       "channel.g=height16_lsb\n"
@@ -302,7 +310,15 @@ void write_world_data_maps(
       "deep_material=3\n"
       "water_material=6\n"
       "default_biome=0\n"
-      "solid_density=255\n";
+      "solid_density=255\n"
+      << "world_seed=" << seed << "\n"
+      << "plan_width=" << terrain_world_profile::kProductionWidth << "\n"
+      << "plan_depth=" << terrain_world_profile::kProductionDepth << "\n"
+      << "region_origin_x=" << terrain_world_profile::kPreviewOriginX << "\n"
+      << "region_origin_z=" << terrain_world_profile::kPreviewOriginZ << "\n"
+      << "generator_id=" << terrain_world_profile::kGeneratorIdentity << "\n"
+      << "generator_version=" << terrain_world_profile::kGeneratorVersion << "\n";
+  return text.str();
 }
 
 }  // namespace
@@ -316,32 +332,39 @@ MapFiles generated_map_files() {
 }
 
 void generate_png_map(const MapFiles& files, std::uint32_t seed) {
+  const ws::rgba_terrain_core::WorldSampler sampler(
+      terrain_world_profile::make_production_plan(seed));
+  generate_png_map(files, sampler);
+}
+
+void generate_png_map(
+    const MapFiles& files,
+    const ws::rgba_terrain_core::WorldSampler& sampler) {
   if (files.png.empty() || files.metadata.empty()) {
     throw std::invalid_argument("terrain output paths must not be empty");
   }
+  if (sampler.plan().width != terrain_world_profile::kProductionWidth ||
+      sampler.plan().depth != terrain_world_profile::kProductionDepth) {
+    throw std::invalid_argument("preview requires the production world plan");
+  }
 
-  // The data-map's extent: the loader maps the RGBA/sampler region one
-  // to one onto the seed region (kSeedChunksX*16 by kSeedChunksZ*16), so
-  // no source column is lost to resampling. This is map policy, NOT a
-  // world extent - the world itself has none (see world.hpp).
+  // The optional preview is a centered bounded window of the exact same plan
+  // used by direct production streaming. Normal Play never calls this path.
   const auto width = static_cast<std::size_t>(kSeedSizeX);
   const auto depth = static_cast<std::size_t>(kSeedSizeZ);
-  auto plan = terrain_world_profile::make_world_plan(
-      static_cast<std::int64_t>(width), static_cast<std::int64_t>(depth), seed);
-
-  const ws::rgba_terrain_core::WorldSampler sampler(std::move(plan));
   const auto settings = terrain_world_profile::settings();
   ws::rgba_terrain_core::WorldClimateDiagnosticImages climate_diagnostics;
   ws::rgba_terrain_core::WorldHydrologyDiagnosticImages hydrology_diagnostics;
   ws::rgba_terrain_core::WorldDataMapImages data_maps;
   const auto image = sampler.generate_rgba_region(
-      0, 0, width, depth, settings,
+      terrain_world_profile::kPreviewOriginX,
+      terrain_world_profile::kPreviewOriginZ, width, depth, settings,
       &climate_diagnostics, &hydrology_diagnostics, &data_maps);
   const auto bytes = flatten_rgba(image);
 
   if (!files.data_maps_directory.empty()) {
     write_world_data_maps(files.data_maps_directory, data_maps,
-                          width, depth, settings);
+                          width, depth, settings, sampler.plan().seed);
   }
 
   if (!files.diagnostics_directory.empty()) {
@@ -403,7 +426,7 @@ void generate_png_map(const MapFiles& files, std::uint32_t seed) {
   if (!sidecar) {
     throw std::runtime_error("could not create terrain metadata sidecar");
   }
-  sidecar << metadata_text();
+  sidecar << metadata_text(sampler.plan().seed);
   sidecar.flush();
   if (!sidecar) {
     throw std::runtime_error("could not finish writing terrain metadata sidecar");

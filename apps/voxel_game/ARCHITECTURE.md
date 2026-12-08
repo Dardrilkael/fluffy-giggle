@@ -16,18 +16,22 @@ owning one seam:
 | `hud.hpp/.cpp` | crosshair, mining bar, hotbar and stats painting, plus the fps counter |
 | `menus.hpp/.cpp` | entry/pause/settings/inventory painting and the engine-free click resolution |
 | `screens.hpp/.cpp` | the per-state frame bodies over the module bundle |
-| `world_loader.hpp/.cpp` | the title screen's map lifecycle: seed, async PNG generation, previews, the env-var terrain import |
+| `world_loader.hpp/.cpp` | the title screen's seed lifecycle: async production-sampler pre-warm, optional PNG previews and the env-var terrain import |
+| `production_terrain.hpp/.cpp` | pure typed-region → owned-chunk generation, finite-plan admission and the signed-game/plan coordinate boundary |
 | `chunk_streamer.hpp/.cpp` | owner-thread request admission, distance priorities, cancellation, bounded Result adoption and farthest-first eviction; generation itself is an immutable-input `ws::jobs` task |
 | `audio_bridge.hpp/.cpp` | the session's sound events to the device (early reflections through `voxel_audio.hpp`) |
 
 The headless session suite (`test_voxel_session`) drives the gameplay
 session by scripted intents with no window or GPU.
-`terrain_world_io.cpp` still owns the game's RGBA v2 map generation and
-PNG import adapter. CPU terrain sampling and PNG/sidecar writing run on
-a background future; the main thread polls its completion, reconstructs
-the voxel volume from the saved PNG + metadata, replaces the world,
-respawns the player and rebuilds GPU chunk meshes. No renderer or
-world-storage object is accessed by the worker.
+`terrain_world_io.cpp` owns optional RGBA v2 preview generation and the
+bounded PNG import adapter. Both optional export and production Play create
+the same finite production sampler. Play pre-warms hydrology on a background
+future without producing files; `ProductionTerrainGenerator` workers then
+sample typed 16×16 regions and return owned chunks. Only the owner thread
+adopts chunks, requests meshes and uploads them. No renderer or world-storage
+object is accessed by a worker. PNG import remains an explicit bounded
+developer path and does a full-world replacement; normal Play does not call
+it or synchronously rebuild all meshes.
 
 The voxel world's ownership boundary is CPU-only: `World` owns a sparse
 `ws::world::ChunkDirectory<Chunk>` and builds renderer-independent CPU mesh
@@ -74,13 +78,20 @@ The sound adapter (`voxel_audio.hpp`) is deliberately the boundary between the t
 ## RGBA terrain import
 
 The app owns the adapter between `ws::rgba_terrain_core`'s generic
-voxel IDs and this game's `Block`/`Biome` vocabulary. `terrain_world_io.cpp`
-also owns the title screen's saved-map path (`worlds/generated-world/`) and
-writes the generator's RGBA v2 PNG + metadata pair. The reusable terrain
-library does not depend on the game. The terrain source is a 256x256 map
-mapped one to one onto a 256x256 SEED REGION of a world with no fixed
-extent (`ws::world::ChunkDirectory` - the loaded set IS the world), which
-keeps the current 256x256 data-map resolution without resampling.
+voxel IDs and this game's `Block`/`Biome` vocabulary in
+`terrain_mapping.hpp`. Normal Play does not use the PNG importer: it samples
+a finite 4096×4096 plan directly into owned chunks, with one app-owned
+translation between signed game X/Z `[-2048,2047]` and nonnegative plan
+coordinates. Production chunks are `-128..127` on X/Z; the finite admission
+predicate refuses partial chunks at the boundary. Generic storage remains
+sparse and has no fixed extent; the limit belongs to this sampler policy.
+Larger globally eroded worlds require cached regional flow graphs.
+
+`terrain_world_io.cpp` owns the optional centered 256×256 preview under
+`worlds/generated-world/` and writes its RGBA v2 PNG + metadata pair. The
+preview is at sampler origin `(1920,1920)` (signed game `(-128,-128)`) and
+uses the same plan and hydrology as gameplay. The reusable terrain library does not
+depend on the game.
 
 The import preflights dimensions, voxel kinds, supported material IDs, biome
 IDs, full/empty density and column-consistent feature metadata before clearing the world. Generic
@@ -99,8 +110,8 @@ $env:WS_VOXEL_TERRAIN_META = "C:\terrain\terrain.rgba-terrain"
 
 The app decodes the PNG, reconstructs the voxel volume from its pixels and
 metadata, and imports that in-memory volume directly. No persisted voxel file
-is required. With none of the terrain variables set, the original seeded
-procedural world remains the default.
+is required. With none of the terrain variables set, the title screen's
+seed-driven direct production streamer is used.
 
 An optional persisted voxel artifact can be checked against a fresh
 reconstruction for debugging or regression validation:

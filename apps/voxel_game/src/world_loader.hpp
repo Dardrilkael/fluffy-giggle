@@ -9,8 +9,10 @@
 
 #include <cstdint>
 #include <future>
+#include <memory>
 #include <string>
 
+#include "production_terrain.hpp"
 #include "terrain_world_io.hpp"
 #include "world.hpp"
 
@@ -22,7 +24,8 @@ class WorldLoader {
   enum class State {
     Idle,        // no job in flight
     Running,     // generation still going
-    PreviewReady,  // job finished (or saved map loaded) - previews on disk
+    PreviewReady,  // explicit preview finished; previews are on disk
+    ProductionReady,  // Play pre-warm finished; sampler() is ready
     Failed,      // generation/load failed; status_ carries the reason
   };
 
@@ -56,6 +59,13 @@ class WorldLoader {
   // Starts the async PNG generation job (a click on GENERATE while one
   // is running is ignored, as before).
   void start_generation();
+  // Pre-warms production terrain without touching PNG files. Completion is
+  // reported as ProductionReady; the owner thread then swaps the generator.
+  void start_play();
+  [[nodiscard]] std::shared_ptr<
+      const ws::rgba_terrain_core::WorldSampler> sampler() const noexcept {
+    return production_sampler_;
+  }
 
   // Drives the job from the frame loop. PreviewReady fires exactly once
   // per finished job (the previews are already rebuilt); Failed likewise.
@@ -82,7 +92,10 @@ class WorldLoader {
  private:
   std::uint32_t world_seed_;
   bool generation_in_progress_ = false;
-  std::future<void> generation_job_{};
+  std::future<std::shared_ptr<const ws::rgba_terrain_core::WorldSampler>>
+      generation_job_{};
+  std::shared_ptr<const ws::rgba_terrain_core::WorldSampler> production_sampler_;
+  bool play_requested_ = false;
   std::string generation_status_;
 };
 

@@ -18,12 +18,9 @@ Session::Session() {
   (void)inventory_.add(Item::sand, 16);
 }
 
-void Session::spawn() {
-  // Spawn at the seed region's centre. The region is a LOADER choice, not
-  // a world extent, so the probe below asks the world's loaded set rather
-  // than a bounds test that no longer exists.
-  const int origin_x = kSeedSizeX / 2;
-  const int origin_z = kSeedSizeZ / 2;
+void Session::spawn(int origin_x, int origin_z) {
+  // Production uses signed origin (0,0); compatibility runs retain the old
+  // seed-region center. Only loaded columns are valid candidates.
   int spawn_x = -1;
   int spawn_z = -1;
   int surface = -1;

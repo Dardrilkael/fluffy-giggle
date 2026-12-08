@@ -325,22 +325,25 @@ CMakeLists only wire ws libraries together.
 
 ## voxel_game RGBA terrain import
 
-`apps/voxel_game/src/terrain_import.cpp` is the game-owned adapter between
+`apps/voxel_game/src/terrain_mapping.hpp` is the game-owned mapping between
 `ws::rgba_terrain_core` generic voxel/material/biome IDs and the game's
-`Block` and `Biome` enums. Do not move this mapping into the reusable
-terrain library. The terrain source is a 256x256 map, which the loader
-maps one to one onto a 256x256 SEED REGION of a world that has no fixed
-extent - the world is the set of loaded chunks (T2.2's
-`ws::world::ChunkDirectory`), so this is map policy, not a world size.
+`Block` and `Biome` enums, shared by direct generation and bounded import.
+Do not move this mapping into the reusable terrain library. Normal Play uses
+`ProductionTerrainGenerator` to sample exactly one typed 16x16 region per
+chunk from a finite 4096x4096 production plan; signed game X/Z is
+`[-2048,2047]`. It performs no PNG work. A 256x256 centered PNG preview is
+an optional export of that same plan, not the source for continuous world
+streaming.
 
 A normal desktop launch opens the title screen with no terrain world
-generated or loaded. The menu can load the saved PNG + metadata as a preview,
-or generate/regenerate them in the background and then preview the result.
-Previewing does not enter gameplay; **Play World** is the explicit transition
-that starts the player in the currently previewed map. The optional
+generated or loaded. **Play World** pre-warms shared sampler hydrology in the
+background, installs direct chunk streaming and waits for spawn-chunk
+residency; it does not require or import a preview. The menu can separately
+generate or load the optional PNG + metadata preview. The
 `WS_VOXEL_TERRAIN_PNG` and `WS_VOXEL_TERRAIN_META` environment variables
-remain available for direct-import/developer runs; PNG + metadata are
-authoritative, while `WS_VOXEL_TERRAIN_VOXELS` is optional validation only.
+remain explicit bounded-import/developer inputs; PNG + metadata are
+authoritative for that import, while `WS_VOXEL_TERRAIN_VOXELS` is optional
+validation only.
 
 The adapter preflights the full source before replacing world data. It
 preserves X/Z coordinates, per-column biome and feature flags, and accepts

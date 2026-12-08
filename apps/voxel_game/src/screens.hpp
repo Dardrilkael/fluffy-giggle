@@ -78,9 +78,8 @@ void run_inventory(const Context& context, const input::Intents& intents,
 [[nodiscard]] bool apply_overlay_keys(const Context& context,
                                       const input::Intents& intents);
 
-// Drives the in-flight generation job; on completion rebuilds the
-// preview texture and marks the preview loaded.
-void poll_generation(const Context& context);
+// Uploads a completed explicit PNG preview. Play itself never needs this.
+void refresh_completed_preview(const Context& context);
 
 // Rebuilds the preview files + texture from the saved map and marks
 // the preview loaded (the on_setup and LOAD SAVED paths). Throws on

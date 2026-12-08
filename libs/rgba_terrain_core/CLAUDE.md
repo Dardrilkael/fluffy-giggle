@@ -22,7 +22,7 @@ Reusable CPU-side terrain data-map and voxel reconstruction library.
 - World feature scales use absolute world units, independent of total world dimensions.
 - Chunk/region output samples global coordinates; independently generated neighboring regions must stitch exactly.
 - Diagnostic previews are independent disposable RGBA8 images; never use them as terrain inputs. Climate preview layers are emitted from the same deterministic samples and do not change the authoritative RGBA data map.
-- Hydrology uses an absolute world-coordinate D8 grid, fixed-window flow accumulation and local spill-level basin detection; never cache chunk-local flow state or make output depend on generation order.
+- Hydrology uses an absolute world-coordinate D8 grid, fixed-window flow accumulation and local spill-level basin detection; never cache chunk-local flow state or make output depend on generation order. Whole-plan baseline/eroded grids are private immutable state initialized through `std::call_once` and shared by copied samplers; region calls must not rebuild or mutate them after publication.
 - v2 maps store the full biome byte in A and pack four feature flags with a four-bit material ID in B; v1 maps remain readable. Ocean water is inferred from biome 0; inland water is inferred from river/lake flags.
 - Avoid per-voxel heap allocations.
 

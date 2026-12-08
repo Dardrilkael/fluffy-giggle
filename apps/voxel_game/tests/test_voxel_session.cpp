@@ -429,10 +429,10 @@ TEST_CASE("menus: the entry screen's clicks resolve engine-free") {
   auto action =
       voxel::menu_ui::entry_click(ready, fw, fh, 640.0f, 392.0f);
   CHECK(action.kind == Kind::Play);
-  // Without a preview, PLAY is disabled - the click does nothing.
-  const Model not_ready{false, false, false, true, 42u, nullptr};
-  action = voxel::menu_ui::entry_click(not_ready, fw, fh, 640.0f, 392.0f);
-  CHECK(action.kind == Kind::None);
+  // PLAY is seed-driven and does not require a PNG preview.
+  const Model no_preview{false, false, false, true, 42u, nullptr};
+  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 640.0f, 392.0f);
+  CHECK(action.kind == Kind::Play);
   // GENERATE (button 0) at y=266 works regardless of the preview.
   action = voxel::menu_ui::entry_click(ready, fw, fh, 640.0f, 276.0f);
   CHECK(action.kind == Kind::Generate);

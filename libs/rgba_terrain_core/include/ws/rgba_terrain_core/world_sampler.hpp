@@ -4,6 +4,7 @@
 #include <ws/rgba_terrain_core/world_plan.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace ws::rgba_terrain_core {
@@ -223,6 +224,11 @@ private:
         double terrain_elevation_offset = 0.0) const;
 
     WorldPlan plan_;
+
+    // Copies share the immutable whole-plan hydrology context. The cache is
+    // implementation-only: region calls initialize it once and then only read.
+    struct HydrologyCache;
+    std::shared_ptr<HydrologyCache> hydrology_cache_;
 };
 
 }  // namespace ws::rgba_terrain_core

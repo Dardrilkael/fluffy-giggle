@@ -88,6 +88,39 @@ TerrainMetadata load_metadata(const std::string& path) {
   optional_u8("water_material",result.settings.water_material);
   optional_u8("default_biome",result.settings.default_biome);
   optional_u8("solid_density",result.settings.solid_density);
+  const bool has_identity = values.find("world_seed") != values.end() ||
+      values.find("plan_width") != values.end() ||
+      values.find("plan_depth") != values.end() ||
+      values.find("region_origin_x") != values.end() ||
+      values.find("region_origin_z") != values.end() ||
+      values.find("generator_id") != values.end() ||
+      values.find("generator_version") != values.end();
+  if (has_identity) {
+    auto optional_u64=[&](const std::string& key, std::uint64_t& target) {
+      const auto& v=required(key); std::size_t used=0; unsigned long long parsed=0;
+      try { parsed=std::stoull(v,&used); }
+      catch(...) { throw std::runtime_error("invalid integer for "+key); }
+      if(used!=v.size()) throw std::runtime_error("invalid integer for "+key);
+      target=static_cast<std::uint64_t>(parsed);
+    };
+    auto optional_i64=[&](const std::string& key, std::int64_t& target) {
+      const auto& v=required(key); std::size_t used=0; long long parsed=0;
+      try { parsed=std::stoll(v,&used); }
+      catch(...) { throw std::runtime_error("invalid integer for "+key); }
+      if(used!=v.size()) throw std::runtime_error("invalid integer for "+key);
+      target=static_cast<std::int64_t>(parsed);
+    };
+    optional_u64("world_seed",result.world_seed);
+    optional_i64("plan_width",result.plan_width);
+    optional_i64("plan_depth",result.plan_depth);
+    optional_i64("region_origin_x",result.region_origin_x);
+    optional_i64("region_origin_z",result.region_origin_z);
+    optional_u32("generator_version",result.generator_version);
+    result.generator_identity=required("generator_id");
+    if(result.plan_width<=0 || result.plan_depth<=0 || result.generator_version==0)
+      throw std::runtime_error("invalid generated-world identity");
+    result.has_world_identity=true;
+  }
   result.layout.validate();
   for(const auto& [key,value]:values) {
     (void)value;
@@ -96,7 +129,10 @@ TerrainMetadata load_metadata(const std::string& path) {
        key!="sea_level" && key!="subsurface_depth" && key!="water_threshold" &&
        key!="default_material" && key!="subsurface_material" &&
        key!="deep_material" && key!="water_material" && key!="default_biome" &&
-       key!="solid_density")
+       key!="solid_density" && key!="world_seed" && key!="plan_width" &&
+       key!="plan_depth" && key!="region_origin_x" &&
+       key!="region_origin_z" && key!="generator_id" &&
+       key!="generator_version")
       throw std::runtime_error("unknown metadata key: "+key);
   }
   return result;

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <queue>
 #include <stdexcept>
 #include <tuple>
@@ -1587,9 +1589,8 @@ double sample_elevation_offset(const std::vector<double>& offsets,
     return top * (1.0 - tz) + bottom * tz;
 }
 
-// Whole-world coarse drainage context. Building this once per RGBA region keeps
-// flow accumulation continuous across output chunks and avoids reconstructing
-// a 13x13 terrain neighborhood for every output pixel.
+// Whole-world coarse drainage context. It is initialized once per sampler plan;
+// subsequent regions share immutable lookups instead of rebuilding global flow.
 struct HydrologyGrid {
     std::size_t width = 0;
     std::size_t height = 0;
@@ -1919,7 +1920,15 @@ void validate_terrain_settings(const TerrainSettings& settings) {
 
 }  // namespace
 
-WorldSampler::WorldSampler(WorldPlan plan) : plan_(std::move(plan)) {
+struct WorldSampler::HydrologyCache {
+    std::once_flag once;
+    HydrologyGrid baseline;
+    HydrologyGrid eroded;
+};
+
+WorldSampler::WorldSampler(WorldPlan plan)
+    : plan_(std::move(plan)),
+      hydrology_cache_(std::make_shared<HydrologyCache>()) {
     plan_.validate();
 }
 
@@ -2109,14 +2118,17 @@ RgbaImage WorldSampler::generate_rgba_region(
         throw std::out_of_range("RGBA region lies outside the finite world");
     }
 
-    // Build a hydrology grid with erosion_enabled = false to match the
-    // baseline terrain's lake classification for exact ocean check.
-    WorldPlan baseline_plan = plan_;
-    baseline_plan.hydrology.erosion_enabled = false;
-    const HydrologyGrid baseline_hydrology = build_hydrology_grid(baseline_plan);
-
-    // Build the eroded terrain's hydrology grid (with erosion enabled)
-    const HydrologyGrid hydrology_grid = build_hydrology_grid(plan_);
+    // Whole-plan routing is shared by copied samplers and initialized exactly
+    // once. call_once publishes both grids before any region reads them; if
+    // construction throws, the next call retries rather than caching failure.
+    std::call_once(hydrology_cache_->once, [this] {
+        WorldPlan baseline_plan = plan_;
+        baseline_plan.hydrology.erosion_enabled = false;
+        hydrology_cache_->baseline = build_hydrology_grid(baseline_plan);
+        hydrology_cache_->eroded = build_hydrology_grid(plan_);
+    });
+    const HydrologyGrid& baseline_hydrology = hydrology_cache_->baseline;
+    const HydrologyGrid& hydrology_grid = hydrology_cache_->eroded;
 
     if (hydrology_diagnostics != nullptr) {
         initialize_diagnostic_image(

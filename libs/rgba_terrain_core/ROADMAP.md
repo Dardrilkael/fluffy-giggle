@@ -44,7 +44,7 @@ remain recorded for later reconsideration.
 - [x] Export small RGBA regions through the existing height/material/biome/flags packing.
 - [x] Verify that independently generated adjacent regions produce identical shared-edge data.
 - [ ] Add a versioned world-plan serializer and AI planner adapter.
-- [ ] Extend chunk reconstruction and game streaming to consume generated regions directly.
+- [x] Extend chunk reconstruction and game streaming to consume generated regions directly. (`voxel_game` normal Play uses typed regions without PNG I/O; copied samplers share immutable, once-initialized baseline/eroded hydrology grids. Production uses one explicit finite 4096×4096 plan.)
 
 ## 7. Coupled environmental simulation — FOUNDATION
 - [x] Derive temperature from latitude and elevation using a configurable lapse rate.
@@ -57,7 +57,7 @@ remain recorded for later reconsideration.
 - [x] Estimate precipitation-weighted local watershed contributions without a world-sized raster.
 - [x] Detect local closed depressions as candidate lakes and classify river channels.
 - [x] Carve river beds into the existing height channel and reconstruct inland water voxels.
-- [ ] Replace bounded local accumulation/depression heuristics with cached regional flow graphs and priority-flood basin filling.
+- [ ] Replace the current finite whole-plan hydrology/erosion strategy with cached regional flow graphs and priority-flood basin filling for larger worlds. (Per-plan baseline/eroded grids are now shared by copied samplers and initialized once; the existing one-million-routing-cell cap remains.)
 - [ ] Add soil-water storage, infiltration, evaporation and seasonal climate.
 - [ ] Replace the compact single prevailing-wind model with authored regional/circulation fields.
 

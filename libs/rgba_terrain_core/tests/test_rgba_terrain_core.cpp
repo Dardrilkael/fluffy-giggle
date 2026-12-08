@@ -278,3 +278,44 @@ TEST_CASE("RGBA terrain image decoding and voxel reconstruction") {
     CHECK(analysis.materials[1] + analysis.materials[4] +
                analysis.materials[5] == 64u * 64u);
 }
+
+TEST_CASE("metadata preserves optional generated-world identity") {
+    const auto path = std::filesystem::temp_directory_path() /
+                      "rgba_terrain_world_identity.rgba-terrain";
+    {
+        std::ofstream out(path);
+        out << "format_version=2\n"
+            << "channel.r=height16_msb\n"
+            << "channel.g=height16_lsb\n"
+            << "channel.b=material_feature_flags\n"
+            << "channel.a=biome_id\n"
+            << "min_height=0\nmax_height=56\n"
+            << "world_seed=12648430\n"
+            << "plan_width=4096\nplan_depth=4096\n"
+            << "region_origin_x=1920\nregion_origin_z=1920\n"
+            << "generator_id=ws.voxel.world-sampler\n"
+            << "generator_version=1\n";
+        REQUIRE(static_cast<bool>(out));
+    }
+    const auto metadata = load_metadata(path.string());
+    std::error_code error;
+    std::filesystem::remove(path, error);
+    CHECK(metadata.has_world_identity);
+    CHECK(metadata.world_seed == 12648430u);
+    CHECK(metadata.plan_width == 4096);
+    CHECK(metadata.plan_depth == 4096);
+    CHECK(metadata.region_origin_x == 1920);
+    CHECK(metadata.region_origin_z == 1920);
+    CHECK(metadata.generator_identity == "ws.voxel.world-sampler");
+    CHECK(metadata.generator_version == 1u);
+
+    {
+        std::ofstream out(path);
+        out << "channel.r=height16_msb\nchannel.g=height16_lsb\n"
+            << "channel.b=material_feature_flags\nchannel.a=biome_id\n"
+            << "min_height=0\nmax_height=56\nworld_seed=1\n";
+        REQUIRE(static_cast<bool>(out));
+    }
+    CHECK_THROWS_AS((void)load_metadata(path.string()), std::runtime_error);
+    std::filesystem::remove(path, error);
+}

@@ -7,15 +7,78 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
 using namespace ws::rgba_terrain_core;
+
+namespace {
+
+template <class Map>
+bool same_map(const Map& left, const Map& right) {
+    return left.width == right.width && left.height == right.height &&
+           left.pixels == right.pixels;
+}
+
+bool same_rgba(const RgbaImage& a, const RgbaImage& b) {
+    return a.width == b.width && a.height == b.height &&
+        std::equal(a.pixels.begin(), a.pixels.end(), b.pixels.begin(),
+                   b.pixels.end(), [](const Rgba8& left, const Rgba8& right) {
+                       return left.r == right.r && left.g == right.g &&
+                           left.b == right.b && left.a == right.a;
+                   });
+}
+
+bool same_data_maps(const WorldDataMapImages& a, const WorldDataMapImages& b) {
+#define WS_SAME_MAP(name) same_map(a.name, b.name) &&
+    return a.temperature_min_c == b.temperature_min_c &&
+        a.temperature_max_c == b.temperature_max_c &&
+        a.flow_accumulation_max == b.flow_accumulation_max &&
+        a.flow_accumulation_log_encoded == b.flow_accumulation_log_encoded &&
+        a.lake_depth_max_m == b.lake_depth_max_m &&
+        a.mountain_peak_distance_max_m == b.mountain_peak_distance_max_m &&
+        a.hydraulic_delta_max == b.hydraulic_delta_max &&
+        a.thermal_delta_max == b.thermal_delta_max &&
+        a.fluvial_delta_max == b.fluvial_delta_max &&
+        WS_SAME_MAP(elevation)
+        WS_SAME_MAP(lake_bed_elevation)
+        WS_SAME_MAP(mountain_strength)
+        WS_SAME_MAP(temperature)
+        WS_SAME_MAP(humidity)
+        WS_SAME_MAP(precipitation)
+        WS_SAME_MAP(orographic_lift)
+        WS_SAME_MAP(rain_shadow)
+        WS_SAME_MAP(ocean_moisture)
+        WS_SAME_MAP(flow_accumulation)
+        WS_SAME_MAP(river_strength)
+        WS_SAME_MAP(lake_depth)
+        WS_SAME_MAP(river_influence)
+        WS_SAME_MAP(mountain_peak_distance)
+        WS_SAME_MAP(hydraulic_erosion_delta)
+        WS_SAME_MAP(thermal_erosion_delta)
+        WS_SAME_MAP(fluvial_terrain_delta)
+        WS_SAME_MAP(ocean_mask)
+        WS_SAME_MAP(biome_id)
+        WS_SAME_MAP(ecosystem_id)
+        WS_SAME_MAP(material_id)
+        WS_SAME_MAP(feature_flags)
+        WS_SAME_MAP(drainage_direction)
+        WS_SAME_MAP(stream_order)
+        WS_SAME_MAP(river_class)
+        WS_SAME_MAP(lake_mask)
+        WS_SAME_MAP(watershed_id)
+        true;
+#undef WS_SAME_MAP
+}
+
+}  // namespace
 
 TEST_CASE("world plans validate finite worlds and independent spatial scales") {
     auto plan = make_default_world_plan(4000000, 2000000, 0xC0FFEEu);
@@ -1170,6 +1233,54 @@ TEST_CASE("typed world maps preserve terrain data and chunk alignment") {
     }
     CHECK(west.width == 32u);
     CHECK(east.width == 64u);
+}
+
+TEST_CASE("copied samplers share deterministic cached regions across threads") {
+    auto plan = make_default_world_plan(128, 128, 0xCAC4EDu);
+    plan.hydrology.routing_cell_scale = 8.0;
+    const WorldSampler original(std::move(plan));
+    const WorldSampler copied = original;
+    TerrainSettings settings;
+    settings.min_height = 0.0f;
+    settings.max_height = 56.0f;
+    settings.volume_height = 64;
+    settings.sea_level = 12;
+
+    struct Region {
+        RgbaImage image;
+        WorldDataMapImages maps;
+    };
+    std::array<Region, 4> expected;
+    std::array<Region, 4> actual;
+    constexpr std::array<std::array<std::int64_t, 2>, 4> origins{{
+        {{0, 0}}, {{16, 0}}, {{0, 16}}, {{16, 16}}
+    }};
+    for (std::size_t i = 0; i < origins.size(); ++i) {
+        expected[i].image = copied.generate_rgba_region(
+            origins[i][0], origins[i][1], 16, 16, settings,
+            nullptr, nullptr, &expected[i].maps);
+    }
+
+    std::atomic<bool> start{false};
+    std::array<std::thread, 4> workers;
+    for (std::size_t i = 0; i < workers.size(); ++i) {
+        workers[i] = std::thread([&, i] {
+            const WorldSampler worker_copy = original;
+            while (!start.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+            actual[i].image = worker_copy.generate_rgba_region(
+                origins[i][0], origins[i][1], 16, 16, settings,
+                nullptr, nullptr, &actual[i].maps);
+        });
+    }
+    start.store(true, std::memory_order_release);
+    for (auto& worker : workers) worker.join();
+
+    for (std::size_t i = 0; i < origins.size(); ++i) {
+        CHECK(same_rgba(actual[i].image, expected[i].image));
+        CHECK(same_data_maps(actual[i].maps, expected[i].maps));
+    }
 }
 
 

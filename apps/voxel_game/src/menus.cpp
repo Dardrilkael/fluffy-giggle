@@ -86,7 +86,7 @@ EntryAction entry_click(const EntryModel& model, float frame_width,
   } else if (!model.generating &&
              entry_hit(buttons[1], mouse_x, mouse_y)) {
     action.kind = EntryAction::Kind::LoadSaved;
-  } else if (!model.generating && model.preview_loaded &&
+  } else if (!model.generating &&
              entry_hit(buttons[2], mouse_x, mouse_y)) {
     action.kind = EntryAction::Kind::Play;
   } else if (!model.generating &&
@@ -218,12 +218,11 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
 
   const auto buttons = entry_buttons(frame_width, frame_height);
   const char* labels[4] = {
-      model.generating ? "GENERATING PNG..." : "GENERATE / REGENERATE PNG",
+      model.generating ? "GENERATING..." : "GENERATE OPTIONAL PNG PREVIEW",
       "LOAD SAVED PNG  /  PREVIEW", "PLAY WORLD", "QUIT GAME"};
   for (std::size_t i = 0; i < buttons.size(); ++i) {
     const bool disabled = (model.generating && i != 0u) ||
-                          (i == 1u && !model.saved_available) ||
-                          (i == 2u && !model.preview_loaded);
+                          (i == 1u && !model.saved_available);
     const bool hovered =
         !disabled && entry_hit(buttons[i], mouse_x, mouse_y);
     draw_entry_button(buttons[i], labels[i], hovered, disabled, font);

@@ -60,7 +60,7 @@ class Session {
   // Places the player on the nearest dry column around the center
   // (ring search; an all-water map falls back to the seabed). Throws
   // when no solid spawn exists - the shell's setup reports it dead.
-  void spawn();
+  void spawn(int origin_x = kSeedSizeX / 2, int origin_z = kSeedSizeZ / 2);
 
   // Inventory crafting + selection.
   [[nodiscard]] Inventory& inventory() noexcept { return inventory_; }
