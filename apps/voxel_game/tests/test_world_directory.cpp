@@ -168,13 +168,15 @@ TEST_CASE("world directory: a write refuses an unloaded chunk") {
   CHECK(world.chunk_count() == 1u);
 }
 
-TEST_CASE("world directory: writes outside the chunk height are refused") {
+TEST_CASE("world directory: writes outside the world height are refused") {
   World world;
   (void)world.load_chunk(0, 0);
   CHECK_FALSE(world.set_block(0, -1, 0, Block::stone));
-  CHECK_FALSE(world.set_block(0, kChunkSizeY, 0, Block::stone));
+  CHECK(world.set_block(0, kChunkSizeY, 0, Block::stone));
+  CHECK_FALSE(world.set_block(0, kWorldHeight, 0, Block::stone));
   CHECK(world.block_at(0, -1, 0) == Block::air);
-  CHECK(world.block_at(0, kChunkSizeY, 0) == Block::air);
+  CHECK(world.block_at(0, kChunkSizeY, 0) == Block::stone);
+  CHECK(world.block_at(0, kWorldHeight, 0) == Block::air);
 }
 
 // --- negative addresses --------------------------------------------------------

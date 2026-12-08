@@ -66,7 +66,7 @@ void check_against_volume(const Chunk& chunk, const VoxelVolume& volume,
           x + z * voxel::kChunkSizeX)];
       CHECK(column.biome == biome);
       CHECK(column.feature_flags == first.feature_flags);
-      for (int y = 0; y < voxel::kChunkSizeY; ++y) {
+      for (int y = 0; y < voxel::kWorldHeight; ++y) {
         const auto& source = volume.at(
             static_cast<std::size_t>(x + local_origin_x),
             static_cast<std::size_t>(y),
@@ -74,7 +74,7 @@ void check_against_volume(const Chunk& chunk, const VoxelVolume& volume,
         Block expected = Block::air;
         REQUIRE(voxel::terrain_mapping::map_voxel(source, expected));
         CHECK(chunk.blocks[static_cast<std::size_t>(
-                  voxel::block_index(x, y, z))] == expected);
+                  voxel::column_block_index(x, y, z))] == expected);
       }
     }
   }

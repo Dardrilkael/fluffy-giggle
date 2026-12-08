@@ -242,22 +242,31 @@ using ws::world::ChunkLifecycle;
   return chunk.state.lifecycle == ChunkLifecycle::kMeshing;
 }
 
-void finish_meshing(Chunk& chunk, bool uploaded) {
+void finish_meshing(Chunk& chunk) {
+  // A column can have two independent jobs in flight. It leaves Meshing only
+  // after the last one integrates; remaining section dirt is authoritative.
+  if (chunk.meshing_sections != 0) return;
   if (chunk.state.lifecycle == ChunkLifecycle::kMeshing) {
     (void)ws::world::transition(chunk.state.lifecycle,
                                 ChunkLifecycle::kReadyToUpload);
   }
-  if (uploaded && chunk.state.lifecycle == ChunkLifecycle::kReadyToUpload) {
-    (void)ws::world::transition(chunk.state.lifecycle,
-                                ChunkLifecycle::kResident);
-    chunk.state.clear_dirty(ws::world::DirtyFlag::kMesh);
+  if (chunk.mesh_dirty_sections != 0) {
+    if (chunk.state.lifecycle == ChunkLifecycle::kReadyToUpload) {
+      (void)ws::world::transition(chunk.state.lifecycle,
+                                  ChunkLifecycle::kDirty);
+    }
+    chunk.state.mark_dirty(ws::world::DirtyFlag::kMesh);
     return;
   }
   if (chunk.state.lifecycle == ChunkLifecycle::kReadyToUpload) {
     (void)ws::world::transition(chunk.state.lifecycle,
-                                ChunkLifecycle::kDirty);
-    chunk.state.mark_dirty(ws::world::DirtyFlag::kMesh);
+                                ChunkLifecycle::kResident);
+    chunk.state.clear_dirty(ws::world::DirtyFlag::kMesh);
   }
+}
+
+[[nodiscard]] constexpr std::uint32_t section_bit(int cy) noexcept {
+  return 1u << cy;
 }
 
 }  // namespace
@@ -272,21 +281,27 @@ void VoxelRenderer::set_priority_origin(float x, float z) {
   async_mesher_.set_priority_origin(x, z);
 }
 
-bool VoxelRenderer::request_rebuild_chunk(World& world, int cx, int cz) {
+bool VoxelRenderer::request_rebuild_chunk(World& world, int cx, int cy,
+                                          int cz) {
+  if (cy < 0 || cy >= kVerticalSections) return false;
   Chunk* chunk = world.find_chunk(cx, cz);
   if (chunk == nullptr) return false;
+  const std::uint32_t bit = section_bit(cy);
+  chunk->mesh_dirty_sections |= bit;
   chunk->state.mark_dirty(ws::world::DirtyFlag::kMesh);
   if (!begin_meshing(*chunk)) return false;
-  if (!async_mesher_.request(world, cx, cz)) {
-    if (chunk->state.lifecycle == ChunkLifecycle::kMeshing) {
-      (void)ws::world::transition(chunk->state.lifecycle,
-                                  ChunkLifecycle::kDirty);
-    }
+  if (!async_mesher_.request(world, cx, cy, cz)) {
+    chunk->meshing_sections &= ~bit;
+    finish_meshing(*chunk);
     return false;
   }
-  // The synchronous snapshot request includes every edit up to this point.
-  // A later edit sets the flag again and makes that Result stale on arrival.
-  chunk->state.clear_dirty(ws::world::DirtyFlag::kMesh);
+  // The snapshot includes every edit up to this point. A later edit sets this
+  // section's dirty bit again and makes that Result stale on arrival.
+  chunk->mesh_dirty_sections &= ~bit;
+  chunk->meshing_sections |= bit;
+  if (chunk->mesh_dirty_sections == 0) {
+    chunk->state.clear_dirty(ws::world::DirtyFlag::kMesh);
+  }
   return true;
 }
 
@@ -295,15 +310,19 @@ std::size_t VoxelRenderer::request_dirty(World& world, std::size_t max_jobs) {
   world.for_each_chunk([&](int cx, int cz) {
     const Chunk* chunk = world.find_chunk(cx, cz);
     if (chunk == nullptr ||
-        !chunk->state.is_dirty(ws::world::DirtyFlag::kMesh) ||
-        chunk->state.lifecycle == ChunkLifecycle::kMeshing ||
         chunk->state.lifecycle == ChunkLifecycle::kSaving ||
         chunk->state.lifecycle == ChunkLifecycle::kEvictable) {
       return;
     }
-    dirty_scratch_.push_back(ws::world::ChunkCoord{cx, cz});
+    const std::uint32_t pending =
+        chunk->mesh_dirty_sections & ~chunk->meshing_sections;
+    for (int cy = 0; cy < kVerticalSections; ++cy) {
+      if ((pending & section_bit(cy)) != 0) {
+        dirty_scratch_.push_back(SectionCoord{cx, cy, cz});
+      }
+    }
   });
-  const auto distance_sq = [&](ws::world::ChunkCoord address) {
+  const auto distance_sq = [&](SectionCoord address) {
     const float dx = (static_cast<float>(address.x) + 0.5f) *
                          static_cast<float>(kChunkSizeX) - priority_x_;
     const float dz = (static_cast<float>(address.z) + 0.5f) *
@@ -311,22 +330,24 @@ std::size_t VoxelRenderer::request_dirty(World& world, std::size_t max_jobs) {
     return dx * dx + dz * dz;
   };
   std::sort(dirty_scratch_.begin(), dirty_scratch_.end(),
-            [&](ws::world::ChunkCoord left, ws::world::ChunkCoord right) {
+            [&](SectionCoord left, SectionCoord right) {
               const float left_d2 = distance_sq(left);
               const float right_d2 = distance_sq(right);
               if (left_d2 != right_d2) return left_d2 < right_d2;
-              return ws::world::ChunkAddressLess{}(left, right);
+              return left < right;
             });
   std::size_t admitted = 0;
-  for (const ws::world::ChunkCoord address : dirty_scratch_) {
+  for (const SectionCoord address : dirty_scratch_) {
     if (admitted >= max_jobs) break;
-    if (request_rebuild_chunk(world, address.x, address.z)) ++admitted;
+    if (request_rebuild_chunk(world, address.x, address.y, address.z)) {
+      ++admitted;
+    }
   }
   return admitted;
 }
 
 bool VoxelRenderer::upload_result(
-    int cx, int cz, const std::vector<CpuMeshData>& tiles,
+    int cx, int cy, int cz, const std::vector<CpuMeshData>& tiles,
     perf::FrameTimings* timings) {
   const auto upload_start = std::chrono::steady_clock::now();
   std::uint64_t upload_bytes = 0;
@@ -406,14 +427,14 @@ bool VoxelRenderer::upload_result(
     }
 
     replacement_scratch_.push_back(ChunkMesh{
-        cx, cz, static_cast<int>(tile), *mesh,
+        cx, cy, cz, static_cast<int>(tile), *mesh,
         static_cast<std::uint32_t>(upload_scratch_.indices.size())});
   }
 
   // Atomic commit: only retire old GPU meshes after every replacement
   // succeeded. The CPU staging vectors remain allocated for the next edit.
   for (auto it = chunk_meshes_.begin(); it != chunk_meshes_.end();) {
-    if (it->cx == cx && it->cz == cz) {
+    if (it->cx == cx && it->cy == cy && it->cz == cz) {
       if (it->mesh.id != 0u)
         (void)ws::ui::r3d::destroy_mesh(it->mesh);
       it = chunk_meshes_.erase(it);
@@ -434,53 +455,59 @@ void VoxelRenderer::process_completed(World& world, std::size_t max_jobs,
                                       perf::FrameTimings* timings) {
   std::size_t count = 0;
   world.for_each_chunk([&](int cx, int cz) {
-    if (count >= max_jobs) return;
     Chunk* chunk = world.find_chunk(cx, cz);
     if (chunk == nullptr) return;
-    float mesh_ms = 0.0f;
-    std::uint32_t vertices = 0;
-    std::uint32_t indices = 0;
-    if (!async_mesher_.take_completed(cx, cz, cpu_mesh_scratch_,
-                                      mesh_ms, vertices, indices)) {
-      // A consumed failure/cancellation, or admission displacement, leaves no
-      // handle. Its chunk still owes geometry and must be schedulable again.
-      if (chunk->state.lifecycle == ChunkLifecycle::kMeshing &&
-          !async_mesher_.has_job(cx, cz)) {
-        (void)ws::world::transition(chunk->state.lifecycle,
-                                    ChunkLifecycle::kDirty);
-        chunk->state.mark_dirty(ws::world::DirtyFlag::kMesh);
+    for (int cy = 0; cy < kVerticalSections && count < max_jobs; ++cy) {
+      const std::uint32_t bit = section_bit(cy);
+      float mesh_ms = 0.0f;
+      std::uint32_t vertices = 0;
+      std::uint32_t indices = 0;
+      if (!async_mesher_.take_completed(cx, cy, cz, cpu_mesh_scratch_,
+                                        mesh_ms, vertices, indices)) {
+        // A consumed failure/cancellation, or admission displacement, leaves
+        // no handle. Its section still owes geometry and can be rescheduled.
+        if ((chunk->meshing_sections & bit) != 0 &&
+            !async_mesher_.has_job(cx, cy, cz)) {
+          chunk->meshing_sections &= ~bit;
+          chunk->mesh_dirty_sections |= bit;
+          finish_meshing(*chunk);
+        }
+        continue;
       }
-      return;
+      ++count;  // one bounded completion integration, including a stale Result
+      if (timings != nullptr) {
+        timings->cpu_mesh_ms += mesh_ms;
+        timings->mesh_vertices += vertices;
+        timings->mesh_indices += indices;
+        ++timings->mesh_jobs;
+      }
+      chunk->meshing_sections &= ~bit;
+      if ((chunk->mesh_dirty_sections & bit) != 0) {
+        // An edit landed after this job's snapshot. Do not upload old geometry.
+        finish_meshing(*chunk);
+        continue;
+      }
+      if (!upload_result(cx, cy, cz, cpu_mesh_scratch_, timings)) {
+        chunk->mesh_dirty_sections |= bit;
+      }
+      finish_meshing(*chunk);
     }
-    ++count;  // one bounded completion integration, including a stale Result
-    if (timings != nullptr) {
-      timings->cpu_mesh_ms += mesh_ms;
-      timings->mesh_vertices += vertices;
-      timings->mesh_indices += indices;
-      ++timings->mesh_jobs;
-    }
-    if (chunk->state.lifecycle != ChunkLifecycle::kMeshing) return;
-    if (chunk->state.is_dirty(ws::world::DirtyFlag::kMesh)) {
-      // An edit landed after this job's snapshot. Do not upload old geometry.
-      (void)ws::world::transition(chunk->state.lifecycle,
-                                  ChunkLifecycle::kDirty);
-      return;
-    }
-    (void)ws::world::transition(chunk->state.lifecycle,
-                                ChunkLifecycle::kReadyToUpload);
-    finish_meshing(*chunk,
-                   upload_result(cx, cz, cpu_mesh_scratch_, timings));
   });
 }
 
-void VoxelRenderer::rebuild_chunk(World& world, int cx, int cz,
+void VoxelRenderer::rebuild_chunk(World& world, int cx, int cy, int cz,
                                   perf::FrameTimings* timings) {
+  if (cy < 0 || cy >= kVerticalSections) return;
   Chunk* chunk = world.find_chunk(cx, cz);
   if (chunk == nullptr) return;
-  async_mesher_.unload(cx, cz);  // no old async answer may overwrite this one
+  // No old async answer for this section may overwrite the synchronous mesh.
+  async_mesher_.unload(cx, cy, cz);
   if (!begin_meshing(*chunk)) return;
+  const std::uint32_t bit = section_bit(cy);
+  chunk->meshing_sections |= bit;
+  chunk->mesh_dirty_sections &= ~bit;
   const auto mesh_start = std::chrono::steady_clock::now();
-  world.build_chunk_meshes(cx, cz, cpu_mesh_scratch_);
+  world.build_chunk_meshes(cx, cy, cz, cpu_mesh_scratch_);
   if (timings != nullptr) {
     timings->cpu_mesh_ms += perf::ms_since(mesh_start);
     for (const CpuMeshData& tile : cpu_mesh_scratch_) {
@@ -489,10 +516,11 @@ void VoxelRenderer::rebuild_chunk(World& world, int cx, int cz,
     }
     ++timings->mesh_jobs;
   }
-  (void)ws::world::transition(chunk->state.lifecycle,
-                              ChunkLifecycle::kReadyToUpload);
-  finish_meshing(*chunk,
-                 upload_result(cx, cz, cpu_mesh_scratch_, timings));
+  chunk->meshing_sections &= ~bit;
+  if (!upload_result(cx, cy, cz, cpu_mesh_scratch_, timings)) {
+    chunk->mesh_dirty_sections |= bit;
+  }
+  finish_meshing(*chunk);
 }
 
 void VoxelRenderer::rebuild_all(World& world,
@@ -501,8 +529,11 @@ void VoxelRenderer::rebuild_all(World& world,
   // fixed extent's row-major loops did, so a rebuilt caller sees no
   // reordering.
   destroy_all();
-  world.for_each_chunk(
-      [&](int cx, int cz) { rebuild_chunk(world, cx, cz, timings); });
+  world.for_each_chunk([&](int cx, int cz) {
+    for (int cy = 0; cy < kVerticalSections; ++cy) {
+      rebuild_chunk(world, cx, cy, cz, timings);
+    }
+  });
 }
 
 void VoxelRenderer::unload_chunk(int cx, int cz) {
@@ -536,21 +567,25 @@ void VoxelRenderer::refresh_frustum(const culling::Frustum& frustum) const {
   counted_.assign(chunk_meshes_.size(), false);
   bool have_run = false;
   int run_cx = 0;
+  int run_cy = 0;
   int run_cz = 0;
   std::size_t run_start = 0;
   for (std::size_t i = 0; i < chunk_meshes_.size(); ++i) {
     const ChunkMesh& chunk = chunk_meshes_[i];
-    if (!have_run || chunk.cx != run_cx || chunk.cz != run_cz) {
+    if (!have_run || chunk.cx != run_cx || chunk.cy != run_cy ||
+        chunk.cz != run_cz) {
       have_run = true;
       run_cx = chunk.cx;
+      run_cy = chunk.cy;
       run_cz = chunk.cz;
       run_start = i;
       const float x0 = static_cast<float>(run_cx * kChunkSizeX);
+      const float y0 = static_cast<float>(run_cy * kChunkSizeY);
       const float z0 = static_cast<float>(run_cz * kChunkSizeZ);
-      const float rmin[3] = {x0, -static_cast<float>(kChunkSizeY),
-                             -(z0 + static_cast<float>(kChunkSizeZ))};
-      const float rmax[3] = {x0 + static_cast<float>(kChunkSizeX), 0.0f,
-                             -z0};
+      const float rmin[3] = {
+          x0, -(y0 + static_cast<float>(kChunkSizeY)),
+          -(z0 + static_cast<float>(kChunkSizeZ))};
+      const float rmax[3] = {x0 + static_cast<float>(kChunkSizeX), -y0, -z0};
       visibility_[i].in_frustum = culling::aabb_visible(frustum, rmin, rmax);
     } else {
       visibility_[i].in_frustum = visibility_[run_start].in_frustum;
@@ -660,7 +695,8 @@ void draw_world(const VoxelRenderer& renderer,
   const auto distance_sq = [&](const VoxelRenderer::ChunkMesh* chunk) {
     const float dx = static_cast<float>(chunk->cx * kChunkSizeX) +
                      0.5f * static_cast<float>(kChunkSizeX) - camera.eye[0];
-    const float dy = -0.5f * static_cast<float>(kChunkSizeY) - camera.eye[1];
+    const float dy = -static_cast<float>(chunk->cy * kChunkSizeY) -
+                     0.5f * static_cast<float>(kChunkSizeY) - camera.eye[1];
     const float dz = -static_cast<float>(chunk->cz * kChunkSizeZ) -
                      0.5f * static_cast<float>(kChunkSizeZ) - camera.eye[2];
     return dx * dx + dy * dy + dz * dz;

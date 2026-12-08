@@ -5,6 +5,8 @@
 #include <ws/rgba_terrain_core/rgba_terrain.hpp>
 #include <ws/rgba_terrain_core/world_plan.hpp>
 
+#include "chunk_layout.hpp"
+
 // Shared configuration for the authoritative voxel-game terrain pipeline.
 // Feature scales are absolute game-space units (one block = one unit), not
 // ratios recomputed from requested PNG dimensions.
@@ -12,7 +14,8 @@ namespace voxel::terrain_world_profile {
 
 inline constexpr float kMinimumHeight = 0.0f;
 inline constexpr float kMaximumHeight = 56.0f;
-inline constexpr std::uint32_t kVolumeHeight = 64;
+inline constexpr std::uint32_t kVolumeHeight =
+    static_cast<std::uint32_t>(kWorldHeight);
 inline constexpr std::uint32_t kSeaLevel = 12;
 
 // One finite production plan, centered on signed game coordinate zero. The

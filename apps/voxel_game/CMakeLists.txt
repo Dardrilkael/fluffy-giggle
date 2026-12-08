@@ -106,6 +106,30 @@ if(TARGET test_voxel_production_terrain)
   target_link_libraries(test_voxel_production_terrain PRIVATE Threads::Threads)
 endif()
 
+# T2.5: real signed vertical addresses and three-axis halo meshing.
+ws_add_test(voxel_chunk_layout
+  SOURCES src/world.cpp tests/test_chunk_layout.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs)
+if(TARGET test_voxel_chunk_layout)
+  target_include_directories(test_voxel_chunk_layout PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+endif()
+
+# Opt-in Release benchmark; deliberately not a CTest test. It samples the
+# production plan once, then compares equal-resident-volume section layouts.
+if(NOT ANDROID)
+  ws_add_app(voxel_chunk_layout_bench
+    SOURCES src/world.cpp benchmarks/chunk_layout_bench.cpp
+    DEPENDS ws::ui ws::physics ws::gameplay ws::world ws::jobs
+            ws::rgba_terrain_core)
+  target_include_directories(voxel_chunk_layout_bench PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+  target_link_libraries(voxel_chunk_layout_bench PRIVATE Threads::Threads)
+endif()
+
 # The frame harness: the app's own frame rendered headless on a real
 # Vulkan device (lavapipe is enough) with the pixels READ BACK - the
 # terrain/horizon/displacement pins behind the two field reports.

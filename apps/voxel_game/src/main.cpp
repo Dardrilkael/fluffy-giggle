@@ -361,8 +361,8 @@ class VoxelApp final : public ws::ui::App {
     audio_.set_listener(session_.player().eye_position(),
                         session_.player().look_direction());
     for (const auto& edit : session_.take_edits()) {
-      voxel_renderer_.request_rebuild_chunk(session_.world(),
-                                            edit.chunk_x, edit.chunk_z);
+      voxel_renderer_.request_rebuild_chunk(session_.world(), edit.chunk_x,
+                                            edit.chunk_y, edit.chunk_z);
     }
     for (const auto& sound : session_.take_sounds()) {
       audio_.play(sound, session_.world(),

@@ -7,11 +7,14 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
 
 ## What you get
 
-- **A streamed, deterministic production world**: 16×64×16 chunks are
-  generated directly from `rgba_terrain_core::WorldSampler`'s typed elevation,
-  climate, biome and globally routed hydrology regions. Normal Play performs
-  no PNG encoding, decoding or file I/O. The current production plan is a
-  finite 4096×4096-block world centered on signed game coordinates
+- **A streamed, deterministic production world**: horizontal 16×16 columns,
+  each holding two independently meshed 16×64×16 sections over a 128-block
+  world height, are generated directly from
+  `rgba_terrain_core::WorldSampler`'s typed elevation, climate, biome and
+  globally routed hydrology regions. Normal Play performs no PNG encoding,
+  decoding or file I/O. Loading, saving and eviction remain column-granular;
+  meshing and rendering use vertical section addresses. The current production
+  plan is a finite 4096×4096-block world centered on signed game coordinates
   `[-2048,2047]` (default seed `0xC0FFEE`).
 - **World entry screen**: choose or randomize a seed, then select **Play
   World**. The app pre-warms shared plan hydrology on a worker, streams the
@@ -228,9 +231,13 @@ skips the app (the repo's gating contract).
 ## The architecture
 
 ```
+src/chunk_layout.hpp  the selected 16×64×16 section dimensions, 128-block world
+                      height, section-major indexing and signed vertical addresses.
+src/chunk_mesher.hpp  the generalized production greedy mesher; vertical halo cells
+                      suppress faces between neighboring sections.
 src/world.hpp/.cpp    the sparse voxel data model and 3D detail pass (caves, ore,
-                      vegetation), independent chunk generation, greedy meshing
-                      and a zero-copy VoxelGrid3D view over chunks.
+                      vegetation), independent chunk generation and a zero-copy
+                      VoxelGrid3D view over columns.
 src/chunk_streamer.hpp/.cpp
                       bounded generation requests/Results and eviction on the
                       shared ws::jobs pool; only the owner thread mutates World.
@@ -288,10 +295,14 @@ production-plan task that changes ownership or behavior edits this list
 
 **Rendering**
 - Rendering goes through the generic `ws::ui` r3d path: 32-byte
-  `Vertex3D`, one mesh handle per chunk per tile, one directional light,
-  one fitted orthographic shadow map (opt-in for benchmark experiments
+  `Vertex3D`, one mesh handle per vertical section per tile, one directional
+  light, one fitted orthographic shadow map (opt-in for benchmark experiments
   only, disabled in the normal scene), no instancing, indirect draws or
-  LOD (plan Phase 4).
+  LOD (plan Phase 4). T2.5 chose two 16×64×16 sections per 128-high column;
+  its CPU staging/visibility metrics are not GPU frame percentiles. The fixed
+  distance-64 regression still uses the legacy 64-high generator, so its
+  startup/geometry figures are not interchangeable with the production-layout
+  benchmark. No declared-target-GPU p95/p99 or hitch acceptance exists yet.
 
 **Input, UI, platforms**
 - Mouse look is free-cursor (window-edge clamped): the shell has no

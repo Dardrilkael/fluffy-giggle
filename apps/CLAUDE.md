@@ -331,7 +331,11 @@ CMakeLists only wire ws libraries together.
 Do not move this mapping into the reusable terrain library. Normal Play uses
 `ProductionTerrainGenerator` to sample exactly one typed 16x16 region per
 chunk from a finite 4096x4096 production plan; signed game X/Z is
-`[-2048,2047]`. It performs no PNG work. A 256x256 centered PNG preview is
+`[-2048,2047]`. T2.5 selects 128-high columns with two independently meshed
+16x64x16 sections: generation/eviction stay column-granular, while mesh jobs,
+GPU meshes, culling and edit propagation use signed vertical section addresses.
+The bounded PNG importer remains 256x256x64 and fills the upper section with
+air. Normal Play performs no PNG work. A 256x256 centered PNG preview is
 an optional export of that same plan, not the source for continuous world
 streaming.
 

@@ -1,0 +1,56 @@
+// T2.5 fixed-camera regression on the Windows dev host, 2026-12-08.
+//
+// Derived record. Raw logs remain in the ignored build/release directory:
+//   voxel-t25-scale-distance-64.txt       (r0)
+//   voxel-t25-scale-distance-64-r1.txt    (r1)
+//   voxel-t25-scale-distance-64-r2.txt    (r2)
+//
+// Protocol (identical to hardware-windows-scale-distance-64-after.txt):
+//   $env:WS_VOXEL_BENCH="23"; $env:WS_VOXEL_BENCH_MODE="scale";
+//   $env:WS_VOXEL_BENCH_VSYNC="0"; $env:WS_VOXEL_BENCH_DISTANCE="64";
+//   & build\release\bin\voxel_game.exe 1> run.txt 2> run.stderr.txt
+// Release, seed 0xC0FFEE, 1280x720, vsync off, shadows off, fixed camera,
+// 3 s warmup + 20 s measured, AMD Radeon R7 200 Series. This old reference
+// GPU is NOT the declared target-acceptance machine.
+//
+// This is the legacy 64-high benchmark scene after T2.5 made vertical section
+// addressing real. It is not a production-terrain/layout comparison. The new
+// two-section column causes the startup snapshot/job overhead measured below.
+//
+// before = the three "after" runs at 28a9f95ff in
+//          hardware-windows-noise-distance-64.txt (before T2.5)
+// t25    = the three T2.5 runs recorded here
+
+startup,run,build,generation_ms,mesh_ms,upload_ms,upload_bytes
+before,r0,28a9f95ff,626.14,1065.41,100.92,10590144
+before,r1,28a9f95ff,655.79,1120.47,112.76,10590144
+before,r2,28a9f95ff,636.49,1046.51,99.35,10590144
+t25,r0,T2.5,495.94,1708.15,108.55,10590144
+t25,r1,T2.5,547.77,1879.88,87.76,10590144
+t25,r2,T2.5,527.46,1944.22,65.57,10590144
+
+percentiles,run,build,update_p50_ms,update_p95_ms,update_p99_ms,wall_p50_ms,wall_p95_ms,wall_p99_ms,gpu_p50_ms,gpu_p95_ms,gpu_p99_ms
+before,r0,28a9f95ff,0.241,0.574,1.010,1.187,2.856,5.258,0.882,0.888,0.892
+before,r1,28a9f95ff,0.235,0.439,0.844,1.157,2.403,4.893,0.882,0.888,0.893
+before,r2,28a9f95ff,0.241,0.581,1.136,1.175,2.989,5.427,0.882,0.888,0.893
+t25,r0,T2.5,0.296,0.356,0.564,1.125,1.428,1.741,0.882,0.886,0.888
+t25,r1,T2.5,0.302,0.568,1.504,1.132,2.647,4.179,0.882,0.888,0.892
+t25,r2,T2.5,0.303,0.705,1.639,1.176,2.648,4.030,0.882,0.889,0.892
+
+medians,build,generation_ms,mesh_ms,upload_ms,update_p50_ms,update_p95_ms,update_p99_ms,wall_p50_ms,wall_p95_ms,wall_p99_ms,gpu_p50_ms,gpu_p95_ms,gpu_p99_ms
+median,before,636.49,1065.41,100.92,0.241,0.574,1.010,1.175,2.856,5.258,0.882,0.888,0.892
+median,t25,527.46,1879.88,87.76,0.302,0.568,1.504,1.132,2.647,4.030,0.882,0.888,0.892
+
+scene,build,visible_chunks,visible_draws,triangles,mesh_records
+scene,before,34,167,16252,1518
+scene,t25,34,167,16252,911
+
+# Interpretation:
+# - Startup CPU meshing median +76.4%: two section snapshots/jobs per column.
+# - Startup generation median -17.1% and upload median -13.0%; startup costs
+#   vary considerably on this host (see the recorded same-build noise band).
+# - Visible geometry/draws and GPU timestamp medians are unchanged.
+# - Update p95 median -1.0% and wall p95 median -7.3%. Tail variation remains
+#   substantial across the three runs; no target acceptance is inferred.
+# - The old GPU remains regression evidence only. Declared-target p95/p99 and
+#   streaming-hitch acceptance remain open.

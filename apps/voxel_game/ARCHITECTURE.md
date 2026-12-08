@@ -18,6 +18,8 @@ owning one seam:
 | `screens.hpp/.cpp` | the per-state frame bodies over the module bundle |
 | `world_loader.hpp/.cpp` | the title screen's seed lifecycle: async production-sampler pre-warm, optional PNG previews and the env-var terrain import |
 | `production_terrain.hpp/.cpp` | pure typed-region → owned-chunk generation, finite-plan admission and the signed-game/plan coordinate boundary |
+| `chunk_layout.hpp` | the selected 16×64×16 section dimensions, 128-block world height, signed vertical addressing and section-major column indexing |
+| `chunk_mesher.hpp` | renderer-independent greedy meshing of a section and its one-cell halo on all three axes |
 | `chunk_streamer.hpp/.cpp` | owner-thread request admission, distance priorities, cancellation, bounded Result adoption and farthest-first eviction; generation itself is an immutable-input `ws::jobs` task |
 | `audio_bridge.hpp/.cpp` | the session's sound events to the device (early reflections through `voxel_audio.hpp`) |
 
@@ -35,13 +37,30 @@ it or synchronously rebuild all meshes.
 
 The voxel world's ownership boundary is CPU-only: `World` owns a sparse
 `ws::world::ChunkDirectory<Chunk>` and builds renderer-independent CPU mesh
-snapshots. `ChunkState` carries the generic lifecycle; `ChunkStreamer` and
-`VoxelRenderer` advance it only on the owner thread. Generation and meshing
-run on the same `ws::jobs::JobSystem`, with immutable inputs, distance
-priorities, cooperative cancellation and returned Results. `VoxelRenderer`
-owns GPU handles and performs upload/destruction/draw work on the render
-thread. Unload first cancels/reclaims the address's mesh job and then drops
-its CPU/GPU payloads; unsaved chunks and chunks in `saving` are retained.
+snapshots. A directory entry is one horizontal 16×16 column with dense,
+section-major storage for world Y=0..127: lower section first, then upper.
+Generation, eventual saving and eviction stay column-granular, so T2.5 did not
+change the public horizontal `ws::world::ChunkCoord` API. Block lookup and mesh
+snapshots use the app-private signed `SectionCoord` and floor division. The
+one-cell snapshot halo includes the real neighboring vertical section, avoiding
+false internal faces at Y=63/64.
+
+`ChunkState` carries the generic lifecycle; `ChunkStreamer` and `VoxelRenderer`
+advance it only on the owner thread. Generation and meshing run on the same
+`ws::jobs::JobSystem`, with immutable inputs, distance priorities, cooperative
+cancellation and returned Results. `AsyncChunkMesher` job identity is a section
+address. Per-column `mesh_dirty_sections` and `meshing_sections` masks let the
+lower and upper jobs run and settle independently; the column remains `meshing`
+until neither has a running job, then any still-dirty section returns it to
+`dirty`. Stale results cannot replace a newly edited section. A vertical edit
+at a section boundary also queues the neighboring section.
+
+`VoxelRenderer` owns GPU handles and performs upload/destruction/draw work on
+the render thread. Replacement matches `(cx,cy,cz)` and retains the other
+section's complete meshes until its own replacement succeeds. Frustum bounds
+and alpha ordering include section Y. Whole-column unload first cancels and
+reclaims both sections' jobs before dropping their CPU/GPU payloads; unsaved
+columns and columns in `saving` are retained.
 
 ## Shared code
 
@@ -71,9 +90,56 @@ The sound adapter (`voxel_audio.hpp`) is deliberately the boundary between the t
 - Templates and inline helpers preserve compile-time specialization. The controller remains an ordinary direct method call.
 - Terrain generation iterates chunk-first, obtains one span per chunk, and writes in the same chunk-major cell order used by meshing.
 - Geometry probes and PCM reflection mixing run only when a block sound is played, not on every render frame. Listener updates remain in the existing audio update path.
-- Frustum visibility is computed once per chunk per frame and reused by every material mesh belonging to that chunk.
+- Frustum visibility is computed once per vertical section per frame and reused by every material mesh belonging to that section.
 - Chunk meshing classifies exposed faces and tile IDs in one voxel traversal; greedy sweeps consume the cached face/tile data without rechecking neighbors or rescanning by block type.
 - This is a structural performance design, not a measured benchmark claim. Build, test, and FPS comparison are still required on the target machine.
+
+## D5 — measured chunk layout (T2.5)
+
+`voxel_chunk_layout_bench` partitions one production-derived 64×64×128 source
+(524,288 block cells, seed `0xC0FFEE`) with every candidate layout. It reuses
+the production mesher and a fixed camera derived from the sampled surface. Four
+rotated Release rounds prevent one layout from always inheriting a cold cache.
+All layouts emitted surface area **18,745**, proving that the comparison did
+not trade away geometry. Medians over those four runs:
+
+| Layout (X×Y×Z) | Sections | Resident bytes | Generation ms | Total mesh ms | Worst section mesh ms | CPU staging ms | Upload bytes | Vertices / indices | Draws (total / visible) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16×16×16 | 128 | 537,600 | 5.546 | 92.734 | 2.618 | 0.503 | 835,544 | 21,988 / 32,982 | 121 / 71 |
+| 16×32×16 | 64 | 535,040 | 5.887 | 92.837 | 3.840 | 0.456 | 833,568 | 21,936 / 32,904 | 99 / 60 |
+| **16×64×16** | **32** | **533,760** | **5.572** | **95.154** | **5.270** | **0.452** | **833,264** | **21,928 / 32,892** | **79 / 48** |
+| 16×128×16 | 16 | 533,120 | 5.572 | 99.452 | 8.472 | 0.442 | 833,264 | 21,928 / 32,892 | 79 / 48 |
+
+CPU visibility submission-loop p50/p95/p99 medians were respectively
+0.00755/0.00840/0.01030 ms (16³), 0.00435/0.00445/0.00540 ms (32 high),
+0.00210/0.00215/0.00245 ms (64 high), and 0.00130/0.00130/0.00240 ms (128
+high). These are **not frame-time percentiles**. `Generation` is common-source
+section-storage construction, not another measurement of shared sampler work;
+`staging` is CPU upload preparation, not GPU transfer/completion. Resident
+bytes count this harness's CPU records/block capacities and column metadata,
+not allocator overhead or GPU allocations.
+
+D5 therefore selects **128-high columns with two 16×64×16 sections**. It ties
+the 128-high monolith's 48 visible draws while reducing median worst-section
+meshing from 8.472 to 5.270 ms, and avoids remeshing the entire 128-high column
+for an upper edit. It costs only 640 more resident bytes than the monolith in
+this sample. The smaller layouts reduce individual job time further but pay in
+records, draws and submission work. Production terrain's maximum sampled
+height remains 56; the additional height is headroom, not raised terrain.
+`kGeneratorVersion` remains 1 because persistence has not landed and T2.6 owns
+staged/versioned generation; this layout decision does not silently claim a
+save migration.
+
+The separate T0.3 fixed-camera regression was repeated three times in Release
+at distance 64 on the Radeon R7 200 reference. Median startup meshing rose from
+1,065.41 to 1,879.88 ms as two section snapshots/jobs replaced one per column;
+upload bytes (10,590,144), visible chunks (34), visible draws (167), triangles
+(16,252) and GPU p50/p95/p99 (0.882/0.888/0.892 ms) were unchanged. Median
+update p50/p95/p99 was 0.302/0.568/1.504 ms and wall p50/p95/p99 was
+1.132/2.647/4.030 ms, versus the older capture's 0.241/0.574/1.010 and
+1.175/2.856/5.258 ms. This legacy 64-high benchmark scene is not the production
+terrain comparison and the old GPU is not target acceptance. The declared
+1080p target-GPU p95/p99 and streaming-hitch gates remain open.
 
 ## RGBA terrain import
 
@@ -97,7 +163,9 @@ The import preflights dimensions, voxel kinds, supported material IDs, biome
 IDs, full/empty density and column-consistent feature metadata before clearing the world. Generic
 material IDs are explicitly mapped in `terrain_import.cpp`; biome and feature
 flags are retained in per-column metadata, not discarded or misrepresented as
-block types. The renderer remains unchanged and consumes the same World API.
+block types. This importer deliberately remains a bounded 256×256×64 source:
+imported columns' upper 16×64×16 sections are air. It is not silently widened
+to 128-high production streaming. The renderer consumes the same World API.
 
 
 To load a data-map world at startup, set the two authoritative inputs

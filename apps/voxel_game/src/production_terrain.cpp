@@ -80,7 +80,7 @@ ws::core::Result<Chunk> ProductionTerrainGenerator::generate(
         maps, settings_);
     if (volume.width != static_cast<std::size_t>(kChunkSizeX) ||
         volume.depth != static_cast<std::size_t>(kChunkSizeZ) ||
-        volume.height != static_cast<std::size_t>(kChunkSizeY)) {
+        volume.height != static_cast<std::size_t>(kWorldHeight)) {
       return terrain_error(ProductionTerrainError::invalid_volume,
                            "sampler produced unexpected chunk dimensions");
     }
@@ -122,7 +122,7 @@ ws::core::Result<Chunk> ProductionTerrainGenerator::generate(
                           std::to_string(voxel.material_id)
                     : "unsupported voxel kind");
           }
-          chunk.blocks[static_cast<std::size_t>(block_index(
+          chunk.blocks[static_cast<std::size_t>(column_block_index(
               static_cast<int>(x), static_cast<int>(y), static_cast<int>(z)))] =
               block;
         }

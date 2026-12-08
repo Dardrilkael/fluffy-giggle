@@ -3,9 +3,10 @@
 // THE DESIGN (CPU-only world data and geometry):
 //   - Blocks: compact IDs for air, terrain, vegetation and ores. Rendering
 //     policy and GPU mesh ownership live outside this data model.
-//   - Storage: a SPARSE directory of loaded chunks (ws::world's
-//     ChunkDirectory). Each chunk is one dense contiguous block volume,
-//     x fastest then z then y: x + z*16 + y*256. Between chunks the world
+//   - Storage: a SPARSE directory of loaded columns (ws::world's
+//     ChunkDirectory). Each column contains two dense 16x64x16 sections,
+//     x fastest then z then y inside a section, then section Y. Between
+//     columns the world
 //     is sparse and has no fixed extent - the player can walk west of
 //     x=0, and loading/unloading a chunk is a directory operation, not a
 //     reallocation of everything. (T2.2: this used to be one fixed
@@ -40,6 +41,7 @@
 #include <span>
 #include <vector>
 
+#include "chunk_layout.hpp"
 #include "voxel_mesh.hpp"
 
 #include <ws/core/result.hpp>
@@ -135,11 +137,8 @@ struct ColumnMetadata {
 
 // --- chunks ------------------------------------------------------------------------
 
-inline constexpr int kChunkSizeX = 16;
-inline constexpr int kChunkSizeZ = 16;
-inline constexpr int kChunkSizeY = 64;
-inline constexpr int kBlocksPerChunk =
-    kChunkSizeX * kChunkSizeZ * kChunkSizeY;
+// Dimensions and x/z/y linear addressing live in chunk_layout.hpp. Keep this
+// alias block as the orientation guide for the world-facing APIs.
 
 // The SEED region: what the loader fills at startup. This is NOT the
 // world's extent - the world is the set of loaded chunks and has none
@@ -157,9 +156,6 @@ inline constexpr int kSeedSizeZ = kSeedChunksZ * kChunkSizeZ;
 // are inside [0, chunk_size) by construction (negative world coordinates
 // belong to a NEGATIVE chunk at a positive local offset, which is why
 // raw / and % must never be used to reach here).
-[[nodiscard]] inline constexpr int block_index(int x, int y, int z) noexcept {
-  return x + z * kChunkSizeX + y * (kChunkSizeX * kChunkSizeZ);
-}
 
 // One loaded chunk. Storage is dense and contiguous INSIDE the chunk (the
 // cell order above) while the WORLD is sparse between chunks: the
@@ -171,12 +167,20 @@ inline constexpr int kSeedSizeZ = kSeedChunksZ * kChunkSizeZ;
 // is unloaded with them.
 struct Chunk {
   explicit Chunk(ws::world::ChunkCoord address) : coord(address) {
-    blocks.resize(static_cast<std::size_t>(kBlocksPerChunk), Block::air);
+    blocks.resize(static_cast<std::size_t>(kBlocksPerColumn), Block::air);
   }
+
+  static constexpr std::uint32_t kAllMeshSections =
+      (1u << kVerticalSections) - 1u;
 
   ws::world::ChunkCoord coord{};
   ws::world::ChunkState state{};
   std::vector<Block> blocks;
+  // Mesh scheduling is section-granular even though loading/saving owns the
+  // whole column. A dirty bit is cleared when its immutable snapshot starts;
+  // an edit while that job runs sets it again and rejects the stale result.
+  std::uint32_t mesh_dirty_sections = kAllMeshSections;
+  std::uint32_t meshing_sections = 0;
   // kChunkSizeX * kChunkSizeZ entries, indexed x + z * kChunkSizeX.
   std::array<ColumnMetadata, static_cast<std::size_t>(kChunkSizeX) *
                                  kChunkSizeZ>
@@ -187,20 +191,46 @@ struct Chunk {
 // nothing about blocks); the payload above is the game-specific half.
 using ChunkStore = ws::world::ChunkDirectory<Chunk>;
 
-// Immutable worker input: one chunk plus a one-cell X/Z halo.
-struct ChunkMeshSnapshot {
+// Immutable worker input: one section plus a one-cell halo on every axis.
+// Vertical neighbors are real cells; only the world's Y=0/128 bounds read air.
+template <int SizeY>
+struct BasicChunkMeshSnapshot {
+  static_assert(SizeY > 0);
+  static constexpr int kSizeY = SizeY;
   static constexpr int kHaloSizeX = kChunkSizeX + 2;
+  static constexpr int kHaloSizeY = SizeY + 2;
   static constexpr int kHaloSizeZ = kChunkSizeZ + 2;
-  std::array<Block, static_cast<std::size_t>(kHaloSizeX) * kChunkSizeY * kHaloSizeZ> blocks{};
-  int cx = 0, cz = 0;
+  std::array<Block, static_cast<std::size_t>(kHaloSizeX) * kHaloSizeY *
+                        kHaloSizeZ>
+      blocks{};
+  int cx = 0, cy = 0, cz = 0;
   std::uint64_t revision = 0;
+
+  [[nodiscard]] static constexpr std::size_t index(
+      int x, int y, int z) noexcept {
+    return (static_cast<std::size_t>(y + 1) * kHaloSizeZ +
+            static_cast<std::size_t>(z + 1)) *
+               kHaloSizeX +
+           static_cast<std::size_t>(x + 1);
+  }
+
   [[nodiscard]] Block at(int x, int y, int z) const noexcept {
-    if (x < -1 || x > kChunkSizeX || y < 0 || y >= kChunkSizeY || z < -1 || z > kChunkSizeZ) return Block::air;
-    const auto i = (static_cast<std::size_t>(y) * kHaloSizeZ + static_cast<std::size_t>(z + 1)) * kHaloSizeX + static_cast<std::size_t>(x + 1);
-    return blocks[i];
+    if (x < -1 || x > kChunkSizeX || y < -1 || y > SizeY || z < -1 ||
+        z > kChunkSizeZ) {
+      return Block::air;
+    }
+    return blocks[index(x, y, z)];
   }
 };
-void mesh_chunk_snapshot(const ChunkMeshSnapshot& snapshot, std::vector<CpuMeshData>& tile_meshes);
+
+using ChunkMeshSnapshot = BasicChunkMeshSnapshot<kChunkSizeY>;
+
+void mesh_chunk_snapshot(const ChunkMeshSnapshot& snapshot,
+                         std::vector<CpuMeshData>& tile_meshes);
+
+template <int SizeY>
+void mesh_chunk_snapshot_for(const BasicChunkMeshSnapshot<SizeY>& snapshot,
+                             std::vector<CpuMeshData>& tile_meshes);
 
 // --- the world ---------------------------------------------------------------------
 
@@ -271,19 +301,30 @@ class World {
   // a chunk-boundary block its neighbor's too).
   bool set_block(int x, int y, int z, Block block);
 
-  // Build a renderer-independent CPU mesh snapshot for one chunk.
+  // Build a renderer-independent CPU mesh snapshot for one section. The
+  // two-argument compatibility overloads address the lower section (cy=0).
   [[nodiscard]] std::vector<ChunkMeshData> build_chunk_meshes(
       int cx, int cz) const;
+  [[nodiscard]] std::vector<ChunkMeshData> build_chunk_meshes(
+      int cx, int cy, int cz) const;
 
-  [[nodiscard]] ChunkMeshSnapshot snapshot_chunk(int cx, int cz, std::uint64_t revision) const;
+  [[nodiscard]] ChunkMeshSnapshot snapshot_chunk(
+      int cx, int cz, std::uint64_t revision) const;
+  [[nodiscard]] ChunkMeshSnapshot snapshot_chunk(
+      int cx, int cy, int cz, std::uint64_t revision) const;
   // Reusable tile-indexed output for synchronous builds and worker scratch.
-  void build_chunk_meshes(int cx, int cz, std::vector<CpuMeshData>& tile_meshes) const;
+  void build_chunk_meshes(int cx, int cz,
+                          std::vector<CpuMeshData>& tile_meshes) const;
+  void build_chunk_meshes(int cx, int cy, int cz,
+                          std::vector<CpuMeshData>& tile_meshes) const;
 
-  // Direct read-only access to contiguous chunk storage. Chunk-local
-  // algorithms use this for interior cells and block_at() only for the halo.
-  // Empty for an unloaded chunk.
+  // Direct read-only access to contiguous storage. The three-argument form
+  // returns one section; the compatibility form returns the whole column.
+  // Empty for an unloaded column or an invalid section Y.
   [[nodiscard]] std::span<const Block> chunk_data(
       int cx, int cz) const noexcept;
+  [[nodiscard]] std::span<const Block> chunk_data(
+      int cx, int cy, int cz) const noexcept;
 
   // A zero-copy, read-only collision view over the world's chunk data.
   // The view is cheap to copy and remains valid while this World lives.

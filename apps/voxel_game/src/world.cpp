@@ -10,6 +10,7 @@
 #include "block_defs.hpp"
 #include "texture_atlas.hpp"
 #include "world.hpp"
+#include "chunk_mesher.hpp"
 
 #include <algorithm>
 #include <array>
@@ -54,355 +55,6 @@ using ws::math::noise::value_noise3d;
 
 constexpr int kWaterLevel = 12;
 constexpr int kWorldFloor = 1;
-
-// --- the mesher (GREEDY) ----------------------------------------------------------
-// The mesher has two stages: one chunk traversal classifies all exposed
-// faces and their atlas tile IDs; direction/plane sweeps then greedily merge
-// cached faces by tile. Equal face textures can merge across block IDs.
-//
-// Face existence is material-aware: opaque blocks hide opaque neighbors,
-// but retain faces behind cut-out materials; cut-out blocks hide their own
-// interface against solid neighbors. Water emits only its top against
-// non-water/non-solid cells.
-// Geometry is RENDER space
-// (world.hpp's frame note), winding CCW by the right-hand (u x v) . n
-// test, normals per face direction - all unchanged.
-//
-// UVs: a merged W x H quad carries (u, v) in TILE UNITS [0, W] x [0, H];
-// mesh.frag's wrap_tiled repeats the tile per unit (the tile's own
-// standalone texture - one per draw - samples its full [0,1]).
-namespace {
-
-// The 6 face directions: cell offset + game-space outward normal.
-struct FaceDir {
-  int dx, dy, dz;
-  float normal[3];
-};
-constexpr FaceDir kFaces[6] = {
-    {0, 1, 0, {0.0f, 1.0f, 0.0f}},    // top
-    {0, -1, 0, {0.0f, -1.0f, 0.0f}},  // bottom
-    {1, 0, 0, {1.0f, 0.0f, 0.0f}},    // east
-    {-1, 0, 0, {-1.0f, 0.0f, 0.0f}},  // west
-    {0, 0, 1, {0.0f, 0.0f, 1.0f}},    // south
-    {0, 0, -1, {0.0f, 0.0f, -1.0f}},  // north
-};
-
-// Each face's tangent basis (GAME space, y up): (u, v) with u x v = n.
-// Side faces deliberately keep U horizontal and V vertical so the top
-// edge of grass_block_side stays at the TOP of every visible block face.
-// The old east/north bases swapped those axes, rotating the grass fringe
-// onto a vertical edge on two sides of each block.
-constexpr float kUVB[6][2][3] = {
-    {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, -1.0f}},  // top: u=+x (east) v=-z (north)
-    {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}},   // bottom: u=+x v=+z
-    {{0.0f, 0.0f, -1.0f}, {0.0f, 1.0f, 0.0f}}, // east: u=-z v=+y
-    {{0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}},  // west: u=+z v=+y
-    {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}},  // south: u=+x v=+y
-    {{-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}}, // north: u=-x v=+y
-};
-
-// Emits one merged quad for the greedy rectangle (slice sa, [pu, pu+w)
-// x [pv, pv+h) on face fi's plane lattice. The lattice walk mirrors
-// the mask build exactly - the two can never disagree where a cell is.
-void emit_quad(CpuMeshData& out, int fi, int ox,
-                int oz, int sa, int pu, int pv, int w, int h,
-                int u_len, int v_len) {
-  const FaceDir& face = kFaces[fi];
-  const int ux = static_cast<int>(kUVB[fi][0][0]);
-  const int uy = static_cast<int>(kUVB[fi][0][1]);
-  const int uz = static_cast<int>(kUVB[fi][0][2]);
-  const int vx = static_cast<int>(kUVB[fi][1][0]);
-  const int vy = static_cast<int>(kUVB[fi][1][1]);
-  const int vz = static_cast<int>(kUVB[fi][1][2]);
-
-  // Chunk-local cell coords of one lattice point (the mask's walk).
-  const auto cell_of = [&](int s, int pU, int pV) {
-    int lx = 0, ly = 0, lz = 0;
-    lx += ux != 0 ? (ux > 0 ? pU : u_len - 1 - pU) : 0;
-    ly += uy != 0 ? (uy > 0 ? pU : u_len - 1 - pU) : 0;
-    lz += uz != 0 ? (uz > 0 ? pU : u_len - 1 - pU) : 0;
-    lx += vx != 0 ? (vx > 0 ? pV : v_len - 1 - pV) : 0;
-    ly += vy != 0 ? (vy > 0 ? pV : v_len - 1 - pV) : 0;
-    lz += vz != 0 ? (vz > 0 ? pV : v_len - 1 - pV) : 0;
-    if (face.dx != 0) lx = s;
-    if (face.dy != 0) ly = s;
-    if (face.dz != 0) lz = s;
-    return std::array<int, 3>{ox + lx, ly, oz + lz};
-  };
-
-  // The covered rectangle's four corner CELLS; the quad rides the
-  // boundary plane between the cells and their neighbors across the
-  // normal. Compute the min/max cell corners, then the quad's corners.
-  const auto c00 = cell_of(sa, pu, pv);
-  const auto cW0 = cell_of(sa, pu + w - 1, pv);
-  const auto c0H = cell_of(sa, pu, pv + h - 1);
-  const auto cWH = cell_of(sa, pu + w - 1, pv + h - 1);
-  // Cell corners: the face covers each cell's full [0,1]x[0,1] square
-  // on the plane; the quad spans min(corner0) .. max(cornerW) in the
-  // plane's axes, pushed half a block outward along the normal.
-  float pmin[3] = {1e9f, 1e9f, 1e9f};
-  float pmax[3] = {-1e9f, -1e9f, -1e9f};
-  for (const auto& c : {c00, cW0, c0H, cWH}) {
-    for (int a = 0; a < 3; ++a) {
-      pmin[a] = std::min(pmin[a], static_cast<float>(c[a]));
-      pmax[a] = std::max(pmax[a], static_cast<float>(c[a] + 1));
-    }
-  }
-  const float nrm[3] = {face.normal[0], face.normal[1], face.normal[2]};
-  // The plane offset: the boundary between the cell and its neighbor -
-  // for +faces, the cell's +1 face; for -faces, the cell's -0 face.
-  // Both are min/max already in pmin/pmax along the normal's axis when
-  // w or h spans the normal axis? No - the normal axis is neither u
-  // nor v; the plane sits at the cell's boundary along the normal:
-  // +dir faces at pmax along the axis, -dir faces at pmin.
-  const int na = nrm[0] != 0.0f ? 0 : (nrm[1] != 0.0f ? 1 : 2);
-  const float plane = nrm[na] > 0.0f ? pmax[na] : pmin[na];
-  // Build the quad's 4 corners in the plane basis (u, v GAME vectors).
-  const float* ub = kUVB[fi][0];
-  const float* vb = kUVB[fi][1];
-  // Plane anchor: the min corner of the rectangle projected on the
-  // plane axes; walk (u, v) from 0 to (extent_u, extent_v).
-  // The rectangle's extent along u/v: the bounding box's span along
-  // the u and v basis directions (they are axis-aligned unit steps).
-  float anchor[3];
-  for (int a = 0; a < 3; ++a) {
-    // The anchor must be the corner from which the positive (u, v)
-    // lattice walk starts. For a negative tangent axis, that is the
-    // maximum coordinate, not pmin: starting at pmin and then adding
-    // a negative basis vector shifts the whole greedy quad outside the
-    // cells it is meant to cover (notably every horizontal face's -Z
-    // tangent). Each non-normal axis belongs to exactly one tangent.
-    const bool negative_u = ub[a] < 0.0f;
-    const bool negative_v = vb[a] < 0.0f;
-    anchor[a] = (negative_u || negative_v) ? pmax[a] : pmin[a];
-  }
-  anchor[na] = plane;
-  // Extents: the covered cells span w cells along u and h along v
-  // (the lattice's own units; u/v steps are unit-length).
-  const float eu = static_cast<float>(w);
-  const float ev = static_cast<float>(h);
-  // The rectangle's corners: anchor, +u, +v, +u+v.
-  const float signs[4][2] = {{0.0f, 0.0f}, {1.0f, 0.0f},
-                             {1.0f, 1.0f}, {0.0f, 1.0f}};
-  float corners[4][3];
-  for (int ci = 0; ci < 4; ++ci) {
-    const float su = signs[ci][0] * eu;
-    const float sv = signs[ci][1] * ev;
-    corners[ci][0] = anchor[0] + su * ub[0] + sv * vb[0];
-    corners[ci][1] = anchor[1] + su * ub[1] + sv * vb[1];
-    corners[ci][2] = anchor[2] + su * ub[2] + sv * vb[2];
-  }
-  // Winding: CCW seen from the normal's side = (u x v) . n >= 0 - the
-  // basis guarantees it; emit 0,1,2 / 2,3,0 (the per-face mesher's
-  // own order, preserved by the proper game_to_render rotation).
-  const std::uint32_t base =
-      static_cast<std::uint32_t>(out.vertices.size());
-  for (int ci = 0; ci < 4; ++ci) {
-    CpuMeshVertex vertex;
-    vertex.pos[0] = game_to_render(corners[ci][0], 0);
-    vertex.pos[1] = game_to_render(corners[ci][1], 1);
-    vertex.pos[2] = game_to_render(corners[ci][2], 2);
-    // Normals are VECTORS: rotate by (x, -y, -z) only - the point
-    // transform's +0.5/-0.5/-0.5 translation contaminated every
-    // normal (a top face read (0.5, -1.5, -0.5) instead of (0, -1, 0)).
-    vertex.normal[0] = nrm[0];
-    vertex.normal[1] = -nrm[1];
-    vertex.normal[2] = -nrm[2];
-    // UVs in TILE UNITS: [0, w] x [0, h], v flipped inside each unit
-    // (the per-cell mesher's own orientation rule, generalized).
-    vertex.uv[0] = signs[ci][0] * eu;
-    vertex.uv[1] = (1.0f - signs[ci][1]) * ev;
-    out.vertices.push_back(vertex);
-  }
-  out.indices.push_back(base + 0);
-  out.indices.push_back(base + 1);
-  out.indices.push_back(base + 2);
-  out.indices.push_back(base + 2);
-  out.indices.push_back(base + 3);
-  out.indices.push_back(base + 0);
-}
-
-// Cut-out blocks reveal the opaque block behind them. Cull their own
-// interface against any solid neighbor, but keep an opaque block's face
-// when the neighbor is cut-out so that face remains visible through holes.
-[[nodiscard]] bool is_cutout(Block block) noexcept {
-  return block_def(block).render_class == RenderClass::cutout;
-}
-
-[[nodiscard]] bool hides_face(Block owner, Block neighbor) noexcept {
-  const BlockDef& neighbor_def = block_def(neighbor);
-  if (!neighbor_def.solid) return false;
-  if (is_cutout(owner)) return true;
-  return neighbor_def.occludes;
-}
-
-// Cache the texture tile for every exposed face in one chunk traversal.
-// -1 means that the face is hidden. Tile identity is the render-material
-// boundary, so equal textures can merge even when the block IDs differ.
-using FaceTileCache =
-    std::array<std::int8_t, 6u * static_cast<std::size_t>(kBlocksPerChunk)>;
-
-[[nodiscard]] FaceTileCache classify_chunk_faces(const ChunkMeshSnapshot& snapshot) {
-  FaceTileCache face_tiles{};
-  face_tiles.fill(static_cast<std::int8_t>(-1));
-
-  // x is the fastest storage axis. Neighbor classification for all six
-  // directions happens while each block is visited exactly once.
-  for (int y = 0; y < kChunkSizeY; ++y) {
-    for (int z = 0; z < kChunkSizeZ; ++z) {
-      for (int x = 0; x < kChunkSizeX; ++x) {
-        const std::size_t cell =
-            static_cast<std::size_t>(block_index(x, y, z));
-        const Block type = snapshot.at(x, y, z);
-        if (type == Block::air) continue;
-
-        const std::size_t type_index = static_cast<std::size_t>(type);
-        if (type_index >= static_cast<std::size_t>(Block::count_)) continue;
-
-        for (int fi = 0; fi < 6; ++fi) {
-          int tile = atlas::kTileFor[type_index][fi];
-          // Water uses its animated surface tile on exposed vertical faces
-          // too, so rivers and lake edges remain visible at eye level.
-          // Keep the underside unrendered; water is not a solid block.
-          if (type == Block::water && fi >= 2 && tile < 0) {
-            tile = atlas::kTileFor[type_index][0];
-          }
-          if (tile < 0 || tile >= atlas::kTileCount) continue;
-
-          const FaceDir& face = kFaces[fi];
-          const int nx = x + face.dx;
-          const int ny = y + face.dy;
-          const int nz = z + face.dz;
-          const Block neighbor = snapshot.at(nx, ny, nz);
-
-          // Water is non-solid and only its top face is textured. It does
-          // not emit against another water cell or a solid block.
-          if (type == Block::water) {
-            if (neighbor == Block::water || is_solid(neighbor)) continue;
-          } else if (hides_face(type, neighbor)) {
-            continue;
-          }
-
-          face_tiles[static_cast<std::size_t>(fi) *
-                  static_cast<std::size_t>(kBlocksPerChunk) + cell] =
-              static_cast<std::int8_t>(tile);
-        }
-      }
-    }
-  }
-  return face_tiles;
-}
-
-// Merge one face direction from the cached tile IDs. Per-plane masks are
-// grouped by tile, and consumed cells are cleared in-place (no second used
-// bitset). This stage never reads voxel data or checks neighbors.
-void greedy_faces(const FaceTileCache& face_tiles, int fi, int cx, int cz,
-                  std::vector<CpuMeshData>& outputs) {
-  const FaceDir& face = kFaces[fi];
-  const int ox = cx * kChunkSizeX;
-  const int oz = cz * kChunkSizeZ;
-  const int ux = static_cast<int>(kUVB[fi][0][0]);
-  const int uy = static_cast<int>(kUVB[fi][0][1]);
-  const int uz = static_cast<int>(kUVB[fi][0][2]);
-  const int vx = static_cast<int>(kUVB[fi][1][0]);
-  const int vy = static_cast<int>(kUVB[fi][1][1]);
-  const int vz = static_cast<int>(kUVB[fi][1][2]);
-  const int u_len = (ux != 0) ? kChunkSizeX : (uy != 0) ? kChunkSizeY
-                                                        : kChunkSizeZ;
-  const int v_len = (vx != 0) ? kChunkSizeX : (vy != 0) ? kChunkSizeY
-                                                        : kChunkSizeZ;
-  const int a_len = (face.dy != 0) ? kChunkSizeY
-                    : (face.dx != 0) ? kChunkSizeX
-                                     : kChunkSizeZ;
-
-  const auto cell_of = [&](int s, int pU, int pV) {
-    int lx = 0, ly = 0, lz = 0;
-    lx += ux != 0 ? (ux > 0 ? pU : u_len - 1 - pU) : 0;
-    ly += uy != 0 ? (uy > 0 ? pU : u_len - 1 - pU) : 0;
-    lz += uz != 0 ? (uz > 0 ? pU : u_len - 1 - pU) : 0;
-    lx += vx != 0 ? (vx > 0 ? pV : v_len - 1 - pV) : 0;
-    ly += vy != 0 ? (vy > 0 ? pV : v_len - 1 - pV) : 0;
-    lz += vz != 0 ? (vz > 0 ? pV : v_len - 1 - pV) : 0;
-    if (face.dx != 0) lx = s;
-    if (face.dy != 0) ly = s;
-    if (face.dz != 0) lz = s;
-    return std::array<int, 3>{lx, ly, lz};
-  };
-
-  constexpr std::size_t kMaxPlaneArea =
-      static_cast<std::size_t>(kChunkSizeY) * kChunkSizeX;
-  std::array<std::array<std::uint8_t, kMaxPlaneArea>,
-             atlas::kTileCount> masks{};
-  const std::size_t face_offset =
-      static_cast<std::size_t>(fi) *
-          static_cast<std::size_t>(kBlocksPerChunk);
-
-  for (int sa = 0; sa < a_len; ++sa) {
-    std::array<bool, atlas::kTileCount> active_tiles{};
-    // Populate every tile's mask in one plane traversal.
-    for (int pu = 0; pu < u_len; ++pu) {
-      for (int pv = 0; pv < v_len; ++pv) {
-        const auto cell = cell_of(sa, pu, pv);
-        const std::size_t source_index = face_offset +
-            static_cast<std::size_t>(block_index(cell[0], cell[1], cell[2]));
-        const std::int8_t tile_id = face_tiles[source_index];
-        if (tile_id < 0) continue;
-
-        const std::size_t tile = static_cast<std::size_t>(tile_id);
-        const std::size_t mask_index =
-            static_cast<std::size_t>(pu) * v_len + pv;
-        masks[tile][mask_index] = 1;
-        active_tiles[tile] = true;
-      }
-    }
-
-    // No voxel reads in the greedy stage. Absent material masks are skipped.
-    for (int tile = 0; tile < atlas::kTileCount; ++tile) {
-      if (!active_tiles[static_cast<std::size_t>(tile)]) continue;
-      auto& mask = masks[static_cast<std::size_t>(tile)];
-
-      for (int pu = 0; pu < u_len; ++pu) {
-        for (int pv = 0; pv < v_len; ++pv) {
-          const std::size_t idx =
-              static_cast<std::size_t>(pu) * v_len + pv;
-          if (mask[idx] == 0) continue;
-
-          int w = 1;
-          while (pu + w < u_len &&
-                 mask[idx + static_cast<std::size_t>(w) * v_len] != 0) {
-            ++w;
-          }
-          int h = 1;
-          bool grew = true;
-          while (grew && pv + h < v_len) {
-            for (int k = 0; k < w; ++k) {
-              const std::size_t probe =
-                  static_cast<std::size_t>(pu + k) * v_len +
-                  static_cast<std::size_t>(pv + h);
-              if (mask[probe] == 0) {
-                grew = false;
-                break;
-              }
-            }
-            if (grew) ++h;
-          }
-
-          for (int dw = 0; dw < w; ++dw) {
-            for (int dh = 0; dh < h; ++dh) {
-              mask[static_cast<std::size_t>(pu + dw) * v_len +
-                   static_cast<std::size_t>(pv + dh)] = 0;
-            }
-          }
-          emit_quad(outputs[static_cast<std::size_t>(tile)], fi, ox, oz,
-                    sa, pu, pv, w, h, u_len, v_len);
-        }
-      }
-    }
-  }
-}
-
-}  // namespace
-
 
 }  // namespace
 
@@ -528,7 +180,7 @@ using TreeSites = std::vector<TreeSite>;
 
   ColumnProfile profile{};
   profile.height = std::clamp(static_cast<int>(terrain + 0.5f),
-                              kWorldFloor + 1, kChunkSizeY - 9);
+                              kWorldFloor + 1, kWorldHeight - 9);
   const bool shoreline = profile.height <= kWaterLevel + 1;
   profile.surface = (desert || river_bank || shoreline) ? Block::sand
                     : (mountains ? Block::stone : Block::grass);
@@ -585,12 +237,13 @@ using TreeSites = std::vector<TreeSite>;
             block = y < 11 ? Block::coal_ore : Block::iron_ore;
           }
         }
-        chunk.blocks[static_cast<std::size_t>(block_index(lx, y, lz))] = block;
+        chunk.blocks[static_cast<std::size_t>(
+            column_block_index(lx, y, lz))] = block;
       }
 
       for (int y = profile.height + 1; y <= kWaterLevel; ++y) {
-        chunk.blocks[static_cast<std::size_t>(block_index(lx, y, lz))] =
-            Block::water;
+        chunk.blocks[static_cast<std::size_t>(
+            column_block_index(lx, y, lz))] = Block::water;
       }
       if (profile.has_tree && tree_sites != nullptr) {
         tree_sites->push_back(TreeSite{wx, wz, profile.height});
@@ -637,12 +290,12 @@ void World::generate(std::uint32_t seed) {
   }
 
   const auto write_feature = [this](int x, int y, int z, Block block) {
-    if (y < 0 || y >= kChunkSizeY) return;
+    if (y < 0 || y >= kWorldHeight) return;
     const auto cell = ws::world::block_of(x, y, z, kChunkSizeX, kChunkSizeZ);
     Chunk* chunk = find_chunk(cell.chunk.x, cell.chunk.z);
     if (chunk == nullptr) return;
     Block& slot = chunk->blocks[static_cast<std::size_t>(
-        block_index(cell.x, cell.y, cell.z))];
+        column_block_index(cell.x, cell.y, cell.z))];
     if (slot == Block::air) slot = block;  // initial generation is not an edit
   };
 
@@ -681,11 +334,11 @@ ws::core::Result<Chunk> World::generate_chunk(
   const auto write_feature = [&](int x, int y, int z, Block block) {
     if (x < origin_x || x >= origin_x + kChunkSizeX ||
         z < origin_z || z >= origin_z + kChunkSizeZ ||
-        y < 0 || y >= kChunkSizeY) {
+        y < 0 || y >= kWorldHeight) {
       return;
     }
     Block& slot = chunk.blocks[static_cast<std::size_t>(
-        block_index(x - origin_x, y, z - origin_z))];
+        column_block_index(x - origin_x, y, z - origin_z))];
     if (slot == Block::air) slot = block;
   };
 
@@ -714,24 +367,23 @@ ws::core::Result<Chunk> World::generate_chunk(
   return ws::core::Result<Chunk>{std::move(chunk)};
 }
 Block World::block_at(int x, int y, int z) const {
-  if (y < 0 || y >= kChunkSizeY) return Block::air;
-  // block_of is the floor-division decomposition, so a negative world
-  // coordinate resolves to its NEGATIVE chunk at a positive local offset
-  // instead of silently aliasing a neighbour's storage.
-  const auto cell = ws::world::block_of(x, y, z, kChunkSizeX, kChunkSizeZ);
-  const Chunk* chunk = find_chunk(cell.chunk.x, cell.chunk.z);
+  if (y < 0 || y >= kWorldHeight) return Block::air;
+  // Floor division on all three axes keeps negative X/Z and the Y section
+  // decomposition explicit. Only the horizontal address enters the directory.
+  const auto cell = section_of(x, y, z, kChunkLayout);
+  const Chunk* chunk = find_chunk(cell.section.x, cell.section.z);
   if (chunk == nullptr) return Block::air;
   return chunk->blocks[static_cast<std::size_t>(
-      block_index(cell.x, cell.y, cell.z))];
+      cell.section.y * kBlocksPerChunk + block_index(cell.x, cell.y, cell.z))];
 }
 
 bool World::set_block(int x, int y, int z, Block block) {
-  if (y < 0 || y >= kChunkSizeY) return false;
-  const auto cell = ws::world::block_of(x, y, z, kChunkSizeX, kChunkSizeZ);
-  Chunk* chunk = find_chunk(cell.chunk.x, cell.chunk.z);
+  if (y < 0 || y >= kWorldHeight) return false;
+  const auto cell = section_of(x, y, z, kChunkLayout);
+  Chunk* chunk = find_chunk(cell.section.x, cell.section.z);
   if (chunk == nullptr) return false;  // an unloaded chunk is not an edit target
   Block& slot = chunk->blocks[static_cast<std::size_t>(
-      block_index(cell.x, cell.y, cell.z))];
+      cell.section.y * kBlocksPerChunk + block_index(cell.x, cell.y, cell.z))];
   if (slot == block) return false;
   slot = block;
   // An edit while a pass is running leaves that pass in flight; its dirty
@@ -747,15 +399,16 @@ bool World::set_block(int x, int y, int z, Block block) {
     (void)ws::world::transition(chunk->state.lifecycle,
                                 ChunkLifecycle::kDirty);
   }
+  chunk->mesh_dirty_sections |= 1u << cell.section.y;
   chunk->state.mark_dirty(ws::world::DirtyFlag::kMesh |
                           ws::world::DirtyFlag::kSave);
   return true;
 }
 
 std::vector<ChunkMeshData> World::build_chunk_meshes(
-    int cx, int cz) const {
+    int cx, int cy, int cz) const {
   std::vector<CpuMeshData> tile_meshes;
-  build_chunk_meshes(cx, cz, tile_meshes);
+  build_chunk_meshes(cx, cy, cz, tile_meshes);
   std::vector<ChunkMeshData> out;
   out.reserve(tile_meshes.size());
   for (std::size_t tile = 0; tile < tile_meshes.size(); ++tile) {
@@ -768,51 +421,72 @@ std::vector<ChunkMeshData> World::build_chunk_meshes(
   return out;
 }
 
+std::vector<ChunkMeshData> World::build_chunk_meshes(int cx, int cz) const {
+  return build_chunk_meshes(cx, 0, cz);
+}
+
 std::span<const Block> World::chunk_data(int cx, int cz) const noexcept {
-  // Empty for an unloaded chunk - the caller's size check turns that into
-  // an empty snapshot (all-air halo) rather than an out-of-bounds read.
   const Chunk* chunk = find_chunk(cx, cz);
   if (chunk == nullptr) return {};
   return std::span<const Block>(chunk->blocks.data(), chunk->blocks.size());
 }
 
-ChunkMeshSnapshot World::snapshot_chunk(int cx, int cz, std::uint64_t revision) const {
-  ChunkMeshSnapshot s{}; s.cx = cx; s.cz = cz; s.revision = revision;
-  // No extent test: an unloaded address is simply absent, in either
-  // direction, and the halo below reads air for it (chunk_data's empty
-  // span is the same answer). Only a loaded chunk has interior data.
-  const auto chunk = chunk_data(cx, cz);
+std::span<const Block> World::chunk_data(
+    int cx, int cy, int cz) const noexcept {
+  if (cy < 0 || cy >= kVerticalSections) return {};
+  const auto column = chunk_data(cx, cz);
+  if (column.size() != static_cast<std::size_t>(kBlocksPerColumn)) return {};
+  return column.subspan(static_cast<std::size_t>(cy * kBlocksPerChunk),
+                        static_cast<std::size_t>(kBlocksPerChunk));
+}
+
+ChunkMeshSnapshot World::snapshot_chunk(
+    int cx, int cy, int cz, std::uint64_t revision) const {
+  ChunkMeshSnapshot s{};
+  s.cx = cx;
+  s.cy = cy;
+  s.cz = cz;
+  s.revision = revision;
+  const auto chunk = chunk_data(cx, cy, cz);
   if (chunk.size() != static_cast<std::size_t>(kBlocksPerChunk)) return s;
-  const int ox = cx * kChunkSizeX, oz = cz * kChunkSizeZ;
-  for (int y = 0; y < kChunkSizeY; ++y)
+  const int ox = cx * kChunkSizeX;
+  const int oy = cy * kChunkSizeY;
+  const int oz = cz * kChunkSizeZ;
+  for (int y = -1; y <= kChunkSizeY; ++y)
     for (int z = -1; z <= kChunkSizeZ; ++z)
       for (int x = -1; x <= kChunkSizeX; ++x) {
-        const Block b = (x >= 0 && x < kChunkSizeX && z >= 0 && z < kChunkSizeZ)
+        const bool interior = x >= 0 && x < kChunkSizeX && y >= 0 &&
+                              y < kChunkSizeY && z >= 0 && z < kChunkSizeZ;
+        const Block b = interior
           ? chunk[static_cast<std::size_t>(block_index(x,y,z))]
-          : block_at(ox+x, y, oz+z);
-        const auto i = (static_cast<std::size_t>(y)*ChunkMeshSnapshot::kHaloSizeZ + static_cast<std::size_t>(z+1))*ChunkMeshSnapshot::kHaloSizeX + static_cast<std::size_t>(x+1);
-        s.blocks[i] = b;
+          : block_at(ox + x, oy + y, oz + z);
+        s.blocks[ChunkMeshSnapshot::index(x, y, z)] = b;
       }
   return s;
 }
 
-void mesh_chunk_snapshot(const ChunkMeshSnapshot& snapshot, std::vector<CpuMeshData>& tile_meshes) {
-  tile_meshes.resize(atlas::kTileCount);
-  for (auto& g : tile_meshes) { g.vertices.clear(); g.indices.clear(); }
-  // An all-air snapshot meshes to nothing, so the old out-of-range guard
-  // is unnecessary: it exists only to keep emit_quad's chunk-origin
-  // arithmetic honest, and a loaded chunk at any address (negative
-  // included) is equally inside the lattice.
-  const FaceTileCache cache = classify_chunk_faces(snapshot);
-  for (int fi = 0; fi < 6; ++fi) greedy_faces(cache, fi, snapshot.cx, snapshot.cz, tile_meshes);
+ChunkMeshSnapshot World::snapshot_chunk(
+    int cx, int cz, std::uint64_t revision) const {
+  return snapshot_chunk(cx, 0, cz, revision);
 }
 
-void World::build_chunk_meshes(int cx, int cz, std::vector<CpuMeshData>& tile_meshes) const {
-  mesh_chunk_snapshot(snapshot_chunk(cx, cz, 0), tile_meshes);
+void mesh_chunk_snapshot(const ChunkMeshSnapshot& snapshot,
+                         std::vector<CpuMeshData>& tile_meshes) {
+  mesh_chunk_snapshot_for(snapshot, tile_meshes);
+}
+
+void World::build_chunk_meshes(
+    int cx, int cy, int cz, std::vector<CpuMeshData>& tile_meshes) const {
+  mesh_chunk_snapshot(snapshot_chunk(cx, cy, cz, 0), tile_meshes);
+}
+
+void World::build_chunk_meshes(
+    int cx, int cz, std::vector<CpuMeshData>& tile_meshes) const {
+  build_chunk_meshes(cx, 0, cz, tile_meshes);
 }
 
 int World::surface_height(int x, int z) const {
-  for (int y = kChunkSizeY - 1; y >= 0; --y) {
+  for (int y = kWorldHeight - 1; y >= 0; --y) {
     if (is_solid(block_at(x, y, z))) {
       return y;
     }
@@ -837,7 +511,7 @@ bool World::is_exposed(int x, int y, int z) const {
     const int nx = x + d[0];
     const int ny = y + d[1];
     const int nz = z + d[2];
-    if (ny < 0 || ny >= kChunkSizeY) {
+    if (ny < 0 || ny >= kWorldHeight) {
       continue;  // the void: reads solid for this test
     }
     const auto cell = ws::world::block_of(nx, ny, nz, kChunkSizeX, kChunkSizeZ);
@@ -880,7 +554,7 @@ ws::physics3d::VoxelGrid3D World::collision_grid() const noexcept {
   return ws::physics3d::VoxelGrid3D{
       ws::physics3d::VoxelGrid3D::Desc{
           ws::math::IVec3{min_cx * kChunkSizeX, 0, min_cz * kChunkSizeZ},
-          ws::math::IVec3{span_cx * kChunkSizeX, kChunkSizeY,
+          ws::math::IVec3{span_cx * kChunkSizeX, kWorldHeight,
                           span_cz * kChunkSizeZ},
           this, &World::solid_query}};
 }

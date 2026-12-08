@@ -145,8 +145,14 @@ Dirt/grass/wood/planks are hand-harvestable but faster with the right tool.
 - [x] Generate and mesh on one `ws::jobs` pool, prioritized by player distance,
   with cooperative cancellation outside the keep band and bounded per-frame
   generation, Result integration, mesh admission/upload and unload work.
-- [ ] Add vertical chunking only when world-height/streaming requirements justify it.
-- [ ] Benchmark 16³, 16×32×16 and current 16×64×16 layouts.
+- [x] Add vertical chunking only when world-height/streaming requirements justify it.
+  (D5 is 128-high columns with two independently addressed 16×64×16 meshing
+  sections. Loading/eviction remain horizontal-column operations; jobs, culling,
+  GPU meshes and cross-section edits use section identity.)
+- [x] Benchmark 16³, 16×32×16 and current 16×64×16 layouts.
+  (T2.5 also measured 16×128×16: four rotated Release rounds over one production
+  seed, camera and 524,288-cell source. The selected layout balances draw count
+  and worst-section mesh latency; see ARCHITECTURE.md for the complete table.)
 - [x] Bound generation and unload work per frame.
 - [x] Generate normal Play directly from typed `WorldSampler` regions, with
   one shared, lazily initialized hydrology cache per sampler/plan. No PNG is
@@ -158,11 +164,13 @@ Dirt/grass/wood/planks are hand-harvestable but faster with the right tool.
   are discarded once. Larger hydrological worlds still require cached
   regional flow graphs, not an "unlimited world" claim.
 
-Do not blindly copy Luanti's 16³ MapBlock. The current 16×64×16 chunk has
-16,384 cells. A 16³ chunk has 4,096 cells and would produce four times as
-many chunk records for this world's current 64-block height. Smaller jobs
-improve granularity but increase bookkeeping and may increase draw calls.
-Choose by measurement.
+Do not blindly copy Luanti's 16³ MapBlock. T2.5 measured it: for the same
+128-high source, 16³ has the smallest individual mesh job but 121 total draws
+versus 79 for both selected 16×64×16 sections and monolithic 16×128×16. The
+selected sections avoid a whole-column remesh after an upper edit and reduce
+median worst-section meshing from 8.472 ms (128-high) to 5.270 ms. Production
+terrain is not being raised: its existing maximum height is 56, and the added
+Y space is headroom for later construction and content.
 
 ### 6 — persistence
 

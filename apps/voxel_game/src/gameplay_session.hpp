@@ -30,6 +30,7 @@ namespace voxel::session {
 // A chunk whose mesh must be rebuilt (the renderer drains these).
 struct ChunkEdit {
   int chunk_x;
+  int chunk_y;
   int chunk_z;
 };
 
@@ -95,7 +96,7 @@ class Session {
 
  private:
   [[nodiscard]] bool overlaps_player_(int x, int y, int z) const;
-  void note_edit_around(int x, int z);
+  void note_edit_around(int x, int y, int z);
 
   World world_;
   Player player_{};

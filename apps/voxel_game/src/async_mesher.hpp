@@ -50,9 +50,11 @@ class AsyncChunkMesher {
   // Returns false when the address is unloaded or the bounded admission
   // policy rejects it. A same-address request cooperatively cancels and
   // replaces the previous job, so only the newest snapshot can be taken.
-  bool request(const World& world, int cx, int cz) {
-    if (!world.has_chunk(cx, cz)) return false;
-    const ws::world::ChunkCoord address{cx, cz};
+  bool request(const World& world, int cx, int cy, int cz) {
+    if (cy < 0 || cy >= kVerticalSections || !world.has_chunk(cx, cz)) {
+      return false;
+    }
+    const SectionCoord address{cx, cy, cz};
     auto found = entries_.find(address);
     if (found == entries_.end() && busy_count() >= kQueueCapacity) {
       auto farthest = entries_.end();
@@ -87,7 +89,7 @@ class AsyncChunkMesher {
 
     Entry& entry = found->second;
     const std::uint64_t revision = ++entry.revision;
-    Job input{world.snapshot_chunk(cx, cz, revision)};
+    Job input{world.snapshot_chunk(cx, cy, cz, revision)};
     input.result.tiles.swap(entry.scratch);
     const ws::jobs::Priority priority = priority_for(distance_sq(cx, cz));
     entry.job = jobs_.submit<MeshResult>(
@@ -112,13 +114,17 @@ class AsyncChunkMesher {
     return true;
   }
 
+  bool request(const World& world, int cx, int cz) {
+    return request(world, cx, 0, cz);
+  }
+
   // Takes the newest completed Result directly from its job handle. There is
   // deliberately no completion callback: polling is bounded by the renderer's
   // upload budget and no worker ever calls into this object.
-  bool take_completed(int cx, int cz, std::vector<CpuMeshData>& out,
+  bool take_completed(int cx, int cy, int cz, std::vector<CpuMeshData>& out,
                       float& mesh_ms, std::uint32_t& vertex_count,
                       std::uint32_t& index_count) {
-    const ws::world::ChunkCoord address{cx, cz};
+    const SectionCoord address{cx, cy, cz};
     auto found = entries_.find(address);
     if (found == entries_.end()) return false;
     Entry& entry = found->second;
@@ -145,22 +151,40 @@ class AsyncChunkMesher {
     return true;
   }
 
+  bool take_completed(int cx, int cz, std::vector<CpuMeshData>& out,
+                      float& mesh_ms, std::uint32_t& vertex_count,
+                      std::uint32_t& index_count) {
+    return take_completed(cx, 0, cz, out, mesh_ms, vertex_count, index_count);
+  }
+
   // True while this address still owns a live or untaken terminal handle.
   // False after a failed Result was consumed, which lets the renderer put a
-  // meshing chunk back into its dirty state instead of stranding it there.
-  [[nodiscard]] bool has_job(int cx, int cz) const {
-    const auto found = entries_.find(ws::world::ChunkCoord{cx, cz});
+  // meshing section back into its dirty state instead of stranding it there.
+  [[nodiscard]] bool has_job(int cx, int cy, int cz) const {
+    const auto found = entries_.find(SectionCoord{cx, cy, cz});
     return found != entries_.end() && !found->second.job.null();
+  }
+
+  [[nodiscard]] bool has_job(int cx, int cz) const {
+    return has_job(cx, 0, cz);
   }
 
   // Cancels and forgets one address. A running worker owns only its snapshot,
   // so erasing the handle cannot strand a pointer back into this object.
-  bool unload(int cx, int cz) {
-    const auto found = entries_.find(ws::world::ChunkCoord{cx, cz});
+  bool unload(int cx, int cy, int cz) {
+    const auto found = entries_.find(SectionCoord{cx, cy, cz});
     if (found == entries_.end()) return false;
     found->second.job.request_cancel();
     entries_.erase(found);
     return true;
+  }
+
+  bool unload(int cx, int cz) {
+    bool unloaded = false;
+    for (int cy = 0; cy < kVerticalSections; ++cy) {
+      unloaded = unload(cx, cy, cz) || unloaded;
+    }
+    return unloaded;
   }
 
   // Shutdown joins every job still owned here before the snapshots/results
@@ -201,8 +225,7 @@ class AsyncChunkMesher {
     ws::jobs::JobHandle<MeshResult> job{};
     std::vector<CpuMeshData> scratch;
   };
-  using EntryBook = std::map<ws::world::ChunkCoord, Entry,
-                             ws::world::ChunkAddressLess>;
+  using EntryBook = std::map<SectionCoord, Entry>;
 
   [[nodiscard]] float distance_sq(int cx, int cz) const noexcept {
     const float dx =

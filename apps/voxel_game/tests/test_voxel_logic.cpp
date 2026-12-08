@@ -297,7 +297,7 @@ TEST_CASE("edits: set_block changes the table and rebuilds ride it") {
   // Out-of-bounds is refused.
   CHECK_FALSE(world.set_block(-1, 0, 0, voxel::Block::stone));
   CHECK_FALSE(world.set_block(0, -1, 0, voxel::Block::stone));
-  CHECK_FALSE(world.set_block(0, voxel::kChunkSizeY, 0, voxel::Block::stone));
+  CHECK_FALSE(world.set_block(0, voxel::kWorldHeight, 0, voxel::Block::stone));
 }
 
 TEST_CASE("mesher: the culling rule - inner faces never emit") {
@@ -1787,6 +1787,43 @@ TEST_CASE("async mesher: rapid edits publish only the latest CPU revision") {
     CHECK(actual[tile].vertices.size() == expected[tile].vertices.size());
   }
   CHECK(mesher.stats().coalesced > 0);
+}
+
+TEST_CASE("async mesher: vertical sections have independent job identities") {
+  voxel::World world;
+  (void)world.load_chunk(0, 0);
+  REQUIRE(world.set_block(3, 63, 3, voxel::Block::stone));
+  REQUIRE(world.set_block(3, 64, 3, voxel::Block::stone));
+  ws::jobs::JobSystem jobs;
+  voxel::AsyncChunkMesher mesher{jobs};
+  REQUIRE(mesher.request(world, 0, 0, 0));
+  REQUIRE(mesher.request(world, 0, 1, 0));
+  CHECK(mesher.stats().tracked == 2u);
+  CHECK(mesher.has_job(0, 0, 0));
+  CHECK(mesher.has_job(0, 1, 0));
+  CHECK(mesher.unload(0, 1, 0));
+  CHECK_FALSE(mesher.has_job(0, 1, 0));
+  CHECK(mesher.has_job(0, 0, 0));
+
+  std::vector<voxel::CpuMeshData> actual, expected;
+  world.build_chunk_meshes(0, 0, 0, expected);
+  float mesh_ms = 0.0f;
+  std::uint32_t vertices = 0, indices = 0;
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::seconds(5);
+  bool received = false;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (mesher.take_completed(0, 0, 0, actual, mesh_ms, vertices, indices)) {
+      received = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE(received);
+  REQUIRE(actual.size() == expected.size());
+  for (std::size_t tile = 0; tile < actual.size(); ++tile) {
+    CHECK(actual[tile].indices == expected[tile].indices);
+  }
 }
 
 TEST_CASE("async mesher: a newer request invalidates a published result") {

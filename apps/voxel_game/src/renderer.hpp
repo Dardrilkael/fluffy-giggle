@@ -90,6 +90,7 @@ class VoxelRenderer {
  public:
   struct ChunkMesh {
     int cx = 0;
+    int cy = 0;
     int cz = 0;
     int tile = -1;
     ws::ui::r3d::Mesh mesh{};
@@ -100,9 +101,16 @@ class VoxelRenderer {
   ~VoxelRenderer();
   VoxelRenderer(const VoxelRenderer&) = delete;
   VoxelRenderer& operator=(const VoxelRenderer&) = delete;
-  void rebuild_chunk(World& world, int cx, int cz,
+  void rebuild_chunk(World& world, int cx, int cy, int cz,
                      perf::FrameTimings* timings = nullptr);
-  bool request_rebuild_chunk(World& world, int cx, int cz);
+  void rebuild_chunk(World& world, int cx, int cz,
+                     perf::FrameTimings* timings = nullptr) {
+    rebuild_chunk(world, cx, 0, cz, timings);
+  }
+  bool request_rebuild_chunk(World& world, int cx, int cy, int cz);
+  bool request_rebuild_chunk(World& world, int cx, int cz) {
+    return request_rebuild_chunk(world, cx, 0, cz);
+  }
   // Admits at most max_jobs dirty chunks, nearest to the priority origin
   // first. New generation and ordinary edits therefore share the same pool,
   // admission policy and lifecycle transitions.
@@ -173,7 +181,8 @@ class VoxelRenderer {
   }
 
  private:
-  bool upload_result(int cx, int cz, const std::vector<CpuMeshData>& tiles,
+  bool upload_result(int cx, int cy, int cz,
+                     const std::vector<CpuMeshData>& tiles,
                      perf::FrameTimings* timings = nullptr);
 
   std::vector<ChunkMesh> chunk_meshes_;
@@ -186,7 +195,7 @@ class VoxelRenderer {
   AsyncChunkMesher async_mesher_;
   float priority_x_ = 0.0f;
   float priority_z_ = 0.0f;
-  std::vector<ws::world::ChunkCoord> dirty_scratch_;
+  std::vector<SectionCoord> dirty_scratch_;
   // Per-frame draw scratch (see the accessors above). Mutable: the frame's
   // culling answers are recomputed per frame, not renderer state.
   mutable std::vector<FrameVisibility> visibility_;

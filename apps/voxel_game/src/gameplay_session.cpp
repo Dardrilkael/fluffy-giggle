@@ -34,7 +34,7 @@ void Session::spawn(int origin_x, int origin_z) {
     }
     const int candidate_surface = world_.surface_height(x, z);
     if (candidate_surface < 0 ||
-        candidate_surface + 1 >= kChunkSizeY ||
+        candidate_surface + 1 >= kWorldHeight ||
         world_.block_at(x, candidate_surface + 1, z) == Block::water) {
       return false;
     }
@@ -65,7 +65,7 @@ void Session::spawn(int origin_x, int origin_z) {
     spawn_z = origin_z;
     surface = world_.surface_height(spawn_x, spawn_z);
   }
-  if (surface < 0 || surface + 1 >= kChunkSizeY) {
+  if (surface < 0 || surface + 1 >= kWorldHeight) {
     throw std::runtime_error("the generated world has no solid spawn surface");
   }
 
@@ -153,7 +153,7 @@ void Session::tick(const input::Intents& intents, float dt,
             // Tool broke - the slot is now empty.
           }
         }
-        note_edit_around(hit.cell.x, hit.cell.z);
+        note_edit_around(hit.cell.x, hit.cell.y, hit.cell.z);
         sounds_.push_back(SoundEvent{
             kSoundBreak, 0.9f,
             static_cast<float>(hit.cell.x) + 0.5f,
@@ -182,7 +182,7 @@ void Session::tick(const input::Intents& intents, float dt,
       if (world_.set_block(px, py, pz, place)) {
         (void)inventory_.remove_from_slot(
             static_cast<std::size_t>(hotbar_), 1);
-        note_edit_around(px, pz);
+        note_edit_around(px, py, pz);
         sounds_.push_back(SoundEvent{
             kSoundPlace, 0.8f, static_cast<float>(px) + 0.5f,
             static_cast<float>(py) + 0.5f, static_cast<float>(pz) + 0.5f});
@@ -215,28 +215,27 @@ bool Session::overlaps_player_(int x, int y, int z) const {
          box.max.z > block.min.z && box.min.z < block.max.z;
 }
 
-void Session::note_edit_around(int x, int z) {
-  // ws::world::block_of, not raw / and %: C++ truncates toward zero, so
-  // (-1) / 16 == 0 would attribute a block at world x = -1 to chunk 0 and
-  // rebuild the WRONG chunk's mesh (and x % 16 == -15 never matched a
-  // seam condition, so the neighbor would be missed entirely). The
-  // floor-division split puts it in chunk -1 at local 15, where it belongs.
-  const auto cell =
-      ws::world::block_of(x, 0, z, kChunkSizeX, kChunkSizeZ);
-  const int cx = cell.chunk.x;
-  const int cz = cell.chunk.z;
-  edits_.push_back(ChunkEdit{cx, cz});
-  // If the block sits on a chunk boundary, rebuild the neighbor too. The
-  // neighbor is queued by has_chunk rather than a fixed extent: a seam
-  // against an unloaded chunk owes no rebuild, and the neighbor's own
-  // load (T2.3) is what will mesh it.
-  const auto queue_neighbor = [&](int ncx, int ncz) {
-    if (world_.has_chunk(ncx, ncz)) edits_.push_back(ChunkEdit{ncx, ncz});
+void Session::note_edit_around(int x, int y, int z) {
+  // section_of floors on every axis: (-1,-1,-1) belongs to section
+  // (-1,-1,-1), not to a truncated zero address. Only resident neighbors are
+  // queued; their own load will mesh them when they arrive.
+  const auto cell = section_of(x, y, z, kChunkLayout);
+  const int cx = cell.section.x;
+  const int cy = cell.section.y;
+  const int cz = cell.section.z;
+  edits_.push_back(ChunkEdit{cx, cy, cz});
+  const auto queue_neighbor = [&](int ncx, int ncy, int ncz) {
+    if (ncy >= 0 && ncy < kVerticalSections &&
+        world_.has_chunk(ncx, ncz)) {
+      edits_.push_back(ChunkEdit{ncx, ncy, ncz});
+    }
   };
-  if (cell.x == 0) queue_neighbor(cx - 1, cz);
-  if (cell.x == kChunkSizeX - 1) queue_neighbor(cx + 1, cz);
-  if (cell.z == 0) queue_neighbor(cx, cz - 1);
-  if (cell.z == kChunkSizeZ - 1) queue_neighbor(cx, cz + 1);
+  if (cell.x == 0) queue_neighbor(cx - 1, cy, cz);
+  if (cell.x == kChunkSizeX - 1) queue_neighbor(cx + 1, cy, cz);
+  if (cell.y == 0) queue_neighbor(cx, cy - 1, cz);
+  if (cell.y == kChunkSizeY - 1) queue_neighbor(cx, cy + 1, cz);
+  if (cell.z == 0) queue_neighbor(cx, cy, cz - 1);
+  if (cell.z == kChunkSizeZ - 1) queue_neighbor(cx, cy, cz + 1);
 }
 
 }  // namespace voxel::session
