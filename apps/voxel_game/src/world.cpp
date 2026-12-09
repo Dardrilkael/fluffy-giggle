@@ -530,39 +530,56 @@ bool World::is_exposed(int x, int y, int z) const {
 bool World::solid_query(const void* context, int x, int y,
                          int z) noexcept {
   const auto* world = static_cast<const World*>(context);
-  // The collision/raycast occupancy is the table's collides flag (the same
-  // set as solid today, free to diverge for future non-colliding foliage).
+  if (world == nullptr) return false;
+  if (y < 0) return true;
+  if (y >= kWorldHeight) return false;
+  if (world->horizontal_bounds_.has_value()) {
+    const auto& bounds = *world->horizontal_bounds_;
+    if (x < bounds.min_x || x >= bounds.max_x || z < bounds.min_z ||
+        z >= bounds.max_z) {
+      return true;
+    }
+  }
+  const auto cell = section_of(x, y, z, kChunkLayout);
+  const Chunk* chunk = world->find_chunk(cell.section.x, cell.section.z);
+  // Missing data is a movement wall, not open air. Interaction uses the
+  // separate visible query below so the same wall is never a mining target.
+  if (chunk == nullptr) return true;
+  return block_def(chunk->blocks[static_cast<std::size_t>(
+                       cell.section.y * kBlocksPerChunk +
+                       block_index(cell.x, cell.y, cell.z))]).collides;
+}
+
+bool World::visible_solid_query(const void* context, int x, int y,
+                                int z) noexcept {
+  const auto* world = static_cast<const World*>(context);
   return world != nullptr && block_def(world->block_at(x, y, z)).collides;
 }
 
-ws::physics3d::VoxelGrid3D World::collision_grid() const noexcept {
-  // The grid's extent is the LOADED region, so it follows streaming
-  // instead of pinning a world size. Blocks live in world coordinates
-  // (a chunk at cx covers [cx*16, (cx+1)*16), including the negative
-  // half), so the origin is the loaded box's minimum corner.
-  //
-  // An empty world answers a 1x1x1 box at the origin: valid() stays
-  // true and every query misses, which is the same "reads air" answer
-  // block_at gives for an unloaded chunk. The grid is rebuilt per query
-  // (it is copiable metadata, not cached state), so a load or unload
-  // between ticks is picked up without invalidating anything.
+ws::physics3d::VoxelGrid3D World::grid(bool collision) const noexcept {
+  // One unloaded chunk around the loaded box is sufficient for local swept
+  // movement and keeps every boundary query inside VoxelGrid3D's extent.
   const ChunkStore::Box box = chunks_.bounds();
-  const int min_cx = box.empty() ? 0 : box.min_x;
-  const int min_cz = box.empty() ? 0 : box.min_z;
-  const int span_cx = box.empty() ? 1 : box.max_x - box.min_x + 1;
-  const int span_cz = box.empty() ? 1 : box.max_z - box.min_z + 1;
+  const int min_cx = box.empty() ? -1 : box.min_x - 1;
+  const int min_cz = box.empty() ? -1 : box.min_z - 1;
+  const int span_cx = box.empty() ? 3 : box.max_x - box.min_x + 3;
+  const int span_cz = box.empty() ? 3 : box.max_z - box.min_z + 3;
   return ws::physics3d::VoxelGrid3D{
       ws::physics3d::VoxelGrid3D::Desc{
-          ws::math::IVec3{min_cx * kChunkSizeX, 0, min_cz * kChunkSizeZ},
-          ws::math::IVec3{span_cx * kChunkSizeX, kWorldHeight,
+          ws::math::IVec3{min_cx * kChunkSizeX, -1, min_cz * kChunkSizeZ},
+          ws::math::IVec3{span_cx * kChunkSizeX, kWorldHeight + 1,
                           span_cz * kChunkSizeZ},
-          this, &World::solid_query}};
+          this, collision ? &World::solid_query : &World::visible_solid_query}};
+}
+
+ws::physics3d::VoxelGrid3D World::collision_grid() const noexcept {
+  return grid(true);
 }
 
 World::RayHit World::raycast(const float origin[3],
                              const float direction[3],
                              float max_distance) const {
-  return collision_grid().raycast(
+  return grid(false).raycast(
       ws::math::Vec3{origin[0], origin[1], origin[2]},
       ws::math::Vec3{direction[0], direction[1], direction[2]},
       max_distance);

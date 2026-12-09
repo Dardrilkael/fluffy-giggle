@@ -69,11 +69,23 @@ void Session::spawn(int origin_x, int origin_z) {
     throw std::runtime_error("the generated world has no solid spawn surface");
   }
 
-  const ws::math::Vec3 spawn{
-      static_cast<float>(spawn_x) + 0.5f,
-      static_cast<float>(surface) + 1.0f + player_.tuning_half_height(),
-      static_cast<float>(spawn_z) + 0.5f};
-  if (!player_.spawn(spawn)) {
+  spawn_at(spawn_x, surface + 1, spawn_z);
+}
+
+void Session::spawn_at(int x, int ground_y, int z) {
+  const auto cell = ws::world::block_of(x, 0, z, kChunkSizeX, kChunkSizeZ);
+  if (!world_.has_chunk(cell.chunk.x, cell.chunk.z) || ground_y < 1 ||
+      ground_y + 1 >= kWorldHeight ||
+      !block_def(world_.block_at(x, ground_y - 1, z)).collides ||
+      world_.block_at(x, ground_y, z) != Block::air ||
+      world_.block_at(x, ground_y + 1, z) != Block::air) {
+    throw std::runtime_error("the selected production spawn is not resident and safe");
+  }
+  const ws::math::Vec3 position{
+      static_cast<float>(x) + 0.5f,
+      static_cast<float>(ground_y) + player_.tuning_half_height(),
+      static_cast<float>(z) + 0.5f};
+  if (!player_.spawn(position)) {
     throw std::runtime_error("could not place the player in the generated world");
   }
   target_hit_ = {};

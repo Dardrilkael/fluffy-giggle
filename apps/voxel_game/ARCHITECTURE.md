@@ -16,8 +16,9 @@ owning one seam:
 | `hud.hpp/.cpp` | crosshair, mining bar, hotbar and stats painting, plus the fps counter |
 | `menus.hpp/.cpp` | entry/pause/settings/inventory painting and the engine-free click resolution |
 | `screens.hpp/.cpp` | the per-state frame bodies over the module bundle |
-| `world_loader.hpp/.cpp` | the title screen's seed lifecycle: async production-sampler pre-warm, optional PNG previews and the env-var terrain import |
+| `world_loader.hpp/.cpp` | the title screen's seed lifecycle: async production-sampler pre-warm and safe-spawn selection, optional PNG previews and the env-var terrain import |
 | `production_terrain.hpp/.cpp` | pure sampled-halo → six-pass → owned-chunk generation, deterministic feature sites, finite-plan admission and the signed-game/plan coordinate boundary |
+| `production_spawn.hpp/.cpp` | deterministic safe-column search over final generated chunks before World residency, plus the plan-clipped 3×3 entry-collision neighborhood |
 | `production_content.hpp` | compiled ore and decoration rule tables, biome/support masks and the feature-halo derivation |
 | `chunk_layout.hpp` | the selected 16×64×16 section dimensions, 128-block world height, signed vertical addressing and section-major column indexing |
 | `chunk_mesher.hpp` | renderer-independent greedy meshing of a section and its one-cell halo on all three axes |
@@ -29,9 +30,11 @@ session by scripted intents with no window or GPU.
 `terrain_world_io.cpp` owns optional RGBA v2 preview generation and the
 bounded PNG import adapter. Both optional export and production Play create
 the same finite production sampler. Play pre-warms hydrology on a background
-future without producing files; `ProductionTerrainGenerator` workers sample a
-16×16 chunk and its derived seven-cell halo, run the staged pipeline and return
-owned chunks. Only the owner thread adopts chunks, requests meshes and uploads
+future without producing files; the same preparation future selects a safe
+spawn from final generated content before any World residency is required.
+`ProductionTerrainGenerator` workers sample a 16×16 chunk and its derived
+seven-cell halo, run the staged pipeline and return owned chunks. Only the
+owner thread adopts chunks, requests meshes and uploads
 them. No renderer or world-storage object is accessed by a worker. PNG import
 remains an explicit bounded developer path and does a full-world replacement;
 normal Play does not call it or synchronously rebuild all meshes.
@@ -167,7 +170,7 @@ by global z/x/rule. Trunks, floors and support posts are complete primary sweeps
 before crowns, walls and roofs. Every feature write is clipped to the result
 chunk; neighboring jobs independently regenerate the same shared site rather
 than mutating each other. `feature_sites()` exposes the same accepted, ordered
-sites to headless acceptance and the later spawn probe.
+sites to headless acceptance and the spawn probe.
 
 Every generated chunk carries **generator version 2 / content version 1**.
 Algorithm or shape changes advance the former; compiled ore/decoration changes
@@ -196,6 +199,59 @@ versions and pure-generation lifecycle/revision/dirty state are identical.
 Cancellation followed by retry also restores the canonical chunk. Actual
 `World` eviction/reload regenerates identical content; its expected transition
 to resident mesh-dirty state is checked separately from pure worker output.
+
+### Safe entry, finite boundaries and walking evidence (T2.8)
+
+`find_production_spawn()` searches generated chunks in deterministic rings,
+but does not insert them into `World`. A candidate scans from open sky to the
+first occupied cell, rejects water and non-colliding support, and requires
+three supporting cells plus two empty body cells. It also rejects the accepted
+feature-site footprints expanded by one cell for player width. Candidates are
+ordered by squared distance from the requested origin, then z and x. This
+checks final cave/decoration/fluid output rather than guessing safety from a
+height map. Cancellation and generation failures retain their `Result` error.
+
+Entry waits for the plan-clipped 3×3 chunk neighborhood around the selected
+column; corners therefore require four chunks and edges six rather than an
+impossible nine. The loading screen reports resident, in-flight and failed
+counts. `GameplaySession::spawn_at()` validates the resident support and body
+cells again before entering Playing. Movement uses a collision-grid occupancy
+policy in which unloaded, below-world and out-of-plan cells are solid, with a
+one-chunk query halo so `VoxelGrid3D` can probe outside its descriptor.
+Interaction rays deliberately use the separate visible-data policy: unloaded
+cells still read as air and cannot be mined as invisible walls.
+
+`WS_VOXEL_BENCH_MODE=walk` starts the same production preparation and entry
+path at the south plan edge, facing negative Z with forward+jump input. Its
+clock advances only on Playing frames, uses unclamped wall time, excludes a
+three-second warm-up and retains every measured frame for exact nearest-rank
+percentiles. `benchmarks/capture_walk.ps1` also samples process working-set and
+private bytes externally; its default local regression duration is 120 seconds.
+The production plan's ten-minute acceptance duration remains a separate gate.
+
+The completed 2026-12-09 Radeon R7 200 capture
+(`benchmark-results/walk/20261209-164514/`, requested 1920×1080, actual
+1920×1061, immediate present) ran for 120.003 seconds, with 117.003 measured
+seconds and 26,742 frames. It travelled only 43.195 blocks along negative Z:
+the fixed forward+jump route reached a terrain wall and stayed at Z=2003.300
+from the ten-second report onward. This is not continuous ten-minute walking.
+Residency reached 627 chunks with 627 requests/completions, zero failures,
+discards and unloads; maximum observed generation depth was 16 and mesh queue
+depth 26. Final generation/mesh queues were empty, with 1,254 tracked and 3,353
+GPU section-material meshes. Reported uploads became zero from second 14,
+after movement had stopped; the stationary tail must not be presented as
+streaming performance.
+
+Whole-run wall p50/p95/p99 was 3.416/8.369/19.596 ms, update
+1.727/4.526/9.796 ms and GPU 2.195/2.638/2.761 ms. Maximum wall time was
+118.252 ms and 18 frames exceeded 50 ms, so the no-load-stall gate is not met
+by this capture. Process memory had 148 samples; across the stationary portion
+from capture second 42 onward, working set stayed within
+271,704,064..271,945,728 bytes and private bytes within
+414,081,024..414,310,400. That is a stationary plateau, not proof of bounded
+memory while continuously traversing new terrain. The old Radeon is regression
+hardware only. A genuinely moving route, ten-minute/target-GPU execution and
+visual seam inspection remain open.
 
 ## RGBA terrain import
 

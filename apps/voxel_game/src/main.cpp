@@ -46,11 +46,13 @@
 #include "hud.hpp"
 #include "input_mapper.hpp"
 #include "perf.hpp"
+#include "production_spawn.hpp"
 #include "production_terrain.hpp"
 #include "renderer.hpp"
 #include "screens.hpp"
 #include "settings_menu.hpp"
 #include "world_loader.hpp"
+#include "walk_bench.hpp"
 
 #ifdef __ANDROID__
 #if defined(__clang__)
@@ -68,6 +70,9 @@ namespace {
 namespace r2d = ws::ui::r2d;
 namespace r3d = ws::ui::r3d;
 constexpr std::uint32_t kSeed = 0xC0FFEEu;
+constexpr int kWalkSpawnOriginZ = static_cast<int>(
+    voxel::terrain_world_profile::kProductionOriginZ +
+    voxel::terrain_world_profile::kProductionDepth - 1);
 }  // namespace
 
 class VoxelApp final : public ws::ui::App {
@@ -116,11 +121,14 @@ class VoxelApp final : public ws::ui::App {
     // --- the world --------------------------------------------------------
     const auto generation_start = std::chrono::steady_clock::now();
     const float bench_seconds = voxel::bench::bench_seconds_from_env();
+    const bool production_walk = voxel::bench::bench_production_walk_from_env();
     const bool terrain_requested = voxel::loader::WorldLoader::
         env_terrain_requested("WS_VOXEL_TERRAIN_PNG",
                               "WS_VOXEL_TERRAIN_META",
                               "WS_VOXEL_TERRAIN_VOXELS");
-    if (terrain_requested || bench_seconds > 0.0f) state_.enter_world();
+    if (terrain_requested || (bench_seconds > 0.0f && !production_walk)) {
+      state_.enter_world();
+    }
     if (!terrain_requested &&
         state_.current() != voxel::game::GameState::EntryMenu) {
       // The compatibility world starts from the legacy seed region. T2.3
@@ -140,6 +148,11 @@ class VoxelApp final : public ws::ui::App {
         dead_ = true;
         return;
       }
+    } else if (production_walk && bench_seconds > 0.0f) {
+      // Start at the south edge so six metres/second for ten minutes remains
+      // inside the finite plan while looking and walking toward negative Z.
+      loader_.set_seed(kSeed);
+      loader_.start_play(0, kWalkSpawnOriginZ);
     }
     world_loaded_ =
         state_.current() != voxel::game::GameState::EntryMenu;
@@ -213,9 +226,22 @@ class VoxelApp final : public ws::ui::App {
     // second; request_stop lands at the end of the run.
     if (bench_seconds > 0.0f) {
       const auto frame = r2d::frame_size();
-      voxel::bench::begin_run(bench_, benchmark_shadow_flags_,
-                               settings_.render_distance, bench_seconds,
-                               frame.width, frame.height);
+      if (production_walk) {
+        voxel::walk::Config walk_config;
+        walk_config.seconds = bench_seconds;
+        walk_.start(walk_config);
+        std::printf(
+            "walk:config,mode=production,clock=wall,input=forward+jump,"
+            "seed=%u,spawn_origin_x=0,spawn_origin_z=%d,render_distance=%.1f,"
+            "warmup_s=%.1f,total_s=%.1f\n",
+            kSeed, kWalkSpawnOriginZ, settings_.render_distance,
+            walk_config.warmup_seconds, walk_config.seconds);
+        std::fflush(stdout);
+      } else {
+        voxel::bench::begin_run(bench_, benchmark_shadow_flags_,
+                                 settings_.render_distance, bench_seconds,
+                                 frame.width, frame.height);
+      }
     }
   }
 
@@ -229,6 +255,12 @@ class VoxelApp final : public ws::ui::App {
     } else if (loader_state ==
                voxel::loader::WorldLoader::State::ProductionReady) {
       start_production_world();
+    } else if (loader_state == voxel::loader::WorldLoader::State::Failed &&
+               walk_.running()) {
+      std::printf("walk:error,production preparation failed\n");
+      std::fflush(stdout);
+      request_stop();
+      return;
     }
     const auto now = std::chrono::steady_clock::now();
     const float dt =
@@ -245,21 +277,34 @@ class VoxelApp final : public ws::ui::App {
     const auto priority = session_.player().eye_position();
     voxel_renderer_.set_priority_origin(priority.x, priority.z);
     if (streamer_enabled_ && world_loaded_) {
-      streamer_.update(session_.world(),
-                       awaiting_production_spawn_ ? 0.0f : priority.x,
-                       awaiting_production_spawn_ ? 0.0f : priority.z);
+      const float focus_x = awaiting_production_spawn_
+          ? static_cast<float>(production_spawn_.x) + 0.5f : priority.x;
+      const float focus_z = awaiting_production_spawn_
+          ? static_cast<float>(production_spawn_.z) + 0.5f : priority.z;
+      streamer_.update(session_.world(), focus_x, focus_z);
       voxel_renderer_.request_dirty(session_.world(), 4);
-      if (awaiting_production_spawn_ &&
-          session_.world().has_chunk(0, 0)) {
-        try {
-          session_.spawn(0, 0);
-          awaiting_production_spawn_ = false;
-          state_.enter_world();
-          loader_.set_status("Production world ready.");
-        } catch (const std::exception& exception) {
-          loader_.set_status(std::string("Could not spawn: ") + exception.what());
-          streamer_enabled_ = false;
-          awaiting_production_spawn_ = false;
+      if (awaiting_production_spawn_) {
+        const auto neighborhood = voxel::production_spawn_neighborhood(
+            session_.world(), production_spawn_);
+        const auto streaming = streamer_.stats();
+        loader_.set_status(
+            "Streaming spawn collision area: " +
+            std::to_string(neighborhood.resident) + "/" +
+            std::to_string(neighborhood.required) + " resident, " +
+            std::to_string(streaming.in_flight) + " in flight, " +
+            std::to_string(streaming.failures) + " failed.");
+        if (neighborhood.ready()) {
+          try {
+            session_.spawn_at(production_spawn_.x, production_spawn_.ground_y,
+                              production_spawn_.z);
+            awaiting_production_spawn_ = false;
+            state_.enter_world();
+            loader_.set_status("Production world ready.");
+          } catch (const std::exception& exception) {
+            loader_.set_status(std::string("Could not spawn: ") + exception.what());
+            streamer_enabled_ = false;
+            awaiting_production_spawn_ = false;
+          }
         }
       }
     }
@@ -272,11 +317,15 @@ class VoxelApp final : public ws::ui::App {
     // drives the movement half through the same path and synthesizes
     // its edit cadence (place at :0, instant dig at :8).
     voxel::Player::MoveInput bench_move{};
+    voxel::Player::MoveInput walk_move{};
     const voxel::Player::MoveInput* scripted = nullptr;
     bool instant_dig = false;
     if (bench_.running()) {
       bench_move = bench_.input(frame_dt);
       scripted = &bench_move;
+    } else if (walk_.running()) {
+      walk_move = walk_.input();
+      scripted = &walk_move;
     }
     auto intents = input_.consume(ws::input::frame_input(), scripted);
     if (bench_.running() && bench_.wants_edit() && bench_.edit_ready()) {
@@ -325,10 +374,11 @@ class VoxelApp final : public ws::ui::App {
  private:
   void start_production_world() {
     const auto sampler = loader_.sampler();
-    if (!sampler) {
-      loader_.set_status("Production terrain has no initialized sampler.");
+    if (!sampler || loader_.production_spawn().ground_y < 0) {
+      loader_.set_status("Production terrain has no initialized sampler and spawn.");
       return;
     }
+    production_spawn_ = loader_.production_spawn();
     const voxel::ProductionTerrainGenerator generator{sampler};
     // Join the old jobs and discard its GPU meshes before resetting its cells.
     streamer_.reset_generator(
@@ -339,6 +389,13 @@ class VoxelApp final : public ws::ui::App {
         voxel::production_plan_contains);
     voxel_renderer_.destroy_all();
     session_.world().reset_empty();
+    session_.world().set_horizontal_bounds(voxel::World::HorizontalBounds{
+        static_cast<int>(voxel::terrain_world_profile::kProductionOriginX),
+        static_cast<int>(voxel::terrain_world_profile::kProductionOriginZ),
+        static_cast<int>(voxel::terrain_world_profile::kProductionOriginX +
+                         voxel::terrain_world_profile::kProductionWidth),
+        static_cast<int>(voxel::terrain_world_profile::kProductionOriginZ +
+                         voxel::terrain_world_profile::kProductionDepth)});
     voxel::ChunkStreamer::Config config;
     config.view_radius = std::max(1, static_cast<int>(
         settings_.render_distance / static_cast<float>(voxel::kChunkSizeX)));
@@ -462,6 +519,29 @@ class VoxelApp final : public ws::ui::App {
         bench_.finish();
         request_stop();
       }
+    } else if (walk_.running()) {
+      const auto generation = streamer_.stats();
+      const auto meshing = voxel_renderer_.mesh_stats();
+      voxel::walk::Observation observation;
+      observation.position = session_.player().position();
+      observation.grounded = session_.player().grounded();
+      observation.resident_chunks = session_.world().chunk_count();
+      observation.generation_in_flight = generation.in_flight;
+      observation.mesh_queued = meshing.queued;
+      observation.mesh_completed = meshing.completed;
+      observation.mesh_tracked = meshing.tracked;
+      observation.gpu_meshes = voxel_renderer_.chunk_meshes().size();
+      observation.generation_requests = generation.requests;
+      observation.generation_completions = generation.completions;
+      observation.generation_failures = generation.failures;
+      observation.generation_discards = generation.discards;
+      observation.unloads = generation.unloads;
+      walk_.frame(static_cast<double>(timings.wall_frame_ms) * 0.001,
+                  timings, observation);
+      if (!walk_.running()) {
+        walk_.finish();
+        request_stop();
+      }
     }
   }
 
@@ -482,6 +562,7 @@ class VoxelApp final : public ws::ui::App {
   bool world_loaded_ = false;
   bool streamer_enabled_ = false;
   bool awaiting_production_spawn_ = false;
+  voxel::ProductionSpawn production_spawn_{};
   bool entry_preview_loaded_ = false;
   r2d::Texture terrain_preview_texture_{};
   bool combined_rgb_preview_ = false;
@@ -509,6 +590,7 @@ class VoxelApp final : public ws::ui::App {
   bool gpu_frame_valid_ = false;
   std::chrono::steady_clock::time_point percentile_clock_{};
   voxel::bench::Driver bench_{};
+  voxel::walk::Driver walk_{};
   voxel::bench::ShadowFlags benchmark_shadow_flags_{};
   std::uint32_t bench_frame_ = 0;
 };

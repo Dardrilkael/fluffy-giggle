@@ -128,6 +128,9 @@ class VoxelRenderer {
   // every GPU mesh at this address before the World drops its cells.
   void unload_chunk(int cx, int cz);
   void destroy_all();
+  [[nodiscard]] AsyncChunkMesher::Stats mesh_stats() const {
+    return async_mesher_.stats();
+  }
 
   // The crack overlay's assets: loaded once (on_setup, when the GPU
   // context exists - never in the constructor) and drawn by the

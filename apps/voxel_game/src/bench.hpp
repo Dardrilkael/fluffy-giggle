@@ -282,6 +282,12 @@ inline bool bench_fixed_scene_from_env() {
     return raw != nullptr && std::strcmp(raw, "scale") == 0;
 }
 
+// "walk" selects the separate production-world, real-wall-clock capture.
+inline bool bench_production_walk_from_env() {
+    const char* raw = env_value("WS_VOXEL_BENCH_MODE");
+    return raw != nullptr && std::strcmp(raw, "walk") == 0;
+}
+
 // Zero means no override. The app clamps a valid distance to its supported range.
 inline float bench_render_distance_from_env() {
     const char* raw = env_value("WS_VOXEL_BENCH_DISTANCE");

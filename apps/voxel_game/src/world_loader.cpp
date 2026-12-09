@@ -59,7 +59,7 @@ void WorldLoader::start_generation() {
     generation_job_ = std::async(std::launch::async, [files, seed]() {
       auto sampler = make_production_sampler(seed);
       terrain_world_io::generate_png_map(files, *sampler);
-      return sampler;
+      return Preparation{std::move(sampler), {}};
     });
   } catch (const std::exception& exception) {
     generation_in_progress_ = false;
@@ -68,14 +68,15 @@ void WorldLoader::start_generation() {
   }
 }
 
-void WorldLoader::start_play() {
+void WorldLoader::start_play(int spawn_origin_x, int spawn_origin_z) {
   if (generation_in_progress_) return;
   const std::uint32_t seed = world_seed_;
   generation_status_ = "Preparing production terrain (one-time hydrology pre-warm)...";
   generation_in_progress_ = true;
   play_requested_ = true;
   try {
-    generation_job_ = std::async(std::launch::async, [seed]() {
+    generation_job_ = std::async(std::launch::async,
+                                 [seed, spawn_origin_x, spawn_origin_z]() {
       auto sampler = make_production_sampler(seed);
       ws::rgba_terrain_core::WorldDataMapImages maps;
       const auto start = std::chrono::steady_clock::now();
@@ -86,7 +87,15 @@ void WorldLoader::start_play() {
       ws::core::info("voxel: production hydrology pre-warm {:.2f} ms",
                      std::chrono::duration<double, std::milli>(
                          std::chrono::steady_clock::now() - start).count());
-      return sampler;
+      const ProductionTerrainGenerator generator{sampler};
+      auto spawn = find_production_spawn(generator, spawn_origin_x,
+                                         spawn_origin_z);
+      if (!spawn) {
+        throw std::runtime_error(spawn.error().message);
+      }
+      ws::core::info("voxel: production spawn selected at {}, {}, {}",
+                     spawn->x, spawn->ground_y, spawn->z);
+      return Preparation{std::move(sampler), *spawn};
     });
   } catch (const std::exception& exception) {
     generation_in_progress_ = false;
@@ -107,7 +116,9 @@ WorldLoader::State WorldLoader::poll() {
 
   generation_in_progress_ = false;
   try {
-    production_sampler_ = generation_job_.get();
+    auto prepared = generation_job_.get();
+    production_sampler_ = std::move(prepared.sampler);
+    production_spawn_ = prepared.spawn;
     if (play_requested_) {
       play_requested_ = false;
       generation_status_ = "Production terrain ready. Streaming spawn area...";

@@ -7,8 +7,8 @@ find_package(Threads REQUIRED)
 ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::world ws::jobs ws::rgba_terrain_core ws::image)
 target_sources(voxel_game PRIVATE
   src/terrain_import.cpp src/terrain_world_io.cpp src/production_terrain.cpp
-  src/gameplay_session.cpp src/screens.cpp src/menus.cpp src/hud.cpp
-  src/world_loader.cpp src/audio_bridge.cpp)
+  src/production_spawn.cpp src/gameplay_session.cpp src/screens.cpp
+  src/menus.cpp src/hud.cpp src/world_loader.cpp src/audio_bridge.cpp)
 target_link_libraries(voxel_game PRIVATE Threads::Threads)
 
 
@@ -106,6 +106,30 @@ if(TARGET test_voxel_production_terrain)
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
   target_link_libraries(test_voxel_production_terrain PRIVATE Threads::Threads)
+endif()
+
+# T2.8: safe sampler-only spawn and collision/entry boundaries.
+ws_add_test(voxel_production_spawn
+  SOURCES src/world.cpp src/production_terrain.cpp src/production_spawn.cpp
+          tests/test_production_spawn.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::rgba_terrain_core)
+if(TARGET test_voxel_production_spawn)
+  target_include_directories(test_voxel_production_spawn PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+  target_link_libraries(test_voxel_production_spawn PRIVATE Threads::Threads)
+endif()
+
+# T2.8: the production walk's real-time accounting is testable without a GPU.
+ws_add_test(voxel_walk_bench
+  SOURCES tests/test_walk_bench.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay)
+if(TARGET test_voxel_walk_bench)
+  target_include_directories(test_voxel_walk_bench PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
 endif()
 
 # T2.5: real signed vertical addresses and three-axis halo meshing.

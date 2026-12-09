@@ -62,6 +62,9 @@ class Session {
   // (ring search; an all-water map falls back to the seabed). Throws
   // when no solid spawn exists - the shell's setup reports it dead.
   void spawn(int origin_x = kSeedSizeX / 2, int origin_z = kSeedSizeZ / 2);
+  // Production has already selected a safe column through its sampler probe.
+  // ground_y is the first empty body cell; residency and support are rechecked.
+  void spawn_at(int x, int ground_y, int z);
 
   // Inventory crafting + selection.
   [[nodiscard]] Inventory& inventory() noexcept { return inventory_; }

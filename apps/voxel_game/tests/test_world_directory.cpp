@@ -10,7 +10,8 @@
 //     is as outside the world as x = -1;
 //   * negative world coordinates belong to NEGATIVE chunks at positive
 //     local offsets (the floor-division rule raw / and % get wrong);
-//   * the collision extent follows the loaded set.
+//   * the collision envelope follows the loaded set, with an unloaded halo
+//     that stops movement while interaction rays still miss unloaded cells.
 
 // No DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN here - test_voxel_logic.cpp owns
 // doctest's main for the voxel_logic suite.
@@ -287,14 +288,15 @@ TEST_CASE("world directory: an edit marks the chunk dirty exactly once") {
   CHECK(chunk.state.revision == revision + 1u);
 }
 
-// --- the collision extent follows the loaded set -------------------------------
+// --- the collision envelope follows the loaded set ----------------------------
 
 TEST_CASE("world directory: the collision grid has no fixed world size") {
   World world;
-  // An empty world still answers a VALID grid - every query misses,
-  // which is the same "reads air" answer block_at gives.
+  // An empty world still answers a VALID grid. Movement treats unloaded
+  // cells as solid, but interaction uses the separate visible-data policy.
   const auto empty_grid = world.collision_grid();
   CHECK(empty_grid.valid());
+  CHECK(empty_grid.is_solid(0, 20, 0));
   float direction[3] = {0.0f, -1.0f, 0.0f};
   float origin[3] = {0.5f, 40.0f, 0.5f};
   CHECK_FALSE(world.raycast(origin, direction, 64.0f).hit);

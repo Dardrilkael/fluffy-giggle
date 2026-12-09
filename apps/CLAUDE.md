@@ -350,9 +350,15 @@ streaming.
 
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the
-background, installs direct chunk streaming and waits for spawn-chunk
-residency; it does not require or import a preview. The menu can separately
-generate or load the optional PNG + metadata preview. The
+background, selects a deterministic safe spawn from final generated content
+without requiring a resident World, installs direct chunk streaming and waits
+for the plan-clipped 3x3 spawn collision neighborhood; it does not require or
+import a preview. Movement treats unloaded, below-world and out-of-plan cells
+as solid, while interaction rays leave unloaded cells non-targetable. The
+`walk_bench.hpp` driver and `benchmarks/capture_walk.ps1` capture wall-time
+frame/queue/position/memory evidence (120 seconds by default); the separate
+ten-minute continuous-moving and target-GPU acceptance gates remain open.
+The menu can separately generate or load the optional PNG + metadata preview. The
 `WS_VOXEL_TERRAIN_PNG` and `WS_VOXEL_TERRAIN_META` environment variables
 remain explicit bounded-import/developer inputs; PNG + metadata are
 authoritative for that import, while `WS_VOXEL_TERRAIN_VOXELS` is optional

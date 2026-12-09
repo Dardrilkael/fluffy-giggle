@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 
+#include "production_spawn.hpp"
 #include "production_terrain.hpp"
 #include "terrain_world_io.hpp"
 #include "world.hpp"
@@ -61,10 +62,14 @@ class WorldLoader {
   void start_generation();
   // Pre-warms production terrain without touching PNG files. Completion is
   // reported as ProductionReady; the owner thread then swaps the generator.
-  void start_play();
+  // The optional origin is block-space and is used by the edge-to-edge walk.
+  void start_play(int spawn_origin_x = 0, int spawn_origin_z = 0);
   [[nodiscard]] std::shared_ptr<
       const ws::rgba_terrain_core::WorldSampler> sampler() const noexcept {
     return production_sampler_;
+  }
+  [[nodiscard]] const ProductionSpawn& production_spawn() const noexcept {
+    return production_spawn_;
   }
 
   // Drives the job from the frame loop. PreviewReady fires exactly once
@@ -90,11 +95,16 @@ class WorldLoader {
                                                   const char* voxels_var);
 
  private:
-  std::uint32_t world_seed_;
+  struct Preparation {
+    std::shared_ptr<const ws::rgba_terrain_core::WorldSampler> sampler;
+    ProductionSpawn spawn{};
+  };
+
+  std::uint32_t world_seed_ = 0xC0FFEEu;
   bool generation_in_progress_ = false;
-  std::future<std::shared_ptr<const ws::rgba_terrain_core::WorldSampler>>
-      generation_job_{};
+  std::future<Preparation> generation_job_{};
   std::shared_ptr<const ws::rgba_terrain_core::WorldSampler> production_sampler_;
+  ProductionSpawn production_spawn_{};
   bool play_requested_ = false;
   std::string generation_status_;
 };

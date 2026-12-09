@@ -179,6 +179,17 @@ Dirt/grass/wood/planks are hand-harvestable but faster with the right tool.
   requests are refused before job submission and terminal out-of-plan Results
   are discarded once. Larger hydrological worlds still require cached
   regional flow graphs, not an "unlimited world" claim.
+- [x] Select a deterministic safe spawn from final generated content without
+  requiring resident chunks, then hold entry for the plan-clipped 3×3
+  collision neighborhood with real residency/queue progress.
+- [x] Keep unloaded and finite-plan-edge cells collision-solid for movement
+  while leaving them non-targetable to interaction rays; cover signed travel,
+  all four corners, clipped entry neighborhoods and cancellation headlessly.
+- [ ] Accept a continuously moving ten-minute walk with bounded memory, no
+  load stalls and target-GPU frame times. The completed 120-second Radeon
+  regression stopped at a terrain wall after 43.195 blocks, recorded 18 wall
+  frames over 50 ms and then measured a stationary queue/memory plateau. It
+  is useful regression evidence, not this acceptance gate.
 
 Do not blindly copy Luanti's 16³ MapBlock. T2.5 measured it: for the same
 128-high source, 16³ has the smallest individual mesh job but 121 total draws

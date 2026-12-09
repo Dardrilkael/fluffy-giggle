@@ -20,9 +20,11 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
   plan is a finite 4096×4096-block world centered on signed game coordinates
   `[-2048,2047]` (default seed `0xC0FFEE`).
 - **World entry screen**: choose or randomize a seed, then select **Play
-  World**. The app pre-warms shared plan hydrology on a worker, streams the
-  spawn chunk and enters gameplay only after it is resident; no preview is
-  required. **Generate Optional PNG Preview** separately exports a centered
+  World**. The app pre-warms shared plan hydrology on a worker, selects a
+  deterministic open-sky, non-water, structure-clear spawn from final generated
+  content, and waits for the plan-clipped 3×3 collision neighborhood before
+  entering gameplay; no preview is required. **Generate Optional PNG Preview**
+  separately exports a centered
   256×256 region of the same plan for inspection or bounded import. **Load
   Saved PNG / Preview** loads that export without starting gameplay.
 - **A first-person player**: WASD movement, mouse look, space jump
@@ -259,6 +261,14 @@ src/chunk_streamer.hpp/.cpp
 src/production_terrain.hpp/.cpp
                       pure sampled-halo generation, six ordered passes and
                       deterministic feature-site inspection.
+src/production_spawn.hpp/.cpp
+                      sampler-only safe-spawn search and the plan-clipped 3×3
+                      entry neighborhood; no resident World is needed to probe.
+src/walk_bench.hpp    unclamped production-walk timing, owner-thread queue
+                      observations and exact retained-frame percentiles.
+benchmarks/capture_walk.ps1
+                      two-minute default Release capture with external process
+                      memory samples; the full ten-minute gate remains separate.
 src/production_content.hpp
                       compiled ore/decoration tables and feature-halo derivation.
 src/terrain_world_profile.hpp
@@ -283,6 +293,23 @@ physics, player, raycast, the block table) and **render space** (r3d's
 +Y-down world — the mesher emits render-space geometry directly, the
 camera builder mirrors the player's pose).
 
+## Production walking regression capture
+
+After building Release, run the following from any directory with Windows
+PowerShell 5.1 or later:
+
+```powershell
+apps/voxel_game/benchmarks/capture_walk.ps1
+```
+
+The default is a 120-second Playing-interval capture at requested 1920×1080
+with vsync off. It writes timestamped `walk.log`, `walk.stderr.log` and
+`memory.csv` files under `benchmark-results/walk/`; no benchmark artifacts are
+source-controlled. `-Seconds 600` selects the production plan's longer
+acceptance duration, but duration alone does not prove continuous movement:
+inspect the position series and generation/upload activity as well as the
+summary percentiles.
+
 ## Known limits (the honest list)
 
 This is the live source of truth for what the game does NOT do yet; each
@@ -294,8 +321,13 @@ production-plan task that changes ownership or behavior edits this list
   legacy/benchmark world on the shared `ws::jobs` pool. Normal Play samples
   typed regions directly, with shared hydrology and no PNG work. Production
   is finite at 4096×4096 blocks; larger globally routed/eroded worlds require
-  cached regional flow graphs. The ten-minute walking, boundary-safety and
-  target-GPU frame-time acceptance runs remain open.
+  cached regional flow graphs. Spawn selection and finite-boundary collision
+  have headless coverage, but the ten-minute continuous-walking and
+  target-GPU frame-time acceptance runs remain open. The completed 120-second
+  local regression stopped against a terrain wall after 43.195 blocks, then
+  remained stationary; its stationary frame-time/memory plateau is not moving
+  streaming acceptance, and its 18 frames over 50 ms do not meet a no-hitch
+  claim.
 - No persistence of player edits, inventory or player state: only the
   terrain PNG + metadata are saved. Editing blocks and quitting loses the
   edits (persistence is plan Phase 3).
@@ -310,8 +342,11 @@ production-plan task that changes ownership or behavior edits this list
   dirt instead of real items.
 - The voxel collision view reads the world's current chunk data on every
   query. Edits become collision-visible immediately; there is no
-  collision-mesh rebuild or per-voxel rigid-body lifecycle. Out-of-world
-  cells are empty, matching the world's open-void boundary policy.
+  collision-mesh rebuild or per-voxel rigid-body lifecycle. Movement treats
+  unloaded, below-world and out-of-plan cells as solid so the player cannot
+  enter pending terrain or fall out of the finite plan. Interaction rays use a
+  separate visible-data policy: unloaded cells read as air and are not
+  targetable.
 
 **Rendering**
 - Rendering goes through the generic `ws::ui` r3d path: 32-byte

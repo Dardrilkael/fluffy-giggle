@@ -38,6 +38,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -331,10 +332,24 @@ class World {
   [[nodiscard]] std::span<const Block> chunk_data(
       int cx, int cy, int cz) const noexcept;
 
-  // A zero-copy, read-only collision view over the world's chunk data.
-  // The view is cheap to copy and remains valid while this World lives.
-  // Its extent is the LOADED region, so it follows streaming instead of
-  // pinning a world size.
+  // Optional finite horizontal world limits, with exclusive maxima. The
+  // legacy/test world is unbounded by default; production installs its plan.
+  struct HorizontalBounds {
+    int min_x = 0;
+    int min_z = 0;
+    int max_x = 0;
+    int max_z = 0;
+  };
+  void set_horizontal_bounds(
+      std::optional<HorizontalBounds> bounds) noexcept {
+    horizontal_bounds_ = bounds;
+  }
+  [[nodiscard]] const std::optional<HorizontalBounds>& horizontal_bounds()
+      const noexcept { return horizontal_bounds_; }
+
+  // A zero-copy collision view over loaded data. Unloaded horizontal cells,
+  // cells below Y=0 and cells outside configured bounds are collision-solid;
+  // the grid includes a one-chunk halo so VoxelGrid3D can query those cells.
   [[nodiscard]] ws::physics3d::VoxelGrid3D collision_grid() const noexcept;
 
   // The highest solid block's y at a column, -1 when none (the spawn
@@ -361,9 +376,13 @@ class World {
  private:
   static bool solid_query(const void* context, int x, int y,
                           int z) noexcept;
+  static bool visible_solid_query(const void* context, int x, int y,
+                                  int z) noexcept;
+  [[nodiscard]] ws::physics3d::VoxelGrid3D grid(bool collision) const noexcept;
 
   // The sparse world: only the chunks that are loaded.
   ChunkStore chunks_;
+  std::optional<HorizontalBounds> horizontal_bounds_{};
 };
 
 }  // namespace voxel
