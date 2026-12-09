@@ -337,8 +337,10 @@ caves, ores, decorations/structures, then fluid fill. Ore and decoration rules
 are compiled data tables; region-seeded features write only their result
 chunk's cells, so shared structures are independent of job order. Chunks and
 preview metadata carry generator version 2 and content version 1; persistence
-migration policy remains Phase 3. T2.5 selects 128-high columns with two
-independently meshed 16x64x16 sections: generation/eviction stay
+migration policy remains Phase 3. T2.7 pins exact output across 20 seeded
+request orders at each of 1, 2, 4 and default workers, cold/pre-warmed and
+copied samplers, cancellation/retry and World eviction/reload. T2.5 selects
+128-high columns with two independently meshed 16x64x16 sections: generation/eviction stay
 column-granular, while mesh jobs, GPU meshes, culling and edit propagation use
 signed vertical section addresses.
 The bounded PNG importer remains 256x256x64 and fills the upper section with

@@ -184,6 +184,19 @@ are configuration-labelled regression data, not optimized-build claims; the
 T2.6 report records the exact flags and results. The full Phase 2 walking,
 memory, spawn/boundary and target-frame-time gates remain open.
 
+### Determinism acceptance (T2.7)
+
+A signed 5×5 production area is canonicalized from a cold sampler, then compared
+against an independently pre-warmed sampler and real copied samplers. Twenty
+seeded request shuffles run at each of 1, 2, 4 and default `ws::jobs` worker
+counts. Owner-thread drains integrate 2,000 matrix Results in actual completion
+order into the ordered address map; completion order never becomes feature or
+iteration order. Blocks (including structures), column metadata, mesh masks,
+versions and pure-generation lifecycle/revision/dirty state are identical.
+Cancellation followed by retry also restores the canonical chunk. Actual
+`World` eviction/reload regenerates identical content; its expected transition
+to resident mesh-dirty state is checked separately from pure worker output.
+
 ## RGBA terrain import
 
 The app owns the adapter between `ws::rgba_terrain_core`'s generic

@@ -91,7 +91,9 @@ independent of artificial sampler-region edges. Chunks can stream across
 signed coordinates and beyond the old 256×256 preview footprint. Out-of-plan
 addresses are rejected before submission. Generated chunks carry generator
 version 2 and content version 1; Phase 3 will define persistence migration
-policy.
+policy. The T2.7 acceptance suite reproduces one signed 5×5 area across 20
+seeded request orders at each of 1, 2, 4 and default worker counts, including
+cold/pre-warmed and copied samplers, cancellation/retry and eviction/reload.
 
 **Generate Optional PNG Preview** independently exports the centered 256×256
 region at sampler origin `(1920,1920)`, corresponding to signed game origin

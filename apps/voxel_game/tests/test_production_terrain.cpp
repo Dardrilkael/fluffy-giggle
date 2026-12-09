@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <random>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -91,15 +92,78 @@ Block cell(const Chunk& chunk, int x, int y, int z) {
       voxel::column_block_index(x, y, z))];
 }
 
-void check_same_payload(const Chunk& a, const Chunk& b) {
+void check_same_content(const Chunk& a, const Chunk& b) {
   CHECK(a.coord == b.coord);
   CHECK(a.generator_version == b.generator_version);
   CHECK(a.content_version == b.content_version);
   CHECK(a.blocks == b.blocks);
+  CHECK(a.mesh_dirty_sections == b.mesh_dirty_sections);
+  CHECK(a.meshing_sections == b.meshing_sections);
   for (std::size_t i = 0; i < a.columns.size(); ++i) {
     CHECK(a.columns[i].biome == b.columns[i].biome);
     CHECK(a.columns[i].feature_flags == b.columns[i].feature_flags);
   }
+}
+
+void check_same_payload(const Chunk& a, const Chunk& b) {
+  check_same_content(a, b);
+  CHECK(a.state.revision == b.state.revision);
+  CHECK(a.state.dirty == b.state.dirty);
+  CHECK(a.state.lifecycle == b.state.lifecycle);
+}
+
+using ChunkMap = std::map<ChunkCoord, Chunk, ws::world::ChunkAddressLess>;
+
+[[nodiscard]] std::vector<ChunkCoord> determinism_area() {
+  std::vector<ChunkCoord> addresses;
+  addresses.reserve(25);
+  for (int z = -2; z <= 2; ++z) {
+    for (int x = -2; x <= 2; ++x) addresses.push_back({x, z});
+  }
+  return addresses;
+}
+
+// Workers only return owned Results. The drain thread integrates in actual
+// completion order into an ordered address map; completion order never becomes
+// iteration or feature order. Alternate requests use a real copied sampler,
+// whose immutable hydrology cache is shared with the original.
+[[nodiscard]] bool generate_in_completion_order(
+    const ProductionTerrainGenerator& original,
+    const ProductionTerrainGenerator& copied, ws::jobs::JobSystem& jobs,
+    const std::vector<ChunkCoord>& request_order, ChunkMap& generated) {
+  generated.clear();
+  std::size_t failures = 0;
+  std::size_t completions = 0;
+  for (std::size_t i = 0; i < request_order.size(); ++i) {
+    const ChunkCoord address = request_order[i];
+    ws::jobs::JobCallbacks<Chunk> callbacks;
+    callbacks.on_complete = [&](ws::jobs::JobHandle<Chunk> handle) {
+      auto result = handle.take();
+      ++completions;
+      if (!result) {
+        ++failures;
+        return;
+      }
+      generated.emplace(result->coord, std::move(*result));
+    };
+    const bool use_copy = (i & 1u) != 0u;
+    (void)jobs.submit<Chunk>(
+        [&, address, use_copy](ws::jobs::JobContext& context) {
+          const auto& generator = use_copy ? copied : original;
+          return generator.generate(address, context.token());
+        }, ws::jobs::Priority::normal, {}, std::move(callbacks));
+  }
+  jobs.wait_all();
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::seconds(120);
+  while (completions < request_order.size() &&
+         std::chrono::steady_clock::now() < deadline) {
+    (void)jobs.drain();
+    std::this_thread::yield();
+  }
+  (void)jobs.drain();
+  return failures == 0 && completions == request_order.size() &&
+         generated.size() == request_order.size();
 }
 
 }  // namespace
@@ -431,6 +495,144 @@ TEST_CASE("production staged chunks preserve canonical terrain and feature seams
     auto generated = generator.generate(it->coord);
     REQUIRE(generated.has_value());
     check_same_payload(*it, *generated);
+  }
+}
+
+TEST_CASE("production generation is byte-identical across request and worker orders") {
+  constexpr std::uint32_t seed = 0xC0FFEEu;
+  const auto sampler = production_sampler();
+  const ProductionTerrainGenerator generator{sampler};
+  const auto addresses = determinism_area();
+  ChunkMap canonical;
+
+  // The first canonical request pays cold hydrology; all later orders compare
+  // against the exact owner-independent payload, including structure blocks.
+  for (const ChunkCoord address : addresses) {
+    auto generated = generator.generate(address);
+    REQUIRE(generated.has_value());
+    canonical.emplace(address, std::move(*generated));
+  }
+  REQUIRE(canonical.size() == addresses.size());
+
+  // A distinct sampler pays its own explicit pre-warm before generating any
+  // result chunks. Its warm output must equal the cold-then-warm canonical run.
+  auto independent = voxel::make_production_sampler(seed);
+  ws::rgba_terrain_core::WorldDataMapImages warmup;
+  (void)independent->generate_rgba_region(
+      voxel::terrain_world_profile::plan_x(0),
+      voxel::terrain_world_profile::plan_z(0), 1, 1,
+      voxel::terrain_world_profile::settings(), nullptr, nullptr, &warmup);
+  const ProductionTerrainGenerator prewarmed{independent};
+  for (const auto& [address, expected] : canonical) {
+    INFO("prewarmed chunk ", address.x, ",", address.z);
+    auto generated = prewarmed.generate(address);
+    REQUIRE(generated.has_value());
+    check_same_payload(expected, *generated);
+  }
+
+  auto copied_sampler = std::make_shared<const WorldSampler>(*sampler);
+  const ProductionTerrainGenerator copied{copied_sampler};
+  for (const auto& [address, expected] : canonical) {
+    INFO("copied sampler chunk ", address.x, ",", address.z);
+    auto original_sites = generator.feature_sites(address);
+    auto copied_sites = copied.feature_sites(address);
+    REQUIRE(original_sites.has_value());
+    REQUIRE(copied_sites.has_value());
+    CHECK(*original_sites == *copied_sites);
+    auto generated = copied.generate(address);
+    REQUIRE(generated.has_value());
+    check_same_payload(expected, *generated);
+  }
+
+  // Full cross product: 20 deterministic shuffles at each of 1, 2, 4 and the
+  // default worker count = 2,000 concurrently requested production chunks.
+  for (const unsigned worker_count : std::array<unsigned, 4>{{1, 2, 4, 0}}) {
+    ws::jobs::JobSystem jobs{worker_count};
+    if (worker_count == 0) {
+      CHECK(jobs.thread_count() > 0);
+    } else {
+      CHECK(jobs.thread_count() == worker_count);
+    }
+    for (int order_index = 0; order_index < 20; ++order_index) {
+      auto request_order = addresses;
+      std::mt19937 random(0xD37E12u +
+                          static_cast<std::uint32_t>(order_index));
+      std::shuffle(request_order.begin(), request_order.end(), random);
+      ChunkMap generated;
+      INFO("workers=", worker_count, " order=", order_index);
+      REQUIRE(generate_in_completion_order(generator, copied, jobs,
+                                           request_order, generated));
+      for (const auto& [address, expected] : canonical) {
+        INFO("workers=", worker_count, " order=", order_index,
+             " chunk=", address.x, ",", address.z);
+        const auto actual = generated.find(address);
+        REQUIRE(actual != generated.end());
+        check_same_payload(expected, actual->second);
+      }
+    }
+  }
+
+  // A cancelled request leaves no poisoned chunk or sampler state. Retrying
+  // the same address with the cleared token restores the canonical bytes.
+  auto retry_flag = std::make_shared<std::atomic<bool>>(true);
+  const ws::jobs::CancelToken retry_cancel{retry_flag};
+  auto cancelled = generator.generate(ChunkCoord{0, 0}, retry_cancel);
+  REQUIRE_FALSE(cancelled.has_value());
+  CHECK(cancelled.error().code ==
+        static_cast<std::int32_t>(ws::jobs::JobError::cancelled));
+  retry_flag->store(false);
+  auto retried = generator.generate(ChunkCoord{0, 0}, retry_cancel);
+  REQUIRE(retried.has_value());
+  check_same_payload(canonical.at(ChunkCoord{0, 0}), *retried);
+
+  // Exercise actual owner-thread World eviction/reload, not just a discarded
+  // local vector. Streaming legitimately changes lifecycle/revision/dirty
+  // state, so regenerated content is compared separately from owner state.
+  ws::jobs::JobSystem stream_jobs{4};
+  ChunkStreamer::Config config;
+  config.view_radius = 2;
+  config.keep_radius = 2;
+  config.max_requests_per_update = 25;
+  config.max_completions_per_update = 25;
+  config.max_unloads_per_update = 25;
+  config.max_in_flight = 25;
+  ChunkStreamer streamer{
+      stream_jobs,
+      [generator](ChunkCoord address, const ws::jobs::CancelToken& cancel) {
+        return generator.generate(address, cancel);
+      }, config};
+  streamer.reset_generator(
+      [generator](ChunkCoord address, const ws::jobs::CancelToken& cancel) {
+        return generator.generate(address, cancel);
+      }, voxel::production_plan_contains);
+  World world;
+  REQUIRE(pump_until(streamer, world, 0.0f, 0.0f,
+                     [&] { return world.chunk_count() == addresses.size(); }));
+  const auto canonical_absent = [&] {
+    for (const auto& [address, expected] : canonical) {
+      (void)expected;
+      if (world.has_chunk(address.x, address.z)) return false;
+    }
+    return true;
+  };
+  REQUIRE(pump_until(streamer, world, 1600.0f, 0.0f, canonical_absent));
+  CHECK(streamer.stats().unloads >= addresses.size());
+  const auto canonical_reloaded = [&] {
+    for (const auto& [address, expected] : canonical) {
+      (void)expected;
+      if (!world.has_chunk(address.x, address.z)) return false;
+    }
+    return true;
+  };
+  REQUIRE(pump_until(streamer, world, 0.0f, 0.0f, canonical_reloaded));
+  CHECK(streamer.stats().failures == 0);
+  for (const auto& [address, expected] : canonical) {
+    INFO("reloaded chunk ", address.x, ",", address.z);
+    const Chunk* actual = world.find_chunk(address.x, address.z);
+    REQUIRE(actual != nullptr);
+    check_same_content(expected, *actual);
+    CHECK(actual->state.dirty == ws::world::DirtyFlag::kMesh);
+    CHECK(actual->state.lifecycle == ws::world::ChunkLifecycle::kDirty);
   }
 }
 
