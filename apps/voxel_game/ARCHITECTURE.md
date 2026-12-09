@@ -17,7 +17,8 @@ owning one seam:
 | `menus.hpp/.cpp` | entry/pause/settings/inventory painting and the engine-free click resolution |
 | `screens.hpp/.cpp` | the per-state frame bodies over the module bundle |
 | `world_loader.hpp/.cpp` | the title screen's seed lifecycle: async production-sampler pre-warm, optional PNG previews and the env-var terrain import |
-| `production_terrain.hpp/.cpp` | pure typed-region → owned-chunk generation, finite-plan admission and the signed-game/plan coordinate boundary |
+| `production_terrain.hpp/.cpp` | pure sampled-halo → six-pass → owned-chunk generation, deterministic feature sites, finite-plan admission and the signed-game/plan coordinate boundary |
+| `production_content.hpp` | compiled ore and decoration rule tables, biome/support masks and the feature-halo derivation |
 | `chunk_layout.hpp` | the selected 16×64×16 section dimensions, 128-block world height, signed vertical addressing and section-major column indexing |
 | `chunk_mesher.hpp` | renderer-independent greedy meshing of a section and its one-cell halo on all three axes |
 | `chunk_streamer.hpp/.cpp` | owner-thread request admission, distance priorities, cancellation, bounded Result adoption and farthest-first eviction; generation itself is an immutable-input `ws::jobs` task |
@@ -28,12 +29,12 @@ session by scripted intents with no window or GPU.
 `terrain_world_io.cpp` owns optional RGBA v2 preview generation and the
 bounded PNG import adapter. Both optional export and production Play create
 the same finite production sampler. Play pre-warms hydrology on a background
-future without producing files; `ProductionTerrainGenerator` workers then
-sample typed 16×16 regions and return owned chunks. Only the owner thread
-adopts chunks, requests meshes and uploads them. No renderer or world-storage
-object is accessed by a worker. PNG import remains an explicit bounded
-developer path and does a full-world replacement; normal Play does not call
-it or synchronously rebuild all meshes.
+future without producing files; `ProductionTerrainGenerator` workers sample a
+16×16 chunk and its derived seven-cell halo, run the staged pipeline and return
+owned chunks. Only the owner thread adopts chunks, requests meshes and uploads
+them. No renderer or world-storage object is accessed by a worker. PNG import
+remains an explicit bounded developer path and does a full-world replacement;
+normal Play does not call it or synchronously rebuild all meshes.
 
 The voxel world's ownership boundary is CPU-only: `World` owns a sparse
 `ws::world::ChunkDirectory<Chunk>` and builds renderer-independent CPU mesh
@@ -126,9 +127,9 @@ for an upper edit. It costs only 640 more resident bytes than the monolith in
 this sample. The smaller layouts reduce individual job time further but pay in
 records, draws and submission work. Production terrain's maximum sampled
 height remains 56; the additional height is headroom, not raised terrain.
-`kGeneratorVersion` remains 1 because persistence has not landed and T2.6 owns
-staged/versioned generation; this layout decision does not silently claim a
-save migration.
+T2.6 subsequently introduced generator version 2 and content version 1 for the
+staged pipeline. That identity prepares Phase 3 persistence policy; it does not
+claim that a save migration already exists.
 
 The separate T0.3 fixed-camera regression was repeated three times in Release
 at distance 64 on the Radeon R7 200 reference. Median startup meshing rose from
@@ -140,6 +141,48 @@ update p50/p95/p99 was 0.302/0.568/1.504 ms and wall p50/p95/p99 was
 1.175/2.856/5.258 ms. This legacy 64-high benchmark scene is not the production
 terrain comparison and the old GPU is not target acceptance. The declared
 1080p target-GPU p95/p99 and streaming-hitch gates remain open.
+
+## Staged, versioned production generation (T2.6)
+
+`ProductionTerrainGenerator` validates one typed sample and collapses it into a
+per-column field: surface height/block, highest source-water cell, biome and
+feature flags. The requested 16×16 region carries a seven-cell halo (30×30
+total), clipped only at the finite plan boundary. The halo is not a fixed
+content constant: `production_content.hpp` derives it from each feature's
+horizontal radius **plus** its support radius, with a minimum of one for surface
+slope. The sum matters for an off-chunk anchor whose geometry reaches the result
+chunk while its support footprint reaches still farther.
+
+Six ordered, pure passes consume that cache: sampled terrain/climate → biome
+surface → caves → ores → decorations/structures → fluid fill. Cave and ore
+fields use global coordinates. Ores replace only their declared host. Fluid
+fill runs last and replaces only air, so water cannot erase decoration solids.
+Cancellation is polled between sampling and pass/column boundaries. Initial
+generation sets mesh work but never save-dirty state.
+
+Ore rows encode host, Y range, scarcity, shape, field scales and seed offset.
+Decoration rows encode region size, density, biome/support rules and geometry
+radii. Trees, ruins and villages use deterministic region-seeded anchors sorted
+by global z/x/rule. Trunks, floors and support posts are complete primary sweeps
+before crowns, walls and roofs. Every feature write is clipped to the result
+chunk; neighboring jobs independently regenerate the same shared site rather
+than mutating each other. `feature_sites()` exposes the same accepted, ordered
+sites to headless acceptance and the later spawn probe.
+
+Every generated chunk carries **generator version 2 / content version 1**.
+Algorithm or shape changes advance the former; compiled ore/decoration changes
+advance the latter. Preview `maps.json` and `.rgba-terrain` metadata emit both.
+The generic metadata parser validates the app-owned content version without
+adding game policy to `TerrainMetadata`. Phase 3 still owns read-only/migration
+policy; no persistent chunk compatibility is claimed yet.
+
+`voxel_production_terrain_bench` measures cumulative pass latency separately
+from byte comparisons over a fixed signed 3×3 area, seed `0xC0FFEE`. These are
+worker CPU timings, not frame-time or target-GPU acceptance. The current host's
+`Release` CMake cache supplies no `/O2` or `NDEBUG` flags, so its measurements
+are configuration-labelled regression data, not optimized-build claims; the
+T2.6 report records the exact flags and results. The full Phase 2 walking,
+memory, spawn/boundary and target-frame-time gates remain open.
 
 ## RGBA terrain import
 

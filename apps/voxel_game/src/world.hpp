@@ -175,6 +175,11 @@ struct Chunk {
 
   ws::world::ChunkCoord coord{};
   ws::world::ChunkState state{};
+  // Zero is the legacy/imported/no-generator identity. Production workers
+  // stamp both values so persistence can distinguish algorithm and content
+  // changes instead of silently regenerating a different world under a save.
+  std::uint32_t generator_version = 0;
+  std::uint32_t content_version = 0;
   std::vector<Block> blocks;
   // Mesh scheduling is section-granular even though loading/saving owns the
   // whole column. A dirty bit is cleared when its immutable snapshot starts;

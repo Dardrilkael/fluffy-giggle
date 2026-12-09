@@ -70,9 +70,11 @@ if(TARGET test_voxel_mining)
 endif()
 
 ws_add_test(voxel_terrain_import
-  SOURCES src/world.cpp src/terrain_import.cpp tests/test_terrain_import.cpp
+  SOURCES src/world.cpp src/terrain_import.cpp src/terrain_world_io.cpp
+          tests/test_terrain_import.cpp
   LINK ws::ui
-  DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::rgba_terrain_core)
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::rgba_terrain_core
+          ws::image)
 if(TARGET test_voxel_terrain_import)
   target_include_directories(test_voxel_terrain_import PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -117,8 +119,10 @@ if(TARGET test_voxel_chunk_layout)
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
 endif()
 
-# Opt-in Release benchmark; deliberately not a CTest test. It samples the
-# production plan once, then compares equal-resident-volume section layouts.
+# Opt-in Release benchmarks; deliberately not CTest tests. The layout bench
+# samples the production plan once, then compares equal-resident-volume section
+# layouts. The generation bench times cumulative T2.6 passes over a fixed 3x3
+# signed area and measures byte comparison separately from generation.
 if(NOT ANDROID)
   ws_add_app(voxel_chunk_layout_bench
     SOURCES src/world.cpp benchmarks/chunk_layout_bench.cpp
@@ -128,6 +132,18 @@ if(NOT ANDROID)
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
   target_link_libraries(voxel_chunk_layout_bench PRIVATE Threads::Threads)
+
+  ws_add_app(voxel_production_terrain_bench
+    SOURCES src/world.cpp src/production_terrain.cpp
+            benchmarks/production_terrain_bench.cpp
+    DEPENDS ws::ui ws::physics ws::gameplay ws::world ws::jobs
+            ws::rgba_terrain_core)
+  target_include_directories(voxel_production_terrain_bench PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+  target_link_libraries(voxel_production_terrain_bench PRIVATE Threads::Threads)
+  target_compile_definitions(voxel_production_terrain_bench PRIVATE
+    WS_VOXEL_BENCH_CONFIGURATION="$<CONFIG>")
 endif()
 
 # The frame harness: the app's own frame rendered headless on a real

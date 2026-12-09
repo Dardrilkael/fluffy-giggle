@@ -119,15 +119,29 @@ Dirt/grass/wood/planks are hand-harvestable but faster with the right tool.
 
 ### 4 — staged procedural generation
 
-- [ ] Split generation into terrain/climate, biome surface, cave, ore,
-  decoration and fluid-fill passes.
-- [ ] Keep parameters/content rules separate from pass algorithms.
-- [ ] Biomes use climate and optional altitude/vertical blending.
-- [ ] Ore rules encode host blocks, depth, scarcity, shape and seeded offsets.
-- [ ] Decoration rules encode place-on, neighbor constraints and density.
-- [ ] Structures can cross chunk boundaries without seams.
-- [ ] Reuse column climate/height fields instead of sampling repeatedly.
+- [x] Split generation into terrain/climate, biome surface, cave, ore,
+  decoration and fluid-fill passes. One validated sampled-column cache is
+  reused by every pass; generation can stop after any pass for headless tests.
+- [x] Keep parameters/content rules separate from pass algorithms.
+  `production_content.hpp` holds the compiled tables Phase 7 will replace with
+  validated source-data compilation.
+- [x] Biomes use climate and optional altitude/vertical blending. The typed
+  WorldSampler remains authoritative for those fields; game passes map its
+  surface material instead of creating a competing climate model.
+- [x] Ore rules encode host blocks, depth, scarcity, shape and seeded offsets.
+- [x] Decoration rules encode place-on, support footprints, density and biome
+  masks. Sites are region-seeded and sorted globally by z/x/rule; primary
+  support/trunks/floors precede secondary crowns/walls/roofs.
+- [x] Structures can cross chunk boundaries without seams. The seven-cell halo
+  is derived as feature radius + support radius, and each chunk clips feature
+  writes to its own cells; forward/reverse generation and all four borders and
+  corners are covered headlessly.
+- [x] Reuse column climate/height fields instead of sampling repeatedly.
+  (The sampled halo is validated and collapsed once into per-column surface,
+  water, biome and feature fields; all six passes and feature support read it.)
 - [ ] Verify chunk-order-independent generation.
+  (T2.6 proves forward/reverse and repeated-round byte identity over a signed
+  3×3 area. The full 5×5, 20-order, multi-worker acceptance gate remains T2.7.)
 
 ### 5 — chunk lifecycle and streaming
 

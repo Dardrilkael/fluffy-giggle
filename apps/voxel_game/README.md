@@ -11,9 +11,12 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
   each holding two independently meshed 16×64×16 sections over a 128-block
   world height, are generated directly from
   `rgba_terrain_core::WorldSampler`'s typed elevation, climate, biome and
-  globally routed hydrology regions. Normal Play performs no PNG encoding,
-  decoding or file I/O. Loading, saving and eviction remain column-granular;
-  meshing and rendering use vertical section addresses. The current production
+  globally routed hydrology regions. Each job samples the chunk plus a
+  table-derived seven-cell halo, then runs ordered terrain, surface, cave, ore,
+  decoration/structure and fluid passes over one cached column field. Normal
+  Play performs no PNG encoding, decoding or file I/O. Loading, saving and
+  eviction remain column-granular; meshing and rendering use vertical section
+  addresses. The current production
   plan is a finite 4096×4096-block world centered on signed game coordinates
   `[-2048,2047]` (default seed `0xC0FFEE`).
 - **World entry screen**: choose or randomize a seed, then select **Play
@@ -66,9 +69,12 @@ local hydrology fallback without global erosion. Set
 `WorldHydrologySettings::erosion_enabled = false` only for baseline
 comparisons or intentionally un-eroded test maps.
 
-The voxel-only detail pass is deliberately separate from 2D world generation:
-caves, ores, and vegetation are gameplay details, not competing sources for
-the production terrain surface, climate, or river network. The older
+The voxel-only detail passes are deliberately separate from 2D world
+generation: caves, ores, trees, ruins and villages are gameplay details, not
+competing sources for the production terrain surface, climate, or river
+network. `production_content.hpp` holds their compiled rules. Region-seeded
+features are ordered globally and clipped to each result chunk, including at
+shared corners, so completion order cannot change the world. The older
 `World::generate()` implementation remains only as a standalone compatibility
 path for headless logic tests and the opt-in benchmark; it is not the normal
 gameplay world-generation path.
@@ -76,10 +82,16 @@ gameplay world-generation path.
 ## Generating and loading worlds
 
 **Play World** needs only the selected seed. It initializes the shared
-4096×4096 plan hydrology once on a worker, then each generation job samples
-and reconstructs only its own 16×16 typed region. Chunks can stream across
+4096×4096 plan hydrology once on a worker. Each generation job then samples
+its own 16×16 typed region plus a seven-cell halo (30×30, clipped at plan
+edges), caches the sampled columns and applies six ordered passes: sampled
+terrain/climate, biome surface, caves, ores, decorations/structures and fluid
+fill. The halo keeps biome slopes, feature supports and cross-chunk geometry
+independent of artificial sampler-region edges. Chunks can stream across
 signed coordinates and beyond the old 256×256 preview footprint. Out-of-plan
-addresses are rejected before submission.
+addresses are rejected before submission. Generated chunks carry generator
+version 2 and content version 1; Phase 3 will define persistence migration
+policy.
 
 **Generate Optional PNG Preview** independently exports the centered 256×256
 region at sampler origin `(1920,1920)`, corresponding to signed game origin
@@ -92,8 +104,9 @@ worlds/generated-world/terrain.rgba-terrain
 ```
 
 The PNG uses RGBA terrain v2: R/G are 16-bit height, B stores the surface
-material and feature flags, and A stores the full biome ID. Its sidecar also
-records the seed, 4096×4096 plan, preview origin and generator identity.
+material and feature flags, and A stores the full biome ID. Its sidecar and
+`maps.json` also record the seed, 4096×4096 plan, preview origin, generator
+identity, generator version 2 and content version 1.
 Only an explicit preview/import action reconstructs a bounded voxel volume
 from these files.
 
@@ -241,6 +254,11 @@ src/world.hpp/.cpp    the sparse voxel data model and 3D detail pass (caves, ore
 src/chunk_streamer.hpp/.cpp
                       bounded generation requests/Results and eviction on the
                       shared ws::jobs pool; only the owner thread mutates World.
+src/production_terrain.hpp/.cpp
+                      pure sampled-halo generation, six ordered passes and
+                      deterministic feature-site inspection.
+src/production_content.hpp
+                      compiled ore/decoration tables and feature-halo derivation.
 src/terrain_world_profile.hpp
                       shared world-unit scales and output settings for the
                       authoritative WorldSampler pipeline.

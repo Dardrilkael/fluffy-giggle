@@ -2,13 +2,17 @@
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 #include <doctest/doctest.h>
 
@@ -50,7 +54,8 @@ bool pump_until(ChunkStreamer& streamer, World& world, float x, float z,
 }
 
 void check_against_volume(const Chunk& chunk, const VoxelVolume& volume,
-                          int local_origin_x, int local_origin_z) {
+                          int local_origin_x, int local_origin_z,
+                          bool include_water) {
   REQUIRE(volume.width >= static_cast<std::size_t>(local_origin_x +
                                                    voxel::kChunkSizeX));
   REQUIRE(volume.depth >= static_cast<std::size_t>(local_origin_z +
@@ -73,6 +78,7 @@ void check_against_volume(const Chunk& chunk, const VoxelVolume& volume,
             static_cast<std::size_t>(z + local_origin_z));
         Block expected = Block::air;
         REQUIRE(voxel::terrain_mapping::map_voxel(source, expected));
+        if (!include_water && expected == Block::water) expected = Block::air;
         CHECK(chunk.blocks[static_cast<std::size_t>(
                   voxel::column_block_index(x, y, z))] == expected);
       }
@@ -80,41 +86,352 @@ void check_against_volume(const Chunk& chunk, const VoxelVolume& volume,
   }
 }
 
+Block cell(const Chunk& chunk, int x, int y, int z) {
+  return chunk.blocks[static_cast<std::size_t>(
+      voxel::column_block_index(x, y, z))];
+}
+
+void check_same_payload(const Chunk& a, const Chunk& b) {
+  CHECK(a.coord == b.coord);
+  CHECK(a.generator_version == b.generator_version);
+  CHECK(a.content_version == b.content_version);
+  CHECK(a.blocks == b.blocks);
+  for (std::size_t i = 0; i < a.columns.size(); ++i) {
+    CHECK(a.columns[i].biome == b.columns[i].biome);
+    CHECK(a.columns[i].feature_flags == b.columns[i].feature_flags);
+  }
+}
+
 }  // namespace
 
-TEST_CASE("production chunks equal one canonical region, including shared edges") {
+TEST_CASE("production staged chunks preserve canonical terrain and feature seams") {
   const auto sampler = production_sampler();
   const ProductionTerrainGenerator generator{sampler};
   const auto settings = voxel::terrain_world_profile::settings();
   ws::rgba_terrain_core::WorldDataMapImages maps;
   const auto prewarm_start = std::chrono::steady_clock::now();
+  constexpr int halo = voxel::production_content::kFeatureHalo;
   (void)sampler->generate_rgba_region(
-      voxel::terrain_world_profile::plan_x(-16),
-      voxel::terrain_world_profile::plan_z(-16), 32, 32, settings,
-      nullptr, nullptr, &maps);
+      voxel::terrain_world_profile::plan_x(-16 - halo),
+      voxel::terrain_world_profile::plan_z(-16 - halo),
+      32 + 2 * halo, 32 + 2 * halo, settings, nullptr, nullptr, &maps);
   const auto canonical = ws::rgba_terrain_core::generate_voxel_volume(
       maps, settings);
   const auto prewarm_ms = std::chrono::duration<double, std::milli>(
       std::chrono::steady_clock::now() - prewarm_start).count();
-  MESSAGE("production 32x32 cold region + hydrology pre-warm: ", prewarm_ms, " ms");
+  MESSAGE("production ", 32 + 2 * halo, "x", 32 + 2 * halo,
+          " cold region + hydrology pre-warm: ", prewarm_ms, " ms");
   const auto chunks_start = std::chrono::steady_clock::now();
 
   for (const ChunkCoord address : std::array<ChunkCoord, 4>{{
            ChunkCoord{-1, -1}, ChunkCoord{0, -1},
            ChunkCoord{-1, 0}, ChunkCoord{0, 0}}}) {
-    auto generated = generator.generate(address);
+    auto generated = generator.generate_to(
+        address, voxel::ProductionPass::biome_surface);
     REQUIRE(generated.has_value());
     CHECK(generated->coord == address);
+    CHECK(generated->generator_version ==
+          voxel::terrain_world_profile::kGeneratorVersion);
+    CHECK(generated->content_version ==
+          voxel::terrain_world_profile::kContentVersion);
     CHECK(generated->state.lifecycle == ws::world::ChunkLifecycle::kGenerating);
     CHECK(generated->state.dirty == ws::world::DirtyFlag::kNone);
     check_against_volume(*generated, canonical,
-                         address.x == 0 ? 16 : 0,
-                         address.z == 0 ? 16 : 0);
+                         (address.x + 1) * 16 + halo,
+                         (address.z + 1) * 16 + halo, false);
   }
   const auto chunks_ms = std::chrono::duration<double, std::milli>(
       std::chrono::steady_clock::now() - chunks_start).count();
-  MESSAGE("four warm chunks + byte comparisons: ", chunks_ms,
+  MESSAGE("four warm staged chunks + byte comparisons: ", chunks_ms,
           " ms; average ", chunks_ms / 4.0, " ms");
+  // Pass contracts and feature seams share this process's hydrology pre-warm.
+  // CTest discovers doctest cases as separate processes, so keep the heavy
+  // production fixtures in this one acceptance case rather than re-eroding the
+  // same finite plan for every assertion group.
+  int cave_removals = 0;
+  int ore_additions = 0;
+  int decoration_additions = 0;
+  int fluid_additions = 0;
+
+  for (int cz = -1; cz <= 1; ++cz) {
+    for (int cx = -1; cx <= 1; ++cx) {
+      const ChunkCoord address{cx, cz};
+      auto sampled = generator.generate_to(
+          address, voxel::ProductionPass::sampled_terrain);
+      auto surface = generator.generate_to(
+          address, voxel::ProductionPass::biome_surface);
+      auto caves = generator.generate_to(address, voxel::ProductionPass::caves);
+      auto ores = generator.generate_to(address, voxel::ProductionPass::ores);
+      auto decorated = generator.generate_to(
+          address, voxel::ProductionPass::decorations);
+      auto full = generator.generate(address);
+      REQUIRE(sampled.has_value());
+      REQUIRE(surface.has_value());
+      REQUIRE(caves.has_value());
+      REQUIRE(ores.has_value());
+      REQUIRE(decorated.has_value());
+      REQUIRE(full.has_value());
+      for (const Chunk* chunk : {&*sampled, &*surface, &*caves, &*ores,
+                                 &*decorated, &*full}) {
+        CHECK(chunk->state.dirty == ws::world::DirtyFlag::kNone);
+        CHECK(chunk->state.revision == 0);
+        CHECK(chunk->generator_version == 2);
+        CHECK(chunk->content_version == 1);
+      }
+
+      for (int z = 0; z < voxel::kChunkSizeZ; ++z) {
+        for (int x = 0; x < voxel::kChunkSizeX; ++x) {
+          for (int y = 0; y < voxel::kWorldHeight; ++y) {
+            const Block terrain = cell(*sampled, x, y, z);
+            const Block surfaced = cell(*surface, x, y, z);
+            const Block carved = cell(*caves, x, y, z);
+            const Block mineral = cell(*ores, x, y, z);
+            const Block feature = cell(*decorated, x, y, z);
+            const Block fluid = cell(*full, x, y, z);
+            CHECK(terrain != Block::water);
+            if (terrain != Block::air) CHECK(terrain == Block::stone);
+            if (surfaced != terrain) {
+              CHECK(terrain == Block::stone);
+              CHECK(surfaced != Block::air);
+              CHECK(surfaced != Block::water);
+            }
+            if (carved != surfaced) {
+              CHECK(surfaced != Block::air);
+              CHECK(carved == Block::air);
+              ++cave_removals;
+            }
+            if (mineral != carved) {
+              CHECK(carved == Block::stone);
+              CHECK((mineral == Block::coal_ore ||
+                     mineral == Block::iron_ore));
+              ++ore_additions;
+            }
+            if (feature != mineral) {
+              CHECK(mineral == Block::air);
+              CHECK(feature != Block::air);
+              CHECK(feature != Block::water);
+              ++decoration_additions;
+            }
+            if (fluid != feature) {
+              CHECK(feature == Block::air);
+              CHECK(fluid == Block::water);
+              ++fluid_additions;
+            }
+          }
+        }
+      }
+    }
+  }
+  // The immediate spawn area is dry. Probe outward only until a wet chunk
+  // proves the final air->water transition instead of running all six passes
+  // over the whole search area.
+  for (int radius = 2; radius <= 4 && fluid_additions == 0; ++radius) {
+    for (int cz = -radius; cz <= radius && fluid_additions == 0; ++cz) {
+      for (int cx = -radius; cx <= radius && fluid_additions == 0; ++cx) {
+        if (std::max(std::abs(cx), std::abs(cz)) != radius) continue;
+        auto decorated = generator.generate_to(
+            ChunkCoord{cx, cz}, voxel::ProductionPass::decorations);
+        auto full = generator.generate(ChunkCoord{cx, cz});
+        REQUIRE(decorated.has_value());
+        REQUIRE(full.has_value());
+        for (int z = 0; z < voxel::kChunkSizeZ; ++z) {
+          for (int x = 0; x < voxel::kChunkSizeX; ++x) {
+            for (int y = 0; y < voxel::kWorldHeight; ++y) {
+              const Block feature = cell(*decorated, x, y, z);
+              const Block fluid = cell(*full, x, y, z);
+              if (feature == fluid) continue;
+              CHECK(feature == Block::air);
+              CHECK(fluid == Block::water);
+              ++fluid_additions;
+            }
+          }
+        }
+      }
+    }
+  }
+  MESSAGE("pass effects: caves=", cave_removals, " ores=", ore_additions,
+          " decorations=", decoration_additions, " fluids=", fluid_additions);
+  CHECK(cave_removals > 0);
+  CHECK(ore_additions > 0);
+  CHECK(decoration_additions > 0);
+  CHECK(fluid_additions > 0);
+
+  using voxel::ProductionFeatureSite;
+  using voxel::production_content::DecorationKind;
+  bool west = false, east = false, north = false, south = false;
+  bool northwest = false, northeast = false;
+  bool southwest = false, southeast = false;
+  bool ruin_geometry = false, village_geometry = false;
+  std::array<int, 3> kind_counts{};
+  std::array<int, 4> diagonal_queries{};
+  std::map<std::pair<int, int>, std::vector<ProductionFeatureSite>> site_sets;
+  int generated_feature_chunks = 0;
+  const auto complete = [&] {
+    return west && east && north && south && northwest && northeast &&
+           southwest && southeast && ruin_geometry && village_geometry;
+  };
+
+  // Query a bounded signed area, but generate only chunks that supply a new
+  // acceptance case. The default seed finds every case inside this bound.
+  for (int cz = -20; cz <= 20 && !complete(); ++cz) {
+    for (int cx = -20; cx <= 20 && !complete(); ++cx) {
+      const ChunkCoord address{cx, cz};
+      auto sites = generator.feature_sites(address);
+      REQUIRE(sites.has_value());
+      CHECK(std::is_sorted(sites->begin(), sites->end(),
+                           [](const auto& a, const auto& b) {
+        if (a.z != b.z) return a.z < b.z;
+        if (a.x != b.x) return a.x < b.x;
+        return a.rule_index < b.rule_index;
+      }));
+      const int origin_x = cx * voxel::kChunkSizeX;
+      const int origin_z = cz * voxel::kChunkSizeZ;
+      bool needed = false;
+      for (const ProductionFeatureSite& site : *sites) {
+        ++kind_counts[static_cast<std::size_t>(site.kind)];
+        const int local_anchor_x = site.x - origin_x;
+        const int local_anchor_z = site.z - origin_z;
+        if (local_anchor_x >= 0 && local_anchor_x < voxel::kChunkSizeX &&
+            local_anchor_z >= 0 && local_anchor_z < voxel::kChunkSizeZ &&
+            ((site.kind == DecorationKind::ruin && !ruin_geometry) ||
+             (site.kind == DecorationKind::village && !village_geometry))) {
+          needed = true;
+        }
+        if (site.kind != DecorationKind::tree) continue;
+        const int anchor_chunk_x = ws::world::floor_div(
+            site.x, voxel::kChunkSizeX);
+        const int anchor_chunk_z = ws::world::floor_div(
+            site.z, voxel::kChunkSizeZ);
+        const bool from_west = anchor_chunk_x < cx;
+        const bool from_east = anchor_chunk_x > cx;
+        const bool from_north = anchor_chunk_z < cz;
+        const bool from_south = anchor_chunk_z > cz;
+        if (anchor_chunk_x != cx && anchor_chunk_z != cz) {
+          const int diagonal = (from_east ? 1 : 0) + (from_south ? 2 : 0);
+          ++diagonal_queries[static_cast<std::size_t>(diagonal)];
+        }
+        needed = needed || (from_west && !west) || (from_east && !east) ||
+                 (from_north && !north) || (from_south && !south) ||
+                 (from_west && from_north && !northwest) ||
+                 (from_east && from_north && !northeast) ||
+                 (from_west && from_south && !southwest) ||
+                 (from_east && from_south && !southeast);
+      }
+
+      if (needed) {
+        auto decorated = generator.generate_to(
+            address, voxel::ProductionPass::decorations);
+        REQUIRE(decorated.has_value());
+        ++generated_feature_chunks;
+        for (const ProductionFeatureSite& site : *sites) {
+          const int local_anchor_x = site.x - origin_x;
+          const int local_anchor_z = site.z - origin_z;
+          if (local_anchor_x >= 0 && local_anchor_x < voxel::kChunkSizeX &&
+              local_anchor_z >= 0 && local_anchor_z < voxel::kChunkSizeZ &&
+              cell(*decorated, local_anchor_x, site.y + 1, local_anchor_z) ==
+                  Block::cobblestone) {
+            ruin_geometry = ruin_geometry ||
+                            site.kind == DecorationKind::ruin;
+            village_geometry = village_geometry ||
+                               site.kind == DecorationKind::village;
+          }
+          if (site.kind != DecorationKind::tree) continue;
+          const int anchor_chunk_x = ws::world::floor_div(
+              site.x, voxel::kChunkSizeX);
+          const int anchor_chunk_z = ws::world::floor_div(
+              site.z, voxel::kChunkSizeZ);
+          for (int dz = -2; dz <= 2; ++dz) {
+            for (int dx = -2; dx <= 2; ++dx) {
+              const int local_x = site.x + dx - origin_x;
+              const int local_z = site.z + dz - origin_z;
+              if (local_x < 0 || local_x >= voxel::kChunkSizeX ||
+                  local_z < 0 || local_z >= voxel::kChunkSizeZ ||
+                  cell(*decorated, local_x, site.y + 3, local_z) !=
+                      Block::leaves) {
+                continue;
+              }
+              const bool from_west = anchor_chunk_x < cx;
+              const bool from_east = anchor_chunk_x > cx;
+              const bool from_north = anchor_chunk_z < cz;
+              const bool from_south = anchor_chunk_z > cz;
+              west = west || from_west;
+              east = east || from_east;
+              north = north || from_north;
+              south = south || from_south;
+              northwest = northwest || (from_west && from_north);
+              northeast = northeast || (from_east && from_north);
+              southwest = southwest || (from_west && from_south);
+              southeast = southeast || (from_east && from_south);
+            }
+          }
+        }
+      }
+
+      // Every already queried neighbor must independently reproduce a site
+      // whose horizontal footprint crosses their shared edge or corner.
+      const auto check_shared = [](const auto& source, const auto& other,
+                                   int other_cx, int other_cz) {
+        const int other_x = other_cx * voxel::kChunkSizeX;
+        const int other_z = other_cz * voxel::kChunkSizeZ;
+        for (const ProductionFeatureSite& site : source) {
+          const auto& rule = voxel::production_content::kDecorationRules[
+              site.rule_index];
+          const int halo = rule.horizontal_radius;
+          if (site.x + halo < other_x ||
+              site.x - halo >= other_x + voxel::kChunkSizeX ||
+              site.z + halo < other_z ||
+              site.z - halo >= other_z + voxel::kChunkSizeZ) {
+            continue;
+          }
+          CHECK(std::find(other.begin(), other.end(), site) != other.end());
+        }
+      };
+      site_sets.emplace(std::pair<int, int>{cx, cz}, *sites);
+      for (const auto& neighbor_key : {std::pair<int, int>{cx - 1, cz},
+                                       std::pair<int, int>{cx, cz - 1}}) {
+        const auto neighbor = site_sets.find(neighbor_key);
+        if (neighbor == site_sets.end()) continue;
+        check_shared(*sites, neighbor->second, neighbor_key.first,
+                     neighbor_key.second);
+        check_shared(neighbor->second, *sites, cx, cz);
+      }
+    }
+  }
+
+  MESSAGE("feature query counts (tree/ruin/village, including halos): ",
+          kind_counts[0], "/", kind_counts[1], "/", kind_counts[2],
+          " diagonal queries NW/NE/SW/SE: ", diagonal_queries[0], "/",
+          diagonal_queries[1], "/", diagonal_queries[2], "/",
+          diagonal_queries[3], " queried=", site_sets.size(),
+          " generated=", generated_feature_chunks);
+  CHECK(kind_counts[0] > 0);
+  CHECK(kind_counts[1] > 0);
+  CHECK(kind_counts[2] > 0);
+  CHECK(ruin_geometry);
+  CHECK(village_geometry);
+  CHECK(west);
+  CHECK(east);
+  CHECK(north);
+  CHECK(south);
+  CHECK(northwest);
+  CHECK(northeast);
+  CHECK(southwest);
+  CHECK(southeast);
+
+  // Forward and reverse request orders produce byte-identical owned payloads.
+  std::array<Chunk, 4> forward{
+      Chunk{ChunkCoord{-1, -1}}, Chunk{ChunkCoord{0, -1}},
+      Chunk{ChunkCoord{-1, 0}}, Chunk{ChunkCoord{0, 0}}};
+  for (Chunk& chunk : forward) {
+    auto generated = generator.generate(chunk.coord);
+    REQUIRE(generated.has_value());
+    chunk = std::move(*generated);
+  }
+  for (auto it = forward.rbegin(); it != forward.rend(); ++it) {
+    auto generated = generator.generate(it->coord);
+    REQUIRE(generated.has_value());
+    check_same_payload(*it, *generated);
+  }
 }
 
 TEST_CASE("production generation rejects cancellation and the finite boundary") {

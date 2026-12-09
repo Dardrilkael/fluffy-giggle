@@ -329,11 +329,18 @@ CMakeLists only wire ws libraries together.
 `ws::rgba_terrain_core` generic voxel/material/biome IDs and the game's
 `Block` and `Biome` enums, shared by direct generation and bounded import.
 Do not move this mapping into the reusable terrain library. Normal Play uses
-`ProductionTerrainGenerator` to sample exactly one typed 16x16 region per
-chunk from a finite 4096x4096 production plan; signed game X/Z is
-`[-2048,2047]`. T2.5 selects 128-high columns with two independently meshed
-16x64x16 sections: generation/eviction stay column-granular, while mesh jobs,
-GPU meshes, culling and edit propagation use signed vertical section addresses.
+`ProductionTerrainGenerator` to sample a typed 16x16 chunk plus its derived
+seven-cell halo (30x30, clipped at finite-plan edges) from a finite 4096x4096
+production plan; signed game X/Z is `[-2048,2047]`. One validated sampled-column
+cache feeds six pure ordered passes: sampled terrain/climate, biome surface,
+caves, ores, decorations/structures, then fluid fill. Ore and decoration rules
+are compiled data tables; region-seeded features write only their result
+chunk's cells, so shared structures are independent of job order. Chunks and
+preview metadata carry generator version 2 and content version 1; persistence
+migration policy remains Phase 3. T2.5 selects 128-high columns with two
+independently meshed 16x64x16 sections: generation/eviction stay
+column-granular, while mesh jobs, GPU meshes, culling and edit propagation use
+signed vertical section addresses.
 The bounded PNG importer remains 256x256x64 and fills the upper section with
 air. Normal Play performs no PNG work. A 256x256 centered PNG preview is
 an optional export of that same plan, not the source for continuous world

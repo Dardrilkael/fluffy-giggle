@@ -294,7 +294,7 @@ TEST_CASE("metadata preserves optional generated-world identity") {
             << "plan_width=4096\nplan_depth=4096\n"
             << "region_origin_x=1920\nregion_origin_z=1920\n"
             << "generator_id=ws.voxel.world-sampler\n"
-            << "generator_version=1\n";
+            << "generator_version=2\ncontent_version=1\n";
         REQUIRE(static_cast<bool>(out));
     }
     const auto metadata = load_metadata(path.string());
@@ -307,7 +307,26 @@ TEST_CASE("metadata preserves optional generated-world identity") {
     CHECK(metadata.region_origin_x == 1920);
     CHECK(metadata.region_origin_z == 1920);
     CHECK(metadata.generator_identity == "ws.voxel.world-sampler");
-    CHECK(metadata.generator_version == 1u);
+    CHECK(metadata.generator_version == 2u);
+
+    // The app owns content-version persistence policy. The reusable parser
+    // accepts the field, but still rejects an invalid zero version.
+    {
+        std::ofstream out(path);
+        out << "format_version=2\n"
+            << "channel.r=height16_msb\n"
+            << "channel.g=height16_lsb\n"
+            << "channel.b=material_feature_flags\n"
+            << "channel.a=biome_id\n"
+            << "min_height=0\nmax_height=56\n"
+            << "world_seed=12648430\n"
+            << "plan_width=4096\nplan_depth=4096\n"
+            << "region_origin_x=1920\nregion_origin_z=1920\n"
+            << "generator_id=ws.voxel.world-sampler\n"
+            << "generator_version=2\ncontent_version=0\n";
+        REQUIRE(static_cast<bool>(out));
+    }
+    CHECK_THROWS_AS((void)load_metadata(path.string()), std::runtime_error);
 
     {
         std::ofstream out(path);

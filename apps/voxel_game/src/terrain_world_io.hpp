@@ -1,11 +1,17 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <filesystem>
+#include <string>
 
 #include "terrain_import.hpp"
 
-namespace ws::rgba_terrain_core { class WorldSampler; }
+namespace ws::rgba_terrain_core {
+class WorldSampler;
+struct TerrainSettings;
+struct WorldDataMapImages;
+}
 
 namespace voxel::terrain_world_io {
 
@@ -21,6 +27,15 @@ struct MapFiles {
 // Stable app-data location used by the title screen's Generate/Load actions.
 // On Android the app changes its working directory to internalDataPath.
 [[nodiscard]] MapFiles generated_map_files();
+
+// Pure serialization seams, kept app-owned so identity output can be tested
+// without generating a whole terrain plan or touching the filesystem.
+[[nodiscard]] std::string maps_manifest_text(
+    const ws::rgba_terrain_core::WorldDataMapImages& maps,
+    std::size_t width, std::size_t depth,
+    const ws::rgba_terrain_core::TerrainSettings& settings,
+    std::uint64_t seed);
+[[nodiscard]] std::string metadata_text(std::uint64_t seed);
 
 // Generates the compatible RGBA v2 PNG, sidecar, diagnostic previews,
 // and lossless typed world maps. New voxel worlds use the typed maps. The game

@@ -152,6 +152,8 @@ void write_watershed_ids(
   return maps;
 }
 
+}  // namespace
+
 [[nodiscard]] std::string maps_manifest_text(
     const ws::rgba_terrain_core::WorldDataMapImages& maps,
     std::size_t width, std::size_t depth,
@@ -173,6 +175,7 @@ void write_watershed_ids(
       << "  \"world_seed\": " << seed << ",\n"
       << "  \"generator\": \"" << terrain_world_profile::kGeneratorIdentity << "\",\n"
       << "  \"generator_version\": " << terrain_world_profile::kGeneratorVersion << ",\n"
+      << "  \"content_version\": " << terrain_world_profile::kContentVersion << ",\n"
       << "  \"maps\": [\n";
 
   struct Entry {
@@ -239,6 +242,8 @@ void write_watershed_ids(
   return json.str();
 }
 
+namespace {
+
 void write_world_data_maps(
     const std::filesystem::path& directory,
     const ws::rgba_terrain_core::WorldDataMapImages& maps,
@@ -290,6 +295,8 @@ void write_world_data_maps(
   }
 }
 
+}  // namespace
+
 [[nodiscard]] std::string metadata_text(std::uint64_t seed) {
   std::ostringstream text;
   text
@@ -317,11 +324,10 @@ void write_world_data_maps(
       << "region_origin_x=" << terrain_world_profile::kPreviewOriginX << "\n"
       << "region_origin_z=" << terrain_world_profile::kPreviewOriginZ << "\n"
       << "generator_id=" << terrain_world_profile::kGeneratorIdentity << "\n"
-      << "generator_version=" << terrain_world_profile::kGeneratorVersion << "\n";
+      << "generator_version=" << terrain_world_profile::kGeneratorVersion << "\n"
+      << "content_version=" << terrain_world_profile::kContentVersion << "\n";
   return text.str();
 }
-
-}  // namespace
 
 MapFiles generated_map_files() {
   const auto directory =

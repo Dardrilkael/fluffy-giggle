@@ -94,7 +94,8 @@ TerrainMetadata load_metadata(const std::string& path) {
       values.find("region_origin_x") != values.end() ||
       values.find("region_origin_z") != values.end() ||
       values.find("generator_id") != values.end() ||
-      values.find("generator_version") != values.end();
+      values.find("generator_version") != values.end() ||
+      values.find("content_version") != values.end();
   if (has_identity) {
     auto optional_u64=[&](const std::string& key, std::uint64_t& target) {
       const auto& v=required(key); std::size_t used=0; unsigned long long parsed=0;
@@ -116,8 +117,14 @@ TerrainMetadata load_metadata(const std::string& path) {
     optional_i64("region_origin_x",result.region_origin_x);
     optional_i64("region_origin_z",result.region_origin_z);
     optional_u32("generator_version",result.generator_version);
+    // Content rules belong to the consuming game, not generic RGBA voxel
+    // reconstruction. Accept and validate their identity without widening the
+    // reusable metadata API; the app's future save manifest owns that policy.
+    std::uint32_t content_version=0;
+    optional_u32("content_version",content_version);
     result.generator_identity=required("generator_id");
-    if(result.plan_width<=0 || result.plan_depth<=0 || result.generator_version==0)
+    if(result.plan_width<=0 || result.plan_depth<=0 || result.generator_version==0 ||
+       (values.find("content_version")!=values.end() && content_version==0))
       throw std::runtime_error("invalid generated-world identity");
     result.has_world_identity=true;
   }
@@ -132,7 +139,7 @@ TerrainMetadata load_metadata(const std::string& path) {
        key!="solid_density" && key!="world_seed" && key!="plan_width" &&
        key!="plan_depth" && key!="region_origin_x" &&
        key!="region_origin_z" && key!="generator_id" &&
-       key!="generator_version")
+       key!="generator_version" && key!="content_version")
       throw std::runtime_error("unknown metadata key: "+key);
   }
   return result;

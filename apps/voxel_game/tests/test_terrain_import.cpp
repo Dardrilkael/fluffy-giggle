@@ -4,10 +4,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <array>
+#include <filesystem>
+#include <fstream>
+#include <string>
 
+#include <ws/rgba_terrain_core/metadata.hpp>
 #include <ws/rgba_terrain_core/rgba_terrain.hpp>
+#include <ws/rgba_terrain_core/world_sampler.hpp>
 
 #include "terrain_import.hpp"
+#include "terrain_world_io.hpp"
+#include "terrain_world_profile.hpp"
 
 namespace {
 
@@ -211,4 +218,38 @@ TEST_CASE("terrain import maps all v2 surface materials to game blocks") {
   REQUIRE(voxel::import_terrain_volume(world, volume).has_value());
   for (std::size_t i = 0; i < expected.size(); ++i)
     CHECK(world.block_at(static_cast<int>(i), 2, 0) == expected[i]);
+}
+
+TEST_CASE("terrain metadata records staged generator and content identity") {
+  constexpr std::uint64_t seed = 0xC0FFEEu;
+  const auto sidecar = voxel::terrain_world_io::metadata_text(seed);
+  CHECK(sidecar.find("generator_id=ws.voxel.world-sampler\n") !=
+        std::string::npos);
+  CHECK(sidecar.find("generator_version=2\n") != std::string::npos);
+  CHECK(sidecar.find("content_version=1\n") != std::string::npos);
+
+  const ws::rgba_terrain_core::WorldDataMapImages maps{};
+  const auto manifest = voxel::terrain_world_io::maps_manifest_text(
+      maps, 256, 256, voxel::terrain_world_profile::settings(), seed);
+  CHECK(manifest.find("\"generator_version\": 2") != std::string::npos);
+  CHECK(manifest.find("\"content_version\": 1") != std::string::npos);
+
+  // Prove the actual exported sidecar remains readable by the strict generic
+  // metadata parser; unknown-field rejection must not reject content identity.
+  const auto path = std::filesystem::temp_directory_path() /
+                    "voxel_t26_metadata.rgba-terrain";
+  {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << sidecar;
+    REQUIRE(static_cast<bool>(out));
+  }
+  const auto parsed = ws::rgba_terrain_core::load_metadata(path.string());
+  std::error_code cleanup;
+  std::filesystem::remove(path, cleanup);
+  CHECK(parsed.has_world_identity);
+  CHECK(parsed.world_seed == seed);
+  CHECK(parsed.generator_version ==
+        voxel::terrain_world_profile::kGeneratorVersion);
+  CHECK(parsed.settings.volume_height ==
+        voxel::terrain_world_profile::kVolumeHeight);
 }
