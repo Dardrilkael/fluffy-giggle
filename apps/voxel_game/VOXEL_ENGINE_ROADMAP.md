@@ -201,14 +201,21 @@ Y space is headroom for later construction and content.
 
 ### 6 — persistence
 
-- [ ] Versioned chunk header with coordinates, generator version, palette/
-  payload lengths and checksum.
-- [ ] Serialize compact block IDs; palette compression where profitable.
-- [ ] Evaluate RLE only where it beats the simpler palette format.
-- [ ] Save through a temporary file and atomic replace.
-- [ ] Bounded asynchronous disk I/O with dirty-revision tracking.
-- [ ] Recover from truncated, corrupt or unknown-version chunks.
-- [ ] Never serialize GPU meshes; rebuild from voxel data.
+- [x] Versioned VXCH v1 header with signed coordinates, generator/content
+  versions, exact palette/payload lengths, dimensions and CRC-32 checksums.
+- [x] Serialize compact block IDs and column metadata with deterministic
+  first-appearance palettes and LSB-first bit-packed indices.
+- [x] Select RLE only where its complete payload is strictly smaller than the
+  palette candidate; golden vectors pin both choices and exact bytes.
+- [ ] Save through a temporary file and atomic replace (T3.2).
+- [ ] Bounded asynchronous disk I/O with dirty-revision tracking (T3.3–T3.4).
+- [ ] Recover from truncated, corrupt or unknown-version chunks in live saves
+  (T3.5); the codec already rejects those records before allocation.
+- [x] Never serialize GPU meshes, rebuildable lighting or owner-thread state.
+
+The stable wire contract is `libs/world/FORMAT.md`; its block/biome-aware
+implementation remains app-owned in `src/persistence/chunk_codec.*`. No live
+save/load path is connected until the region and streaming tasks land.
 
 ### 7 — lighting and fluids
 

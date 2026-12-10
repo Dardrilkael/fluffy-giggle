@@ -253,6 +253,42 @@ memory while continuously traversing new terrain. The old Radeon is regression
 hardware only. A genuinely moving route, ten-minute/target-GPU execution and
 visual seam inspection remain open.
 
+## VXCH chunk persistence (T3.1)
+
+`persistence/chunk_codec.*` owns the CPU-only translation between a `Chunk`
+and a versioned byte string. `libs/world/FORMAT.md` is the stable wire contract,
+but `ws::world` remains generic and header-only: block/biome meanings and all
+future file I/O stay in the app. No live streamer or save path calls the codec
+yet; T3.2 supplies region containers and T3.3 owns adoption/migration policy.
+
+The fixed 56-byte VXCH v1 header explicitly encodes little-endian magic,
+format/header versions, encoding, signed chunk coordinates, generator/content
+versions, the 16×128×16 dimensions, exact block/metadata/whole-payload lengths,
+and separate payload/header CRC-32 values. The payload preserves all 32,768
+block cells and 256 `(biome, feature_flags)` pairs. Revisions, dirty/lifecycle
+state, mesh-job masks, CPU/GPU meshes and rebuildable lighting are deliberately
+excluded, so decoding returns default owner state rather than resurrecting jobs.
+
+Palette entries use deterministic first-appearance order. Indices use the
+smallest canonical width (one entry = zero bits) and are packed LSB-first across
+byte boundaries. The encoder also measures four-byte raw-ID/run-length RLE and
+selects it only if its complete payload is strictly smaller; ties retain the
+simpler palette. Measured source cases are:
+
+| Content | Palette payload bytes | RLE payload bytes | Selected |
+|---|---:|---:|---|
+| Uniform air or stone | 513 | 516 | Palette |
+| Alternating air/stone | 4,610 | 131,584 | Palette |
+| Two 16,384-cell strata | 4,610 | 520 | RLE |
+
+The decoder validates header/version/dimensions/reserved fields, exact bounded
+lengths, truncation/trailing bytes and both checksums. It then validates every
+palette ID and index or RLE run, plus every biome ID, before constructing the
+fixed-size `Chunk`; a second pass fills its owned cells and metadata. Text-only
+golden vectors pin exact bytes and negative coordinates. Malformed headers,
+noncanonical palettes/RLE, checksum failures, invalid IDs and truncation are
+rejection tests here, not the live quarantine/recovery behavior owned by T3.5.
+
 ## RGBA terrain import
 
 The app owns the adapter between `ws::rgba_terrain_core`'s generic

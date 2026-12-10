@@ -42,12 +42,16 @@ Header-only. INTERFACE target, no `.cpp` files.
   volume. Moved here from `ws::gameplay` in T2.1 as-is; it is now
   superseded by `chunk_directory.hpp` for the voxel app, and stays only
   until the `ws::gameplay` alias's removal release (see Rules).
+- `FORMAT.md` - the stable VXCH v1 wire contract required by the voxel
+  production plan. The block/biome-aware codec and all file I/O remain in
+  `apps/voxel_game`; this document does not add a ws API or implementation.
 
 ## Rules
 
-- **No gameplay knowledge.** No block type, no mesh, no persistence
-  format, no renderer concept. If a change needs one of those it belongs
-  in the consumer, not here.
+- **No gameplay knowledge in the API.** No block type, mesh, persistence
+  implementation or renderer concept in any header. `FORMAT.md` is the one
+  documentation-only exception required by the production plan; its numeric
+  IDs and codec stay owned by the consumer, not exposed as `ws::world` types.
 - **Headless and pure.** Only `<cstdint>`, `<cstddef>`, `<span>`,
   `<vector>`, `<map>` and `ws/core`'s assert/result surface if needed.
   No I/O, no threads, no GPU, no time. Every function is either

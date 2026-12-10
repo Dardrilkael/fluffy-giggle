@@ -8,8 +8,10 @@ ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::worl
 target_sources(voxel_game PRIVATE
   src/terrain_import.cpp src/terrain_world_io.cpp src/production_terrain.cpp
   src/production_spawn.cpp src/gameplay_session.cpp src/screens.cpp
-  src/menus.cpp src/hud.cpp src/world_loader.cpp src/audio_bridge.cpp)
+  src/menus.cpp src/hud.cpp src/world_loader.cpp src/audio_bridge.cpp
+  src/persistence/chunk_codec.cpp)
 target_link_libraries(voxel_game PRIVATE Threads::Threads)
+target_include_directories(voxel_game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 
 
@@ -139,6 +141,18 @@ ws_add_test(voxel_chunk_layout
   DEPENDS ws::physics ws::gameplay ws::world ws::jobs)
 if(TARGET test_voxel_chunk_layout)
   target_include_directories(test_voxel_chunk_layout PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+endif()
+
+# T3.1: app-owned VXCH codec. The stable wire contract is documented beside
+# ws::world, but block/biome IDs and storage stay in the application.
+ws_add_test(voxel_chunk_codec
+  SOURCES src/persistence/chunk_codec.cpp tests/test_chunk_codec.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::world ws::jobs)
+if(TARGET test_voxel_chunk_codec)
+  target_include_directories(test_voxel_chunk_codec PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
 endif()

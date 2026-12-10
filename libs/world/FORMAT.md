@@ -1,0 +1,149 @@
+# Voxel chunk wire format — VXCH version 1
+
+Status: stable for the voxel application's Phase 3 persistence work.
+
+`ws::world` owns generic chunk coordinates and lifecycle vocabulary, not block
+IDs, terrain rules or file I/O. This document is the stable wire contract for
+the app-owned codec in `apps/voxel_game/src/persistence/chunk_codec.*`. The
+numeric meanings of block and biome IDs belong to that application's versioned
+content tables. Region files in T3.2 embed complete VXCH byte strings; they do
+not reinterpret native C++ objects.
+
+## Rules
+
+- Every integer is **little-endian**. Signed coordinates use 32-bit
+  two's-complement representation.
+- All offsets below are byte offsets from the start of one VXCH record. No
+  native alignment, struct layout, pointer, enum size or endianness is stored.
+- A version-1 record describes one horizontal 16×16 column, 128 cells high.
+  Cells are section-major: lower Y=0..63 section first, upper Y=64..127 second;
+  within a section X is fastest, then Z, then Y. There are exactly 32,768
+  block cells.
+- Column metadata follows the same X-fastest-then-Z order as `Chunk::columns`.
+  Each of the 256 columns stores one biome byte and one feature-flags byte.
+- Revisions, dirty flags, lifecycle, mesh-job masks, CPU/GPU meshes, lighting
+  and other rebuildable/owner-thread state are not serialized.
+- Readers reject unsupported newer versions rather than guessing or
+  overwriting them. A changed chunk dimension requires a new format version.
+
+## Fixed header (56 bytes)
+
+| Offset | Size | Field | Version-1 requirement |
+|---:|---:|---|---|
+| 0 | 4 | magic | ASCII `VXCH` (`56 58 43 48`) |
+| 4 | 2 | format version | `1` (`u16`) |
+| 6 | 2 | header bytes | `56` (`u16`) |
+| 8 | 1 | block encoding | `0` palette, `1` RLE |
+| 9 | 1 | bits per palette index | Canonical width below; zero for RLE |
+| 10 | 2 | palette entry count | `1..256` for palette; zero for RLE |
+| 12 | 4 | chunk X | Signed `i32` |
+| 16 | 4 | chunk Z | Signed `i32` |
+| 20 | 4 | generator version | `u32`, opaque to this container |
+| 24 | 4 | content version | `u32`, opaque to this container |
+| 28 | 2 | dimension X | `16` |
+| 30 | 2 | dimension Y | `128` |
+| 32 | 2 | dimension Z | `16` |
+| 34 | 2 | reserved | Zero |
+| 36 | 4 | block payload bytes | Packed-index or RLE stream only |
+| 40 | 4 | metadata payload bytes | Exactly `512` |
+| 44 | 4 | payload bytes | Palette + block stream + metadata |
+| 48 | 4 | payload checksum | CRC-32 of all payload bytes |
+| 52 | 4 | header checksum | CRC-32 of header bytes `0..51` |
+
+The payload starts at byte 56. For palette encoding it starts with the palette;
+for RLE it starts directly with runs. Metadata is always the final 512 bytes.
+The record ends immediately after metadata: trailing bytes are invalid inside
+one VXCH record. A region container supplies the exact record span.
+
+## Checksum
+
+Both checksums use CRC-32/ISO-HDLC (the PNG/Ethernet CRC):
+
+- reflected polynomial `0xEDB88320`;
+- initial value `0xFFFFFFFF`;
+- reflected input/output;
+- final XOR `0xFFFFFFFF`;
+- the standard check value for ASCII `123456789` is `0xCBF43926`.
+
+The checksum detects truncation and accidental corruption. It is not a
+cryptographic signature or an authentication mechanism. Readers verify the
+header checksum and payload checksum before allocating block storage.
+
+## Palette encoding (`encoding = 0`)
+
+Palette entries are raw block-ID bytes in deterministic **first-appearance
+order** while scanning cells in storage order. IDs must be valid for the
+application's content version and may not repeat.
+
+For `N` entries, the index width is the smallest `b` such that `2^b >= N`.
+Thus one entry uses **zero bits**, 2 entries use 1 bit, 3–4 use 2 bits, and so
+on through 256 entries at 8 bits. The packed stream contains exactly 32,768
+unsigned palette indices:
+
+- index zero first;
+- each index occupies `b` consecutive bits, least-significant bit first;
+- indices are packed continuously across byte boundaries;
+- bit zero of each byte is consumed first;
+- unused high bits of the final byte must be zero.
+
+For example, alternating palette indices `0,1,0,1,...` at one bit per index
+encode as `AA` (`10101010` in displayed binary), because the first zero occupies
+bit zero and the following one occupies bit one.
+
+The packed stream length is `ceil(32768 * b / 8)` bytes. A zero-bit, one-entry
+palette therefore has an empty block stream and needs only its one palette
+byte. Every decoded index must be less than `N`; readers reject nonzero
+padding rather than accepting multiple canonical encodings.
+
+## Run-length encoding (`encoding = 1`)
+
+The RLE block stream is a sequence of four-byte runs:
+
+| Run offset | Size | Field |
+|---:|---:|---|
+| 0 | 1 | Raw block ID (not a palette index) |
+| 1 | 1 | Reserved, zero |
+| 2 | 2 | Run length, `u16`, nonzero |
+
+Runs cover exactly 32,768 cells in storage order. Their lengths may not
+overflow that total. Adjacent runs must have different IDs; a canonical writer
+merges equal adjacent cells into one run. The finite version-1 column means a
+run never needs the full `u16` range.
+
+The encoder computes both candidates and selects RLE **only when**
+
+```text
+RLE stream bytes + metadata bytes
+  < palette bytes + packed-index bytes + metadata bytes
+```
+
+A tie selects palette. This makes RLE a measured size win rather than a second
+unconditionally expanded format. Typical uniform columns prefer the zero-bit
+palette; long strata with two or more block IDs can prefer RLE.
+
+## Bounded, checked decoding
+
+Before constructing a `Chunk`, the version-1 reader:
+
+1. checks the complete header, magic, version, dimensions and reserved fields;
+2. derives exact encoding lengths with bounded arithmetic and rejects trailing
+   or truncated records;
+3. verifies both checksums;
+4. validates palette IDs/uniqueness, every packed index and final padding, or
+   every RLE ID/run/reserved field/total;
+5. validates every stored biome ID.
+
+The largest possible palette record is bounded by 256 palette bytes + 32,768
+index bytes + 512 metadata bytes + 56 header bytes. RLE is selected only when
+smaller than the palette candidate, so accepted output never allocates the
+theoretical 4-bytes-per-cell worst-case RLE expansion. Wire lengths never
+control an unbounded allocation.
+
+## Compatibility policy
+
+Generator and content versions identify the producer; they do not make an old
+world automatically compatible with new terrain rules. T3.3 owns explicit
+migration/read-only/rejection policy. A decoder must not silently replace an
+unsupported record with generated terrain or overwrite the original bytes.
+Corruption quarantine and regeneration belong to T3.5, after the region
+container can preserve the previous valid save atomically.

@@ -348,6 +348,14 @@ air. Normal Play performs no PNG work. A 256x256 centered PNG preview is
 an optional export of that same plan, not the source for continuous world
 streaming.
 
+T3.1 adds the app-owned `persistence/chunk_codec.*` VXCH v1 codec, with its
+stable wire contract in `libs/world/FORMAT.md`. Explicit little-endian fields,
+CRC-32, first-appearance palettes/bit-packed indices and measured-wins-only RLE
+preserve blocks plus biome/feature metadata without native owner state, meshes
+or lighting. The checked decoder rejects malformed/truncated input before
+allocating cells. Region files, saved-first streaming, migration and live disk
+I/O are later Phase 3 tasks; quitting still loses player edits.
+
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the
 background, selects a deterministic safe spawn from final generated content

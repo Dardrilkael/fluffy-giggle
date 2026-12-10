@@ -328,9 +328,12 @@ production-plan task that changes ownership or behavior edits this list
   remained stationary; its stationary frame-time/memory plateau is not moving
   streaming acceptance, and its 18 frames over 50 ms do not meet a no-hitch
   claim.
-- No persistence of player edits, inventory or player state: only the
-  terrain PNG + metadata are saved. Editing blocks and quitting loses the
-  edits (persistence is plan Phase 3).
+- T3.1 provides a tested app-owned VXCH v1 chunk byte codec and the stable
+  `libs/world/FORMAT.md` contract, including checked palette/RLE decoding.
+  It is not connected to live gameplay or disk yet: region files, saved-first
+  streaming, migrations and asynchronous saving remain T3.2+. Editing blocks
+  and quitting still loses the edits, and inventory/player state is not saved;
+  only the optional terrain PNG + metadata export exists outside that codec.
 - No lighting beyond one fixed directional light + ambient:
   `BlockDef::emitted_light` is declared but unused; there is no
   day/night cycle, fog or clouds (plan Phase 5).
