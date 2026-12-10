@@ -362,9 +362,17 @@ miss generates, and corrupt/incompatible saves are never silently overwritten.
 Generator/content versions must match 2/1; there is no implicit migration.
 App-owned edit/saved revisions survive generic dirty-flag coalescing and prevent
 a stale successful save from clearing a newer edit. Generated and loaded chunks
-are save-clean. Bounded asynchronous autosave/pause/exit, directory preparation
-and live quarantine remain T3.4/T3.5; normal Play does not yet invoke the
-synchronous save primitive, so quitting still loses player edits.
+are save-clean. T3.4's `persistence/chunk_saver.*` connects normal Play to a
+dedicated one-thread job pool: immutable owner-thread snapshots (eight per
+batch), independent completion integration (two per update), five-second
+autosave, a nonblocking pause drain and a blocking orderly-exit flush. All
+FileSystem, directory and `ws::platform::Autosave` calls stay on that worker.
+Recovery content precedes its marker, region/session commits precede cleanup,
+and exact-revision completion keeps newer edits dirty. The minimal session JSON
+currently stores only seed and generator/content identity; player/inventory/time
+state, migrations, live corruption quarantine and world management remain
+T3.5-T3.7. Native edit/quit/relaunch, interrupted-process and one-hour save
+acceptance remain open.
 
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the

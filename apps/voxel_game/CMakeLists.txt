@@ -4,13 +4,13 @@
 # supplies the generic RGBA voxel format. The app-owned terrain adapter
 # translates generic voxel IDs into this game's block and biome vocabulary.
 find_package(Threads REQUIRED)
-ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::world ws::jobs ws::settings ws::rgba_terrain_core ws::image)
+ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::world ws::jobs ws::settings ws::platform ws::rgba_terrain_core ws::image)
 target_sources(voxel_game PRIVATE
   src/terrain_import.cpp src/terrain_world_io.cpp src/production_terrain.cpp
   src/production_spawn.cpp src/gameplay_session.cpp src/screens.cpp
   src/menus.cpp src/hud.cpp src/world_loader.cpp src/audio_bridge.cpp
   src/persistence/chunk_codec.cpp src/persistence/region_store.cpp
-  src/persistence/saved_chunk_source.cpp)
+  src/persistence/saved_chunk_source.cpp src/persistence/chunk_saver.cpp)
 target_link_libraries(voxel_game PRIVATE Threads::Threads)
 target_include_directories(voxel_game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -183,6 +183,20 @@ if(TARGET test_voxel_saved_source)
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
   target_link_libraries(test_voxel_saved_source PRIVATE Threads::Threads)
+endif()
+
+# T3.4: bounded asynchronous snapshots, recovery ordering and save lifecycle.
+ws_add_test(voxel_chunk_saver
+  SOURCES src/world.cpp src/persistence/chunk_codec.cpp
+          src/persistence/region_store.cpp src/persistence/saved_chunk_source.cpp
+          src/persistence/chunk_saver.cpp tests/test_chunk_saver.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::settings ws::platform)
+if(TARGET test_voxel_chunk_saver)
+  target_include_directories(test_voxel_chunk_saver PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+  target_link_libraries(test_voxel_chunk_saver PRIVATE Threads::Threads)
 endif()
 
 # Opt-in Release benchmarks; deliberately not CTest tests. The layout bench

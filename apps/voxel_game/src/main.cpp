@@ -47,6 +47,7 @@
 #include "hud.hpp"
 #include "input_mapper.hpp"
 #include "perf.hpp"
+#include "persistence/chunk_saver.hpp"
 #include "persistence/saved_chunk_source.hpp"
 #include "production_spawn.hpp"
 #include "production_terrain.hpp"
@@ -90,6 +91,8 @@ class VoxelApp final : public ws::ui::App {
       voxel_renderer_.unload_chunk(cx, cz);
     });
   }
+
+  ~VoxelApp() override { shutdown_persistence(); }
 
  protected:
   void on_event(ws::input::Event& e) override {
@@ -341,6 +344,7 @@ class VoxelApp final : public ws::ui::App {
     // --- the state dispatch ----------------------------------------------
     // The overlay keys run in every gameplay state except the entry
     // screen (whose frame never reaches the handlers).
+    const auto previous_state = state_.current();
     if (state_.current() != voxel::game::GameState::EntryMenu &&
         voxel::screens::apply_overlay_keys(context(), intents)) {
       sync_cursor();
@@ -365,6 +369,18 @@ class VoxelApp final : public ws::ui::App {
                           timings, frame_t0);
         break;
     }
+    if (chunk_saver_) {
+      if (previous_state != voxel::game::GameState::Paused &&
+          state_.current() == voxel::game::GameState::Paused) {
+        chunk_saver_->request_flush();
+      }
+      // Run after state dispatch so this frame's edits are in the snapshot.
+      // Disk I/O and serialization remain on the saver's dedicated worker.
+      chunk_saver_->update(session_.world(), dt);
+      if (const auto error = chunk_saver_->take_error()) {
+        ws::core::error("voxel: asynchronous save failed: {}", error->message);
+      }
+    }
     sync_cursor();
     if (quit_requested_) request_stop();
   }
@@ -374,7 +390,20 @@ class VoxelApp final : public ws::ui::App {
   }
 
  private:
+  void shutdown_persistence() {
+    if (!chunk_saver_) return;
+    // No new admission or eviction may race the final owner-thread drain.
+    streamer_enabled_ = false;
+    streamer_.clear();
+    if (const auto saved = chunk_saver_->flush(session_.world()); !saved) {
+      ws::core::error("voxel: orderly-exit save failed: {}",
+                      saved.error().message);
+    }
+    chunk_saver_.reset();
+  }
+
   void start_production_world() {
+    shutdown_persistence();
     const auto sampler = loader_.sampler();
     if (!sampler || loader_.production_spawn().ground_y < 0) {
       loader_.set_status("Production terrain has no initialized sampler and spawn.");
@@ -416,6 +445,8 @@ class VoxelApp final : public ws::ui::App {
         settings_.render_distance / static_cast<float>(voxel::kChunkSizeX)));
     config.keep_radius = config.view_radius + 2;
     streamer_.set_config(config);
+    chunk_saver_ = std::make_unique<voxel::persistence::ChunkSaveService>(
+        persistence_files_, identity);
     world_loaded_ = true;
     streamer_enabled_ = true;
     awaiting_production_spawn_ = true;
@@ -561,13 +592,15 @@ class VoxelApp final : public ws::ui::App {
   }
 
   // --- the state -----------------------------------------------------------------
-  // Declaration order is teardown order's contract: streamer and renderer
-  // join their handles before the shared pool and persistence seam are destroyed.
+  // Declaration order is teardown order's contract: the explicit destructor
+  // stops admission, drains saves, then streamer/renderer join their handles
+  // before the shared pool and persistence seam are destroyed.
   ws::settings::StdFileSystem persistence_files_{};
   ws::jobs::JobSystem jobs_{};
   voxel::session::Session session_{};
   voxel::VoxelRenderer voxel_renderer_;
   voxel::ChunkStreamer streamer_;
+  std::unique_ptr<voxel::persistence::ChunkSaveService> chunk_saver_;
   voxel::settings_menu::Settings settings_{};
   voxel::game::StateMachine state_{};
   voxel::input::Mapper input_{};

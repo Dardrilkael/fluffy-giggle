@@ -92,9 +92,9 @@ fill. The halo keeps biome slopes, feature supports and cross-chunk geometry
 independent of artificial sampler-region edges. Chunks can stream across
 signed coordinates and beyond the old 256×256 preview footprint. Out-of-plan
 addresses are rejected before submission. Generated chunks carry generator
-version 2 and content version 1; Phase 3 will define persistence migration
-policy. The T2.7 acceptance suite reproduces one signed 5×5 area across 20
-seeded request orders at each of 1, 2, 4 and default worker counts, including
+version 2 and content version 1; persistence requires that exact identity and
+has no implicit migration (T3.3). The T2.7 acceptance suite reproduces one
+signed 5×5 area across 20 seeded request orders at each of 1, 2, 4 and default worker counts, including
 cold/pre-warmed and copied samplers, cancellation/retry and eviction/reload.
 
 **Generate Optional PNG Preview** independently exports the centered 256×256
@@ -261,9 +261,12 @@ src/chunk_streamer.hpp/.cpp / chunk_source.hpp
                       World, and adoption statistics distinguish both origins.
 src/persistence/chunk_codec.* / region_store.* / saved_chunk_source.*
                       app-owned VXCH chunks, atomic sparse VXRG regions and
-                      saved-first acquisition over the settings FileSystem;
-                      normal Play reads saves on workers, while automatic
-                      asynchronous saving remains T3.4.
+                      saved-first acquisition over the settings FileSystem.
+src/persistence/chunk_saver.*
+                      bounded immutable snapshots and exact-revision completion
+                      on the owner; one dedicated worker performs five-second
+                      autosave, pause drain, orderly-exit flush and recovery
+                      marker ordering without disk I/O in the frame loop.
 src/production_terrain.hpp/.cpp
                       pure sampled-halo generation, six ordered passes and
                       deterministic feature-site inspection.
@@ -334,20 +337,26 @@ production-plan task that changes ownership or behavior edits this list
   remained stationary; its stationary frame-time/memory plateau is not moving
   streaming acceptance, and its 18 frames over 50 ms do not meet a no-hitch
   claim.
-- T3.1–T3.3 provide app-owned VXCH v1 chunk encoding, VXRG v1 sparse
-  32x32-chunk regions and saved-first streaming, with stable contracts in
-  `libs/world/FORMAT.md`. Normal Play reads compatible records from
-  `saves/seed-<seed>/regions` inside existing bounded streamer jobs; only a
-  genuine miss generates. Corrupt, unsupported, incompatible and I/O-failed
-  records remain errors rather than silently regenerating or overwriting data.
-  Region updates validate old records, preserve untouched VXCH bytes and
-  atomically replace complete files. Every real edit advances an app-owned
-  revision, and successful writes clear only their exact snapshot; generated
-  and loaded terrain starts save-clean. The synchronous save primitive is not
-  yet scheduled by Play: bounded asynchronous autosave/pause/exit, directory
-  preparation and recovery ordering remain T3.4. Editing blocks and quitting
-  still loses new edits, and inventory/player state is not saved; only the
-  optional terrain PNG + metadata export exists outside these components.
+- T3.1–T3.4 provide app-owned VXCH v1 chunk encoding, VXRG v1 sparse
+  32x32-chunk regions, saved-first streaming and bounded asynchronous saves,
+  with stable wire contracts in `libs/world/FORMAT.md`. Normal Play reads
+  compatible records from `saves/seed-<seed>/regions` inside existing bounded
+  streamer jobs; only a genuine miss generates. Corrupt, unsupported,
+  incompatible and I/O-failed records remain errors rather than silently
+  regenerating or overwriting data. Region updates validate old records,
+  preserve untouched VXCH bytes and atomically replace complete files. Every
+  real edit advances an app-owned revision, and successful writes clear only
+  their exact snapshot; generated and loaded terrain starts save-clean.
+  `ChunkSaveService` snapshots at most eight chunks per batch on the owner and
+  integrates at most two outcomes per normal update. One dedicated disk worker
+  performs all region, session, directory and recovery I/O: autosave runs every
+  five seconds, pause requests a nonblocking drain, and orderly exit flushes
+  remaining edits. Recovery content is written before its marker, regions and
+  the minimal identity-only session commit before cleanup; failures preserve
+  old saves and keep unsaved revisions dirty. Live corruption quarantine is
+  still T3.5. Player pose, inventory/tool wear, health, game time, full session
+  migrations and world management remain T3.6/T3.7. Native edit/quit/relaunch,
+  forced-process interruption and one-hour save acceptance have not been run.
 - No lighting beyond one fixed directional light + ambient:
   `BlockDef::emitted_light` is declared but unused; there is no
   day/night cycle, fog or clouds (plan Phase 5).

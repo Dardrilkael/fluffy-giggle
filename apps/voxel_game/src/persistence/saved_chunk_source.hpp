@@ -28,7 +28,9 @@ enum class ChunkSourceError : std::int32_t {
 
 // The default root is relative to the process working directory, matching the
 // existing preview files. World management/path selection arrives in T3.7.
+[[nodiscard]] std::string world_root(std::uint32_t seed);
 [[nodiscard]] std::string world_region_root(std::uint32_t seed);
+[[nodiscard]] std::string world_session_path(std::uint32_t seed);
 
 // A successful durable write advances saved_revision to the snapshot revision.
 // Only an unchanged edit_revision loses kSave; a newer edit remains dirty.
@@ -49,9 +51,12 @@ class SavedChunkSource {
       ws::world::ChunkCoord coord) const;
 
   // Save-clean chunks are a no-op. This synchronous primitive is intended for
-  // tests and for T3.4's disk worker; callers must not invoke it on the frame
-  // thread. The caller retains the chunk and all owner-thread mutation rules.
+  // focused tests; callers must not invoke it on the frame thread.
   [[nodiscard]] ws::core::Status save_chunk(Chunk& chunk);
+
+  // T3.4's disk-worker primitive. The immutable owner-thread snapshot is never
+  // revision-acknowledged here; completion returns to the owner thread instead.
+  [[nodiscard]] ws::core::Status save_snapshot(const Chunk& chunk);
 
   [[nodiscard]] const WorldIdentity& identity() const noexcept {
     return identity_;

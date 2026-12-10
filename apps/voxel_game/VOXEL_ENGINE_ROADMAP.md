@@ -215,21 +215,32 @@ Y space is headroom for later construction and content.
   Play reads compatible saved chunks on streamer workers and generates only on
   a genuine miss. Every real edit advances an app-owned revision; successful
   saves acknowledge exactly their snapshot, never a newer edit.
-- [ ] Bounded asynchronous disk I/O, autosave/pause/exit and recovery ordering
-  (T3.4); `SavedChunkSource::save_chunk` is currently a synchronous primitive.
+- [x] Bounded asynchronous disk I/O, five-second autosave, nonblocking pause
+  drain and blocking orderly-exit flush (T3.4). A dedicated one-thread
+  `ws::jobs::JobSystem` owns all region/session/recovery I/O; the owner takes
+  at most eight immutable chunk snapshots per batch and integrates at most two
+  completions per normal update. Exact revision acknowledgement, lifecycle
+  restoration, retry/backpressure and content -> region/session -> recovery
+  cleanup ordering are covered by fake-filesystem failure tests.
+  `SavedChunkSource::save_chunk` remains the synchronous focused-test primitive;
+  the worker uses its const `save_snapshot` counterpart.
 - [ ] Recover from truncated, corrupt or unknown-version chunks in live saves
   (T3.5); the codec and region store reject those records before allocation.
 - [x] Never serialize GPU meshes, rebuildable lighting or owner-thread state.
 
 The stable VXCH/VXRG wire contract is `libs/world/FORMAT.md`; its
 block/biome-aware implementation remains app-owned in
-`src/persistence/chunk_codec.*`, `src/persistence/region_store.*` and
-`src/persistence/saved_chunk_source.*`. Normal Play now reads existing regions
-from the selected seed's root before generating. Generator/content versions
-must match 2/1; incompatible data is rejected without an implicit migration or
-overwrite. Focused fake-filesystem tests cover saved hits/misses, revision-safe
-writes and failure preservation, but automatic saving is not connected yet, so
-editing and quitting still loses edits.
+`src/persistence/chunk_codec.*`, `src/persistence/region_store.*`,
+`src/persistence/saved_chunk_source.*` and `src/persistence/chunk_saver.*`.
+Normal Play reads existing regions from the selected seed's root before
+generating and now schedules bounded asynchronous saves. Generator/content
+versions must match 2/1; incompatible data is rejected without an implicit
+migration or overwrite. Focused fake-filesystem tests cover saved hits/misses,
+revision-safe writes, owner edits during I/O, stale completions, independent
+budgets, cancellation, pause/exit and every recovery commit/cleanup failure.
+The minimal session stores world identity only: player pose, inventory, health
+and time remain T3.6, corruption quarantine is T3.5, and the native
+edit/quit/relaunch, interrupted-save and one-hour acceptance gates remain open.
 
 ### 7 — lighting and fluids
 

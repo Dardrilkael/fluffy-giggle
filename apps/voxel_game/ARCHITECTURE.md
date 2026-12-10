@@ -315,7 +315,7 @@ Loading a healthy slot remains possible when a different record is corrupt, but
 saving refuses to overwrite any region containing an invalid old record. This
 keeps corruption evidence intact rather than silently regenerating it. Live
 quarantine and regeneration belong to T3.5. T3.3 owns saved-first adoption and
-compatibility rejection; T3.4 owns bounded asynchronous saves.
+compatibility rejection; T3.4 connects bounded asynchronous saves below.
 
 ## Saved-first acquisition and edit revisions (T3.3)
 
@@ -348,13 +348,70 @@ still equals the snapshot. A newer edit or a failed write leaves the chunk
 unsaved and eviction-protected. Neither counter is serialized; a freshly loaded
 clean chunk establishes a new zero-based in-memory baseline.
 
-The save primitive is deliberately synchronous for focused fake-filesystem
-tests and reuse by T3.4's disk worker. Normal Play does not schedule it yet.
-Immutable owner-thread snapshots, a dedicated single-writer job group,
-independently bounded queues, real save-directory preparation,
-autosave/pause/exit and recovery-marker ordering all remain T3.4. Consequently
-this task adds durable reads and revision-safe saving semantics, not the phase's
-edit/quit/relaunch feature or interrupted-save acceptance.
+The synchronous `save_chunk` primitive remains for focused fake-filesystem
+tests and exact-revision coverage. T3.4's disk worker uses the const
+`save_snapshot` primitive, which validates identity and writes an immutable
+chunk without acknowledging owner state. T3.3 established the revision and
+saved-first contracts; T3.4 below connects them to normal Play.
+
+## Bounded asynchronous saves and recovery ordering (T3.4)
+
+`persistence/chunk_saver.*` owns a dedicated one-thread `ws::jobs::JobSystem`.
+`JobOptions::group` is only a cancellation/wait tag, so disk isolation comes
+from this separate pool, not a group label. All `FileSystem`, directory
+creation and `ws::platform::Autosave` operations execute in jobs on that
+worker. The frame/owner thread only copies immutable snapshots, submits and
+collects jobs, integrates owned results and mutates `World`.
+
+Normal Play saves every five seconds while dirty work exists, requests a full
+nonblocking drain on entry to `Paused`, and performs a blocking `flush()` on
+orderly shutdown. Shutdown first disables streamer admission, clears and joins
+its work, then drains the saver; no generation or eviction can race the final
+owner-thread pass. The saver updates after gameplay/state dispatch so edits
+from the current frame are included. Save failures are logged non-fatally;
+legacy/import generation-only modes remain unchanged.
+
+A batch owns at most eight immutable chunk snapshots by default. One batch is
+outstanding at a time, and a separate default budget integrates at most two
+completed chunk outcomes per normal update. Further dirty chunks and completed
+outcomes carry into later updates, so admission and owner work are independently
+bounded. The snapshot records the exact app-owned `edit_revision`; a successful
+completion calls `complete_chunk_save` only for that revision. An edit made
+while disk I/O is blocked remains `kSave`-dirty, and stale/missing/newer-baseline
+completions cannot clear it.
+
+Where the generic transition table permits, snapshot admission moves
+`kDirty`/`kReadyToUpload` to `kSaving`; completion restores `kDirty` when mesh
+work remains, otherwise `kResident`. A meshing chunk keeps its meshing lifecycle
+while its immutable copy is saved, and `kSave` continues to prevent eviction.
+Failures re-mark `kSave` and retain the old saved revision. Ordinary updates do
+not immediately spin retrying a failed disk; an explicit flush authorizes an
+orderly retry, while periodic retry waits for a later autosave interval.
+
+The minimal `saves/seed-<seed>/session.json` currently contains only format
+version 1, seed, generator version and content version. Its commit sequence is:
+
+```text
+ensure world and region directories
+-> write recovery content, then its marker
+-> atomically commit each chunk snapshot
+-> atomically commit session.json only if the whole batch committed
+-> owner integrates exact-revision outcomes
+-> after all dirty work drains, remove marker then recovery content
+```
+
+A partial region batch never advances the session commit, although successful
+individual chunks may still be acknowledged. Failed writes preserve the old
+region/session files and leave unsaved revisions dirty. A session-only retry
+does not rewrite clean regions. Cancellation conservatively leaves chunks dirty
+and retains recovery data; it never calls recovery cleanup. Cleanup failure is
+reported and the recoverable pair is not falsely discarded.
+
+Player pose, inventory/tool wear, health, game time, full session migrations,
+world management and live corruption quarantine remain T3.5-T3.7. The phase's
+native edit/quit/relaunch, forced-process interruption and one-hour frame-spike
+acceptance runs have not been performed; focused deterministic tests do not
+replace those gates.
 
 ## RGBA terrain import
 

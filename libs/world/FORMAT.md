@@ -204,9 +204,10 @@ does not prevent reading a healthy one. A save validates **all** old records
 and refuses the whole update if any is corrupt, truncated, of unsupported
 version or attached to the wrong coordinates. It never overwrites that evidence
 with generated terrain. T3.3 connects saved-first reads to normal Play's worker
-jobs; only a genuine missing record permits generation. Live
-quarantine/regeneration remains T3.5, and asynchronous bounded writes remain
-T3.4.
+jobs; only a genuine missing record permits generation. T3.4 writes immutable
+chunk snapshots through a dedicated single disk worker and preserves the same
+VXCH/VXRG bytes and atomic replacement contract. Live quarantine/regeneration
+remains T3.5.
 
 ## Compatibility policy
 

@@ -1,0 +1,154 @@
+// T3.4: immutable owner-thread snapshots, one dedicated disk worker and
+// recovery-marker commit ordering. No FileSystem or Autosave call runs in the
+// frame loop; World mutation and revision acknowledgement return here.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <ws/jobs/job_system.hpp>
+#include <ws/platform/autosave.hpp>
+
+#include "persistence/saved_chunk_source.hpp"
+
+namespace voxel::persistence {
+
+class ChunkSaveService {
+ public:
+  struct Config {
+    // Zero disables periodic saves; request_flush/flush still save explicitly.
+    float autosave_seconds = 5.0f;
+    // One submitted batch owns at most this many immutable chunk copies.
+    std::size_t max_queued_snapshots = 8;
+    // Independent owner-integration budget, including failed/stale completions.
+    std::size_t max_completions_per_update = 2;
+    // Production defaults to ws::platform::ensure_directory. Tests inject a
+    // lexical/fake-directory operation and a deterministic recovery clock.
+    ws::platform::Autosave::DirEnsurer ensure_directory{};
+    ws::platform::Autosave::Clock recovery_clock{};
+  };
+
+  struct Stats {
+    std::size_t queued_snapshots = 0;
+    std::size_t completed_results = 0;
+    std::uint64_t batches = 0;
+    std::uint64_t saved_chunks = 0;
+    std::uint64_t failed_chunks = 0;
+    std::uint64_t stale_completions = 0;
+    std::uint64_t session_commits = 0;
+    std::uint64_t recovery_finishes = 0;
+    bool batch_active = false;
+    bool retry_waiting = false;
+  };
+
+  ChunkSaveService(ws::settings::FileSystem& files, WorldIdentity identity,
+                   Config config = {});
+  ~ChunkSaveService();
+
+  ChunkSaveService(const ChunkSaveService&) = delete;
+  ChunkSaveService& operator=(const ChunkSaveService&) = delete;
+
+  // One nonblocking owner-thread pass. elapsed_seconds uses the real frame
+  // clock, not the simulation's clamped physics step.
+  void update(World& world, float elapsed_seconds);
+  // Pause and other explicit save points request a full drain over later
+  // updates without blocking the frame.
+  void request_flush();
+  // Orderly exit: wait for the dedicated worker, save every remaining dirty
+  // chunk, commit the session and finish recovery. The first failure is
+  // returned; old saves and unsaved revisions remain intact for a later retry.
+  [[nodiscard]] ws::core::Status flush(World& world);
+
+  // Cancellation is tested separately from an orderly flush. join never submits
+  // replacement work and restores any kSaving lifecycle it can still reach.
+  void cancel() noexcept;
+  void join(World& world);
+
+  [[nodiscard]] Stats stats() const noexcept;
+  [[nodiscard]] std::optional<ws::core::Error> take_error();
+  [[nodiscard]] unsigned disk_thread_count() const noexcept {
+    return jobs_.thread_count();
+  }
+
+ private:
+  struct Snapshot {
+    ws::world::ChunkCoord coord{};
+    std::uint64_t revision = 0;
+    Chunk chunk;
+  };
+  struct Batch {
+    std::vector<Snapshot> snapshots;
+    std::string session_bytes;
+  };
+  struct ChunkOutcome {
+    ws::world::ChunkCoord coord{};
+    std::uint64_t revision = 0;
+    std::optional<ws::core::Error> error;
+  };
+  struct BatchResult {
+    std::vector<ChunkOutcome> chunks;
+    bool session_committed = false;
+    std::optional<ws::core::Error> session_error;
+  };
+  struct Completion {
+    ws::world::ChunkCoord coord{};
+    std::uint64_t revision = 0;
+    std::optional<ws::core::Error> error;
+  };
+
+  [[nodiscard]] ws::core::Result<BatchResult> run_batch(
+      const Batch& batch, const ws::jobs::CancelToken& cancel);
+  [[nodiscard]] ws::core::Result<int> run_finish(
+      const ws::jobs::CancelToken& cancel);
+  [[nodiscard]] ws::platform::Autosave recovery() const;
+
+  void collect_batch();
+  void collect_finish();
+  void integrate(World& world, std::size_t max_completions);
+  void finish_session_result();
+  void submit_batch(World& world, std::size_t max_snapshots);
+  void submit_finish();
+  void restore_lifecycle(Chunk& chunk) const noexcept;
+  void note_error(const ws::core::Error& error);
+  [[nodiscard]] bool has_unsaved(const World& world) const;
+  [[nodiscard]] bool idle() const noexcept;
+  [[nodiscard]] ws::core::Status first_error() const;
+
+  ws::settings::FileSystem& files_;
+  WorldIdentity identity_{};
+  Config config_{};
+  SavedChunkSource source_;
+  std::string session_path_;
+  std::string recovery_root_;
+  std::string session_bytes_;
+  ws::jobs::JobSystem jobs_{1};
+
+  ws::jobs::JobHandle<BatchResult> batch_job_{};
+  ws::jobs::JobHandle<int> finish_job_{};
+  std::size_t queued_snapshots_ = 0;
+  std::vector<Completion> active_{};
+  std::deque<Completion> completed_{};
+  bool session_result_ready_ = false;
+  bool session_succeeded_ = false;
+  std::optional<ws::core::Error> session_error_{};
+
+  float elapsed_seconds_ = 0.0f;
+  bool flush_requested_ = false;
+  bool cycle_active_ = false;
+  bool session_needs_commit_ = false;
+  bool retry_waiting_ = false;
+  std::optional<ws::core::Error> last_error_{};
+
+  std::uint64_t batches_ = 0;
+  std::uint64_t saved_chunks_ = 0;
+  std::uint64_t failed_chunks_ = 0;
+  std::uint64_t stale_completions_ = 0;
+  std::uint64_t session_commits_ = 0;
+  std::uint64_t recovery_finishes_ = 0;
+};
+
+}  // namespace voxel::persistence
