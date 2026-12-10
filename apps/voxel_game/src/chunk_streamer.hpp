@@ -13,7 +13,7 @@
 #include <ws/world/chunk_directory.hpp>
 #include <ws/world/chunk_lifecycle.hpp>
 
-#include "world.hpp"
+#include "chunk_source.hpp"
 
 namespace voxel {
 
@@ -31,8 +31,8 @@ class ChunkStreamer {
     std::size_t max_in_flight = 16;
   };
 
-  using Generator = std::function<ws::core::Result<Chunk>(
-      ws::world::ChunkCoord, const ws::jobs::CancelToken&)>;
+  using Generator = ChunkGenerator;
+  using Source = ChunkLoader;
   // Called immediately before World::unload_chunk. The renderer uses this to
   // cancel/forget meshing and destroy every GPU mesh for the address.
   using UnloadCallback = std::function<void(int, int)>;
@@ -44,6 +44,8 @@ class ChunkStreamer {
     std::size_t unsaved_outside = 0;
     std::uint64_t requests = 0;
     std::uint64_t completions = 0;
+    std::uint64_t saved_loads = 0;
+    std::uint64_t generated_chunks = 0;
     std::uint64_t cancellations = 0;
     std::uint64_t failures = 0;
     std::uint64_t discards = 0;
@@ -62,6 +64,9 @@ class ChunkStreamer {
   // world can admit jobs. World contents are deliberately left to the caller.
   void reset_generator(Generator generator,
                        AdmissionPredicate admission = {});
+  // Saved-first sources use the same bounded requests, cancellation and owner
+  // integration as generation-only streaming. Source I/O runs inside the job.
+  void reset_source(Source source, AdmissionPredicate admission = {});
   void set_unload_callback(UnloadCallback on_unload) {
     on_unload_ = std::move(on_unload);
   }
@@ -83,7 +88,7 @@ class ChunkStreamer {
  private:
   struct Request {
     ws::world::ChunkLifecycle lifecycle = ws::world::ChunkLifecycle::kAbsent;
-    ws::jobs::JobHandle<Chunk> job{};
+    ws::jobs::JobHandle<ChunkLoad> job{};
   };
   using RequestBook = std::map<ws::world::ChunkCoord, Request,
                                ws::world::ChunkAddressLess>;
@@ -96,13 +101,15 @@ class ChunkStreamer {
   void evict(World& world, ws::world::ChunkCoord focus);
 
   ws::jobs::JobSystem& jobs_;
-  Generator generator_;
+  Source source_;
   AdmissionPredicate admission_;
   Config config_{};
   UnloadCallback on_unload_;
   RequestBook requests_;
   std::uint64_t requests_submitted_ = 0;
   std::uint64_t completions_ = 0;
+  std::uint64_t saved_loads_ = 0;
+  std::uint64_t generated_chunks_ = 0;
   std::uint64_t cancellations_ = 0;
   std::uint64_t failures_ = 0;
   std::uint64_t discards_ = 0;

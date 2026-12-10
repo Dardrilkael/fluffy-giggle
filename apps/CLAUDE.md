@@ -355,10 +355,16 @@ first-appearance palettes/bit-packed indices and measured-wins-only RLE preserve
 blocks plus biome/feature metadata without native owner state, meshes or
 lighting. Region saves use only `ws::settings::FileSystem`, validate every old
 record, copy untouched VXCH bytes and atomically replace the complete file;
-failed writes preserve the previous valid region. Saved-first streaming,
-migration, bounded asynchronous disk I/O and live quarantine are later Phase 3
-tasks. Neither persistence component is called by normal Play; quitting still
-loses player edits.
+failed writes preserve the previous valid region. T3.3's
+`persistence/saved_chunk_source.*` connects saved-first reads to normal Play's
+existing bounded streamer jobs under `saves/seed-<seed>/regions`; only a genuine
+miss generates, and corrupt/incompatible saves are never silently overwritten.
+Generator/content versions must match 2/1; there is no implicit migration.
+App-owned edit/saved revisions survive generic dirty-flag coalescing and prevent
+a stale successful save from clearing a newer edit. Generated and loaded chunks
+are save-clean. Bounded asynchronous autosave/pause/exit, directory preparation
+and live quarantine remain T3.4/T3.5; normal Play does not yet invoke the
+synchronous save primitive, so quitting still loses player edits.
 
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the

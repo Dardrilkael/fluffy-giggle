@@ -258,9 +258,8 @@ visual seam inspection remain open.
 `persistence/chunk_codec.*` owns the CPU-only translation between a `Chunk`
 and a versioned byte string. `libs/world/FORMAT.md` is the stable wire contract,
 but `ws::world` remains generic and header-only: block/biome meanings and all
-file I/O stay in the app. T3.2 supplies region containers below; no live
-streamer or save path calls either component yet, and T3.3 owns
-adoption/migration policy.
+file I/O stay in the app. T3.2 supplies region containers below, and T3.3
+supplies saved-first worker acquisition and the edited-only revision policy.
 
 The fixed 56-byte VXCH v1 header explicitly encodes little-endian magic,
 format/header versions, encoding, signed chunk coordinates, generator/content
@@ -316,9 +315,46 @@ Loading a healthy slot remains possible when a different record is corrupt, but
 saving refuses to overwrite any region containing an invalid old record. This
 keeps corruption evidence intact rather than silently regenerating it. Live
 quarantine and regeneration belong to T3.5. T3.3 owns saved-first adoption and
-version migration; T3.4 owns bounded asynchronous saves. Normal Play does not
-call `RegionStore`, so this is a tested persistence boundary, not yet an
-edit/quit/relaunch feature.
+compatibility rejection; T3.4 owns bounded asynchronous saves.
+
+## Saved-first acquisition and edit revisions (T3.3)
+
+`chunk_source.hpp` gives the streamer an origin-aware `ChunkLoad` result without
+coupling its scheduling to persistence. Existing generation-only callers still
+use `reset_generator`; normal production Play installs `SavedChunkSource`
+through `reset_source`. Requests, cancellation, bounded integration and late
+result rejection are otherwise unchanged. A loaded record and a generated chunk
+both arrive as owned worker results, adopt only on the owner thread, owe mesh
+work and remain save-clean. Streamer statistics count saved and generated
+adoptions separately.
+
+Normal Play selects `saves/seed-<seed>/regions` relative to the process working
+directory and constructs a `WorldIdentity` from the selected seed plus generator
+2/content 1. `SavedChunkSource` reads the saved chunk inside the streamer job,
+never synchronously in the frame loop. Only `RegionError::not_found` invokes the
+production generator. Corruption, truncation, unsupported data, version mismatch
+and I/O failure propagate as errors and cannot silently regenerate or overwrite
+the save. Both VXCH version fields must match the active identity; there is no
+implicit migration and no previous production persistence release to migrate.
+
+The generic `ChunkState::revision` coalesces repeated marks of an already-dirty
+flag, so it cannot acknowledge an exact save snapshot. App-owned
+`Chunk::edit_revision` therefore advances after every actual `World::set_block`
+cell change, including another edit while `kSave` is already set.
+`SavedChunkSource::save_chunk` skips save-clean chunks, synchronously writes a
+dirty chunk and calls `complete_chunk_save(snapshot_revision)`. That advances
+`saved_revision` monotonically and clears `kSave` only when `edit_revision`
+still equals the snapshot. A newer edit or a failed write leaves the chunk
+unsaved and eviction-protected. Neither counter is serialized; a freshly loaded
+clean chunk establishes a new zero-based in-memory baseline.
+
+The save primitive is deliberately synchronous for focused fake-filesystem
+tests and reuse by T3.4's disk worker. Normal Play does not schedule it yet.
+Immutable owner-thread snapshots, a dedicated single-writer job group,
+independently bounded queues, real save-directory preparation,
+autosave/pause/exit and recovery-marker ordering all remain T3.4. Consequently
+this task adds durable reads and revision-safe saving semantics, not the phase's
+edit/quit/relaunch feature or interrupted-save acceptance.
 
 ## RGBA terrain import
 

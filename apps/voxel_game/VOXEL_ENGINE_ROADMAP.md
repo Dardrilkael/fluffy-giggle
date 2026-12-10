@@ -211,17 +211,25 @@ Y space is headroom for later construction and content.
   regions hold 32x32 chunks behind a checksummed directory. Saves validate the
   old records, retain untouched VXCH bytes and use the settings FileSystem's
   atomic replacement; failures leave the previous valid region intact.
-- [ ] Bounded asynchronous disk I/O with dirty-revision tracking (T3.3–T3.4).
+- [x] Saved-first acquisition and edited-only revision tracking (T3.3): normal
+  Play reads compatible saved chunks on streamer workers and generates only on
+  a genuine miss. Every real edit advances an app-owned revision; successful
+  saves acknowledge exactly their snapshot, never a newer edit.
+- [ ] Bounded asynchronous disk I/O, autosave/pause/exit and recovery ordering
+  (T3.4); `SavedChunkSource::save_chunk` is currently a synchronous primitive.
 - [ ] Recover from truncated, corrupt or unknown-version chunks in live saves
   (T3.5); the codec and region store reject those records before allocation.
 - [x] Never serialize GPU meshes, rebuildable lighting or owner-thread state.
 
 The stable VXCH/VXRG wire contract is `libs/world/FORMAT.md`; its
 block/biome-aware implementation remains app-owned in
-`src/persistence/chunk_codec.*` and `src/persistence/region_store.*`. Region
-round trips and failure recovery are tested through a fake filesystem, but no
-live save/load path is connected until the streaming tasks land. Editing and
-quitting still loses edits.
+`src/persistence/chunk_codec.*`, `src/persistence/region_store.*` and
+`src/persistence/saved_chunk_source.*`. Normal Play now reads existing regions
+from the selected seed's root before generating. Generator/content versions
+must match 2/1; incompatible data is rejected without an implicit migration or
+overwrite. Focused fake-filesystem tests cover saved hits/misses, revision-safe
+writes and failure preservation, but automatic saving is not connected yet, so
+editing and quitting still loses edits.
 
 ### 7 — lighting and fluids
 

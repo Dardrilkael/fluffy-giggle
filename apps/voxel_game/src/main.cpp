@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <optional>
 
 #include <ws/core/log.hpp>
@@ -46,6 +47,7 @@
 #include "hud.hpp"
 #include "input_mapper.hpp"
 #include "perf.hpp"
+#include "persistence/saved_chunk_source.hpp"
 #include "production_spawn.hpp"
 #include "production_terrain.hpp"
 #include "renderer.hpp"
@@ -380,11 +382,24 @@ class VoxelApp final : public ws::ui::App {
     }
     production_spawn_ = loader_.production_spawn();
     const voxel::ProductionTerrainGenerator generator{sampler};
-    // Join the old jobs and discard its GPU meshes before resetting its cells.
-    streamer_.reset_generator(
-        [generator](ws::world::ChunkCoord address,
-                    const ws::jobs::CancelToken& cancel) {
-          return generator.generate(address, cancel);
+    const voxel::persistence::WorldIdentity identity{
+        loader_.seed(), voxel::terrain_world_profile::kGeneratorVersion,
+        voxel::terrain_world_profile::kContentVersion};
+    auto source = std::make_shared<voxel::persistence::SavedChunkSource>(
+        persistence_files_,
+        voxel::persistence::world_region_root(loader_.seed()), identity);
+    // Reads join the same bounded worker jobs as generation. Only a genuine
+    // missing record generates; an incompatible/corrupt save remains a failure.
+    streamer_.reset_source(
+        [source = std::move(source), generator](
+            ws::world::ChunkCoord address,
+            const ws::jobs::CancelToken& cancel) {
+          return source->load_or_generate(
+              address, cancel,
+              [generator](ws::world::ChunkCoord requested,
+                          const ws::jobs::CancelToken& token) {
+                return generator.generate(requested, token);
+              });
         },
         voxel::production_plan_contains);
     voxel_renderer_.destroy_all();
@@ -547,7 +562,8 @@ class VoxelApp final : public ws::ui::App {
 
   // --- the state -----------------------------------------------------------------
   // Declaration order is teardown order's contract: streamer and renderer
-  // join their handles before the shared pool is destroyed.
+  // join their handles before the shared pool and persistence seam are destroyed.
+  ws::settings::StdFileSystem persistence_files_{};
   ws::jobs::JobSystem jobs_{};
   voxel::session::Session session_{};
   voxel::VoxelRenderer voxel_renderer_;

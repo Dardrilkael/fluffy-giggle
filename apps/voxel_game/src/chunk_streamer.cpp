@@ -25,17 +25,37 @@ using ws::world::ChunkLifecycle;
 ChunkStreamer::ChunkStreamer(ws::jobs::JobSystem& jobs, Generator generator,
                              Config config, UnloadCallback on_unload)
     : jobs_(jobs),
-      generator_(std::move(generator)),
       on_unload_(std::move(on_unload)) {
   set_config(config);
+  reset_generator(std::move(generator));
 }
 
 ChunkStreamer::~ChunkStreamer() { clear(); }
 
 void ChunkStreamer::reset_generator(Generator generator,
                                     AdmissionPredicate admission) {
+  if (!generator) {
+    reset_source({}, std::move(admission));
+    return;
+  }
+  reset_source(
+      [generator = std::move(generator)](
+          ChunkCoord address, const ws::jobs::CancelToken& cancel)
+          -> ws::core::Result<ChunkLoad> {
+        auto generated = generator(address, cancel);
+        if (!generated) {
+          return ws::core::unexpected<ws::core::Error>(
+              std::move(generated.error()));
+        }
+        return ChunkLoad{std::move(*generated), ChunkOrigin::generated};
+      },
+      std::move(admission));
+}
+
+void ChunkStreamer::reset_source(Source source,
+                                 AdmissionPredicate admission) {
   clear();
-  generator_ = std::move(generator);
+  source_ = std::move(source);
   admission_ = std::move(admission);
 }
 
@@ -98,7 +118,7 @@ void ChunkStreamer::integrate_completed(World& world, ChunkCoord focus) {
     }
 
     Chunk& destination = world.load_chunk(address.x, address.z);
-    destination = std::move(*generated);
+    destination = std::move(generated->chunk);
     destination.coord = address;
     destination.state.lifecycle = ChunkLifecycle::kGenerating;
     (void)ws::world::transition(destination.state.lifecycle,
@@ -107,11 +127,16 @@ void ChunkStreamer::integrate_completed(World& world, ChunkCoord focus) {
     (void)ws::world::transition(destination.state.lifecycle,
                                 ChunkLifecycle::kDirty);
     ++completions_;
+    if (generated->origin == ChunkOrigin::saved) {
+      ++saved_loads_;
+    } else {
+      ++generated_chunks_;
+    }
   }
 }
 
 void ChunkStreamer::admit(World& world, ChunkCoord focus) {
-  if (!generator_ || config_.max_requests_per_update == 0) return;
+  if (!source_ || config_.max_requests_per_update == 0) return;
   struct Candidate {
     ChunkCoord address;
     int distance;
@@ -148,10 +173,10 @@ void ChunkStreamer::admit(World& world, ChunkCoord focus) {
     (void)ws::world::transition(request.lifecycle, ChunkLifecycle::kRequested);
     (void)ws::world::transition(request.lifecycle, ChunkLifecycle::kGenerating);
     const ChunkCoord address = candidate.address;
-    const Generator generator = generator_;
-    request.job = jobs_.submit<Chunk>(
-        [generator, address](ws::jobs::JobContext& context) {
-          return generator(address, context.token());
+    const Source source = source_;
+    request.job = jobs_.submit<ChunkLoad>(
+        [source, address](ws::jobs::JobContext& context) {
+          return source(address, context.token());
         }, priority_for(candidate.distance));
     ++admitted;
     ++requests_submitted_;
@@ -227,6 +252,8 @@ ChunkStreamer::Stats ChunkStreamer::stats() const noexcept {
   stats.unsaved_outside = unsaved_outside_;
   stats.requests = requests_submitted_;
   stats.completions = completions_;
+  stats.saved_loads = saved_loads_;
+  stats.generated_chunks = generated_chunks_;
   stats.cancellations = cancellations_;
   stats.failures = failures_;
   stats.discards = discards_;

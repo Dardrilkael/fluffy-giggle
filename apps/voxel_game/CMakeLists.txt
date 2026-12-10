@@ -9,7 +9,8 @@ target_sources(voxel_game PRIVATE
   src/terrain_import.cpp src/terrain_world_io.cpp src/production_terrain.cpp
   src/production_spawn.cpp src/gameplay_session.cpp src/screens.cpp
   src/menus.cpp src/hud.cpp src/world_loader.cpp src/audio_bridge.cpp
-  src/persistence/chunk_codec.cpp src/persistence/region_store.cpp)
+  src/persistence/chunk_codec.cpp src/persistence/region_store.cpp
+  src/persistence/saved_chunk_source.cpp)
 target_link_libraries(voxel_game PRIVATE Threads::Threads)
 target_include_directories(voxel_game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -167,6 +168,21 @@ if(TARGET test_voxel_region_store)
   target_include_directories(test_voxel_region_store PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
+endif()
+
+# T3.3: saved-first acquisition and edited-only, revision-safe persistence.
+ws_add_test(voxel_saved_source
+  SOURCES src/world.cpp src/chunk_streamer.cpp
+          src/persistence/chunk_codec.cpp src/persistence/region_store.cpp
+          src/persistence/saved_chunk_source.cpp
+          tests/test_saved_chunk_source.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::settings)
+if(TARGET test_voxel_saved_source)
+  target_include_directories(test_voxel_saved_source PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+  target_link_libraries(test_voxel_saved_source PRIVATE Threads::Threads)
 endif()
 
 # Opt-in Release benchmarks; deliberately not CTest tests. The layout bench

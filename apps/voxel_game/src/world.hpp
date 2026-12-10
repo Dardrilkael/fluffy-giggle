@@ -181,6 +181,12 @@ struct Chunk {
   // changes instead of silently regenerating a different world under a save.
   std::uint32_t generator_version = 0;
   std::uint32_t content_version = 0;
+  // Unlike ChunkState::revision, this advances for EVERY actual cell edit,
+  // including one made while kSave is already dirty. Persistence snapshots the
+  // first counter and acknowledges only that exact revision in the second.
+  // Neither value is serialized: a freshly loaded clean chunk starts at zero.
+  std::uint64_t edit_revision = 0;
+  std::uint64_t saved_revision = 0;
   std::vector<Block> blocks;
   // Mesh scheduling is section-granular even though loading/saving owns the
   // whole column. A dirty bit is cleared when its immutable snapshot starts;

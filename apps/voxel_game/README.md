@@ -255,12 +255,15 @@ src/chunk_mesher.hpp  the generalized production greedy mesher; vertical halo ce
 src/world.hpp/.cpp    the sparse voxel data model and 3D detail pass (caves, ore,
                       vegetation), independent chunk generation and a zero-copy
                       VoxelGrid3D view over columns.
-src/chunk_streamer.hpp/.cpp
-                      bounded generation requests/Results and eviction on the
-                      shared ws::jobs pool; only the owner thread mutates World.
-src/persistence/chunk_codec.* / region_store.*
-                      app-owned VXCH chunks and atomic sparse VXRG regions over
-                      the settings FileSystem; not connected to live Play yet.
+src/chunk_streamer.hpp/.cpp / chunk_source.hpp
+                      bounded saved/generated requests/Results and eviction on
+                      the shared ws::jobs pool; only the owner thread mutates
+                      World, and adoption statistics distinguish both origins.
+src/persistence/chunk_codec.* / region_store.* / saved_chunk_source.*
+                      app-owned VXCH chunks, atomic sparse VXRG regions and
+                      saved-first acquisition over the settings FileSystem;
+                      normal Play reads saves on workers, while automatic
+                      asynchronous saving remains T3.4.
 src/production_terrain.hpp/.cpp
                       pure sampled-halo generation, six ordered passes and
                       deterministic feature-site inspection.
@@ -331,15 +334,20 @@ production-plan task that changes ownership or behavior edits this list
   remained stationary; its stationary frame-time/memory plateau is not moving
   streaming acceptance, and its 18 frames over 50 ms do not meet a no-hitch
   claim.
-- T3.1/T3.2 provide tested app-owned VXCH v1 chunk encoding and VXRG v1 sparse
-  32x32-chunk region files, with stable contracts in `libs/world/FORMAT.md`.
-  Region updates go through `ws::settings::FileSystem`, validate old records,
-  preserve untouched VXCH bytes and atomically replace complete files; fake-FS
-  tests cover corruption and interrupted writes. Neither codec nor region store
-  is connected to live gameplay yet: saved-first streaming, migrations and
-  asynchronous saving remain T3.3+. Editing blocks and quitting still loses the
-  edits, and inventory/player state is not saved; only the optional terrain PNG
-  + metadata export exists outside these tested persistence components.
+- T3.1–T3.3 provide app-owned VXCH v1 chunk encoding, VXRG v1 sparse
+  32x32-chunk regions and saved-first streaming, with stable contracts in
+  `libs/world/FORMAT.md`. Normal Play reads compatible records from
+  `saves/seed-<seed>/regions` inside existing bounded streamer jobs; only a
+  genuine miss generates. Corrupt, unsupported, incompatible and I/O-failed
+  records remain errors rather than silently regenerating or overwriting data.
+  Region updates validate old records, preserve untouched VXCH bytes and
+  atomically replace complete files. Every real edit advances an app-owned
+  revision, and successful writes clear only their exact snapshot; generated
+  and loaded terrain starts save-clean. The synchronous save primitive is not
+  yet scheduled by Play: bounded asynchronous autosave/pause/exit, directory
+  preparation and recovery ordering remain T3.4. Editing blocks and quitting
+  still loses new edits, and inventory/player state is not saved; only the
+  optional terrain PNG + metadata export exists outside these components.
 - No lighting beyond one fixed directional light + ambient:
   `BlockDef::emitted_light` is declared but unused; there is no
   day/night cycle, fog or clouds (plan Phase 5).

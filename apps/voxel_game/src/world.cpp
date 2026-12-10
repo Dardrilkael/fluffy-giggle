@@ -386,6 +386,7 @@ bool World::set_block(int x, int y, int z, Block block) {
       cell.section.y * kBlocksPerChunk + block_index(cell.x, cell.y, cell.z))];
   if (slot == block) return false;
   slot = block;
+  ++chunk->edit_revision;
   // An edit while a pass is running leaves that pass in flight; its dirty
   // flag records the rerun. A settled/ready chunk becomes dirty now, and an
   // evictable one must be reclaimed before anybody can drop its cells.

@@ -203,15 +203,19 @@ A load validates the requested embedded chunk, so an unrelated corrupt slot
 does not prevent reading a healthy one. A save validates **all** old records
 and refuses the whole update if any is corrupt, truncated, of unsupported
 version or attached to the wrong coordinates. It never overwrites that evidence
-with generated terrain. Live quarantine/regeneration remains T3.5, saved-first
-streaming and migration remain T3.3, and asynchronous bounded writes remain
-T3.4. T3.2 does not connect region I/O to normal Play.
+with generated terrain. T3.3 connects saved-first reads to normal Play's worker
+jobs; only a genuine missing record permits generation. Live
+quarantine/regeneration remains T3.5, and asynchronous bounded writes remain
+T3.4.
 
 ## Compatibility policy
 
 Generator and content versions identify the producer; they do not make an old
-world automatically compatible with new terrain rules. T3.3 owns explicit
-migration/read-only/rejection policy. A decoder must not silently replace an
-unsupported record with generated terrain or overwrite the original bytes.
-Corruption quarantine and regeneration belong to T3.5, after the region
-container can preserve the previous valid save atomically.
+world automatically compatible with new terrain rules. The app's T3.3 source
+requires both values to match its active world identity and rejects a mismatch
+without writing. No implicit migration exists; a future supported migration
+must be explicit. No previous production persistence release currently requires
+migration. A decoder must not silently replace an unsupported record with
+generated terrain or overwrite the original bytes. Corruption quarantine and
+regeneration belong to T3.5, after the region container can preserve the
+previous valid save atomically.
