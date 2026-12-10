@@ -258,6 +258,9 @@ src/world.hpp/.cpp    the sparse voxel data model and 3D detail pass (caves, ore
 src/chunk_streamer.hpp/.cpp
                       bounded generation requests/Results and eviction on the
                       shared ws::jobs pool; only the owner thread mutates World.
+src/persistence/chunk_codec.* / region_store.*
+                      app-owned VXCH chunks and atomic sparse VXRG regions over
+                      the settings FileSystem; not connected to live Play yet.
 src/production_terrain.hpp/.cpp
                       pure sampled-halo generation, six ordered passes and
                       deterministic feature-site inspection.
@@ -328,12 +331,15 @@ production-plan task that changes ownership or behavior edits this list
   remained stationary; its stationary frame-time/memory plateau is not moving
   streaming acceptance, and its 18 frames over 50 ms do not meet a no-hitch
   claim.
-- T3.1 provides a tested app-owned VXCH v1 chunk byte codec and the stable
-  `libs/world/FORMAT.md` contract, including checked palette/RLE decoding.
-  It is not connected to live gameplay or disk yet: region files, saved-first
-  streaming, migrations and asynchronous saving remain T3.2+. Editing blocks
-  and quitting still loses the edits, and inventory/player state is not saved;
-  only the optional terrain PNG + metadata export exists outside that codec.
+- T3.1/T3.2 provide tested app-owned VXCH v1 chunk encoding and VXRG v1 sparse
+  32x32-chunk region files, with stable contracts in `libs/world/FORMAT.md`.
+  Region updates go through `ws::settings::FileSystem`, validate old records,
+  preserve untouched VXCH bytes and atomically replace complete files; fake-FS
+  tests cover corruption and interrupted writes. Neither codec nor region store
+  is connected to live gameplay yet: saved-first streaming, migrations and
+  asynchronous saving remain T3.3+. Editing blocks and quitting still loses the
+  edits, and inventory/player state is not saved; only the optional terrain PNG
+  + metadata export exists outside these tested persistence components.
 - No lighting beyond one fixed directional light + ambient:
   `BlockDef::emitted_light` is declared but unused; there is no
   day/night cycle, fog or clouds (plan Phase 5).

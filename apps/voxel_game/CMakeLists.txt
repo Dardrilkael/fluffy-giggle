@@ -4,12 +4,12 @@
 # supplies the generic RGBA voxel format. The app-owned terrain adapter
 # translates generic voxel IDs into this game's block and biome vocabulary.
 find_package(Threads REQUIRED)
-ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::world ws::jobs ws::rgba_terrain_core ws::image)
+ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::world ws::jobs ws::settings ws::rgba_terrain_core ws::image)
 target_sources(voxel_game PRIVATE
   src/terrain_import.cpp src/terrain_world_io.cpp src/production_terrain.cpp
   src/production_spawn.cpp src/gameplay_session.cpp src/screens.cpp
   src/menus.cpp src/hud.cpp src/world_loader.cpp src/audio_bridge.cpp
-  src/persistence/chunk_codec.cpp)
+  src/persistence/chunk_codec.cpp src/persistence/region_store.cpp)
 target_link_libraries(voxel_game PRIVATE Threads::Threads)
 target_include_directories(voxel_game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -153,6 +153,18 @@ ws_add_test(voxel_chunk_codec
   DEPENDS ws::physics ws::world ws::jobs)
 if(TARGET test_voxel_chunk_codec)
   target_include_directories(test_voxel_chunk_codec PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+endif()
+
+# T3.2: atomic sparse region containers through the settings FileSystem seam.
+ws_add_test(voxel_region_store
+  SOURCES src/persistence/chunk_codec.cpp src/persistence/region_store.cpp
+          tests/test_region_store.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::world ws::jobs ws::settings)
+if(TARGET test_voxel_region_store)
+  target_include_directories(test_voxel_region_store PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
 endif()

@@ -1,4 +1,4 @@
-# Voxel chunk wire format — VXCH version 1
+# Voxel persistence wire formats — VXCH/VXRG version 1
 
 Status: stable for the voxel application's Phase 3 persistence work.
 
@@ -138,6 +138,74 @@ index bytes + 512 metadata bytes + 56 header bytes. RLE is selected only when
 smaller than the palette candidate, so accepted output never allocates the
 theoretical 4-bytes-per-cell worst-case RLE expansion. Wire lengths never
 control an unbounded allocation.
+
+## VXRG region container — version 1 (T3.2)
+
+The app-owned `persistence/region_store.*` groups up to 32×32 = 1,024 complete
+VXCH records in one sparse `r.<region-x>.<region-z>.vxr` file. It adds no API or
+implementation to `ws::world`. Chunk coordinates map through
+`ws::world::floor_div`/`floor_mod` with divisor 32; slot order is X-fastest,
+then Z (`slot = local-z * 32 + local-x`). Thus chunk `(-1,-1)` is region
+`(-1,-1)`, slot 1023, while `(-32,-32)` is the same region's slot zero.
+
+Every region integer is little-endian and signed region coordinates use
+32-bit two's-complement representation. The fixed header is:
+
+| Offset | Size | Field | Version-1 requirement |
+|---:|---:|---|---|
+| 0 | 4 | magic | ASCII `VXRG` (`56 58 52 47`) |
+| 4 | 2 | format version | `1` (`u16`) |
+| 6 | 2 | header bytes | `32` (`u16`) |
+| 8 | 2 | region width in chunks | `32` |
+| 10 | 2 | region depth in chunks | `32` |
+| 12 | 4 | region X | Signed `i32`; must match the file name |
+| 16 | 4 | region Z | Signed `i32`; must match the file name |
+| 20 | 2 | directory entry count | `1024` |
+| 22 | 2 | bytes per directory entry | `12` |
+| 24 | 4 | payload bytes | Sum of all occupied VXCH record lengths |
+| 28 | 4 | header/directory checksum | CRC-32 with this field zero |
+
+The 12,288-byte directory begins at byte 32 and has one entry per slot. Each
+entry is `offset u32`, `length u32`, `reserved u32`. An empty slot is all zero.
+For an occupied slot, offset is absolute from the beginning of the file, length
+is the complete VXCH record size, and reserved is zero. Records are contiguous
+and ordered by increasing slot, with no gaps, overlap or out-of-order offsets.
+The first record starts at byte 12,320. Declared payload length must equal the
+sum of directory lengths and the actual file must end immediately after it;
+short reads and trailing bytes are errors.
+
+The header/directory checksum uses the same CRC-32/ISO-HDLC as VXCH over bytes
+`0..12319`, with bytes `28..31` treated as zero during both writing and reading.
+It protects slot offsets, lengths and region identity. Each embedded VXCH
+record retains its own header and payload checksums. A reader also requires
+the embedded chunk coordinates to agree with the region and slot; a directory
+cannot redirect one chunk's identity onto another's bytes.
+
+Version-1 region size is bounded by 134,811,680 bytes: the 12,320-byte
+header/directory plus 1,024 times the largest accepted 131,640-byte VXCH record.
+This is a defensive outer bound, not the normal size of palette-compressed
+terrain. The whole-file `FileSystem::read` completes before this size can be
+checked, so later streaming work must retain bounded region admission and may
+not expose an unbounded allocation from directory lengths.
+
+### Atomic update and corruption boundary
+
+All read, write, rename, remove and existence operations go through
+`ws::settings::FileSystem`. One writer owns each path. Saving validates every
+existing record, rebuilds the complete region in canonical slot order while
+copying untouched VXCH bytes verbatim, then calls `FileSystem::write`. That
+seam writes sibling `<path>.tmp` and atomically renames it over the region.
+A stale temporary file is removed before writing; cleanup is also attempted
+after a failed write. A short write or failed rename leaves the previous valid
+region byte-identical.
+
+A load validates the requested embedded chunk, so an unrelated corrupt slot
+does not prevent reading a healthy one. A save validates **all** old records
+and refuses the whole update if any is corrupt, truncated, of unsupported
+version or attached to the wrong coordinates. It never overwrites that evidence
+with generated terrain. Live quarantine/regeneration remains T3.5, saved-first
+streaming and migration remain T3.3, and asynchronous bounded writes remain
+T3.4. T3.2 does not connect region I/O to normal Play.
 
 ## Compatibility policy
 

@@ -207,15 +207,21 @@ Y space is headroom for later construction and content.
   first-appearance palettes and LSB-first bit-packed indices.
 - [x] Select RLE only where its complete payload is strictly smaller than the
   palette candidate; golden vectors pin both choices and exact bytes.
-- [ ] Save through a temporary file and atomic replace (T3.2).
+- [x] Save through a temporary file and atomic replace (T3.2): sparse VXRG v1
+  regions hold 32x32 chunks behind a checksummed directory. Saves validate the
+  old records, retain untouched VXCH bytes and use the settings FileSystem's
+  atomic replacement; failures leave the previous valid region intact.
 - [ ] Bounded asynchronous disk I/O with dirty-revision tracking (T3.3–T3.4).
 - [ ] Recover from truncated, corrupt or unknown-version chunks in live saves
-  (T3.5); the codec already rejects those records before allocation.
+  (T3.5); the codec and region store reject those records before allocation.
 - [x] Never serialize GPU meshes, rebuildable lighting or owner-thread state.
 
-The stable wire contract is `libs/world/FORMAT.md`; its block/biome-aware
-implementation remains app-owned in `src/persistence/chunk_codec.*`. No live
-save/load path is connected until the region and streaming tasks land.
+The stable VXCH/VXRG wire contract is `libs/world/FORMAT.md`; its
+block/biome-aware implementation remains app-owned in
+`src/persistence/chunk_codec.*` and `src/persistence/region_store.*`. Region
+round trips and failure recovery are tested through a fake filesystem, but no
+live save/load path is connected until the streaming tasks land. Editing and
+quitting still loses edits.
 
 ### 7 — lighting and fluids
 

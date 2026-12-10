@@ -42,9 +42,10 @@ Header-only. INTERFACE target, no `.cpp` files.
   volume. Moved here from `ws::gameplay` in T2.1 as-is; it is now
   superseded by `chunk_directory.hpp` for the voxel app, and stays only
   until the `ws::gameplay` alias's removal release (see Rules).
-- `FORMAT.md` - the stable VXCH v1 wire contract required by the voxel
-  production plan. The block/biome-aware codec and all file I/O remain in
-  `apps/voxel_game`; this document does not add a ws API or implementation.
+- `FORMAT.md` - the stable VXCH v1 chunk and VXRG v1 region wire contracts
+  required by the voxel production plan. The block/biome-aware codec, region
+  container and all file I/O remain in `apps/voxel_game`; this document does
+  not add a ws API or implementation.
 
 ## Rules
 

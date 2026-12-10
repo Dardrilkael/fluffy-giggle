@@ -258,8 +258,9 @@ visual seam inspection remain open.
 `persistence/chunk_codec.*` owns the CPU-only translation between a `Chunk`
 and a versioned byte string. `libs/world/FORMAT.md` is the stable wire contract,
 but `ws::world` remains generic and header-only: block/biome meanings and all
-future file I/O stay in the app. No live streamer or save path calls the codec
-yet; T3.2 supplies region containers and T3.3 owns adoption/migration policy.
+file I/O stay in the app. T3.2 supplies region containers below; no live
+streamer or save path calls either component yet, and T3.3 owns
+adoption/migration policy.
 
 The fixed 56-byte VXCH v1 header explicitly encodes little-endian magic,
 format/header versions, encoding, signed chunk coordinates, generator/content
@@ -288,6 +289,36 @@ fixed-size `Chunk`; a second pass fills its owned cells and metadata. Text-only
 golden vectors pin exact bytes and negative coordinates. Malformed headers,
 noncanonical palettes/RLE, checksum failures, invalid IDs and truncation are
 rejection tests here, not the live quarantine/recovery behavior owned by T3.5.
+
+## VXRG region persistence (T3.2)
+
+`persistence/region_store.*` stores up to 1,024 complete VXCH records in one
+`r.<region-x>.<region-z>.vxr` file. `ws::world::floor_div/floor_mod` maps signed
+chunk coordinates into a 32×32 region and X-fastest slot. A 32-byte header and
+1,024 12-byte directory entries encode region identity, absolute record offsets,
+record lengths and payload size. Records are contiguous in increasing slot
+order, with no gaps, overlaps or trailing bytes. CRC-32 covers the header and
+directory with the checksum field zero; each embedded VXCH retains its own two
+checksums and must carry the coordinates implied by its slot. Parsing bounds
+file/record lengths before decoding a fixed-size chunk.
+
+Every disk operation goes through `ws::settings::FileSystem`; the app adds no
+second filesystem or native-I/O path. One writer owns a region path. Saving
+encodes the replacement first, removes a stale `.tmp`, reads and validates every
+occupied old record, then rebuilds the complete region in deterministic slot
+order. Untouched records are copied byte-for-byte. `FileSystem::write` writes a
+sibling temporary file and renames it over the destination; short writes or a
+failed rename leave the previous valid region unchanged and trigger best-effort
+temporary-file cleanup. The fake filesystem exercises these operations and
+their failures without creating binary fixtures.
+
+Loading a healthy slot remains possible when a different record is corrupt, but
+saving refuses to overwrite any region containing an invalid old record. This
+keeps corruption evidence intact rather than silently regenerating it. Live
+quarantine and regeneration belong to T3.5. T3.3 owns saved-first adoption and
+version migration; T3.4 owns bounded asynchronous saves. Normal Play does not
+call `RegionStore`, so this is a tested persistence boundary, not yet an
+edit/quit/relaunch feature.
 
 ## RGBA terrain import
 
