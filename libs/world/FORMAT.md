@@ -206,17 +206,47 @@ version or attached to the wrong coordinates. It never overwrites that evidence
 with generated terrain. T3.3 connects saved-first reads to normal Play's worker
 jobs; only a genuine missing record permits generation. T3.4 writes immutable
 chunk snapshots through a dedicated single disk worker and preserves the same
-VXCH/VXRG bytes and atomic replacement contract. Live quarantine/regeneration
-remains T3.5.
+VXCH/VXRG bytes and atomic replacement contract.
+
+T3.5 adds an **opt-in** recovery handler to normal Play. Without that handler,
+corruption and incompatible versions remain hard errors and are never
+overwritten. With it, recoverable damage generates an immutable replacement on
+a streamer worker and hands it to the dedicated disk worker. I/O failures are
+never healed. The disk worker first rechecks whether a racing recovery already
+installed a compatible target; if so, it preserves that target rather than
+quarantining it again.
+
+For a replacement, recovery encodes and validates the requested VXCH record,
+retains independently decodable sibling records when the old directory is
+trustworthy, assembles the complete canonical VXRG container and parses it
+before commit. A malformed container salvages no records through untrusted
+offsets. The original bytes remain available even in that case. Recovery stages
+through `<region>.recover` (using the FileSystem's `<region>.recover.tmp`
+temporary write), then chooses the first free path among `.corrupt`,
+`.corrupt.1`, ... through a bounded 1,024-path probe. It atomically renames the
+active region to quarantine, renames staging to active, and attempts to restore
+the original if activation fails. A failed quarantine or rollback is reported;
+there is no claim of transactionality across the two separate renames or of
+process-interruption recovery between them. Ordinary autosave's temporary-file
+replacement remains distinct from this recovery protocol.
+
+The disk worker reloads the committed chunk and returns that owned result
+before releasing the disk queue. The streamer must adopt that result directly,
+not reread the region: another same-region recovery could otherwise replace it
+between the handler return and the second read. Owner-world adoption occurs
+only after this durable result succeeds. A recovered chunk retains generated
+origin. One bounded owner-thread notification coalesces concurrent incidents;
+it does not terminate play or discard unrelated healthy records.
 
 ## Compatibility policy
 
 Generator and content versions identify the producer; they do not make an old
 world automatically compatible with new terrain rules. The app's T3.3 source
-requires both values to match its active world identity and rejects a mismatch
-without writing. No implicit migration exists; a future supported migration
-must be explicit. No previous production persistence release currently requires
-migration. A decoder must not silently replace an unsupported record with
-generated terrain or overwrite the original bytes. Corruption quarantine and
-regeneration belong to T3.5, after the region container can preserve the
-previous valid save atomically.
+requires both values to match its active world identity. A no-handler source
+rejects a mismatch without writing; T3.5's explicit production recovery handler
+quarantines and regenerates it, preserving the original evidence. No implicit
+migration exists; a future supported migration must be explicit. No previous
+production persistence release currently requires migration. A decoder itself
+never silently replaces an unsupported record with generated terrain or
+overwrites original bytes: replacement is a separate opt-in region-recovery
+operation with the durable/quarantine protocol above.

@@ -43,6 +43,8 @@ enum class RegionError : std::int32_t {
   invalid_chunk = 9,
   trailing_bytes = 10,
   temp_cleanup_failed = 11,
+  quarantine_failed = 12,
+  recovery_activate_failed = 13,
 };
 
 struct RegionLocation {
@@ -50,6 +52,15 @@ struct RegionLocation {
   std::uint16_t slot = 0;
   std::uint8_t local_x = 0;
   std::uint8_t local_z = 0;
+};
+
+struct RegionRecovery {
+  // False when a concurrent recovery already restored a compatible target.
+  bool replaced = false;
+  std::size_t preserved_chunks = 0;
+  // Empty when no replacement was needed or the active file had disappeared.
+  // A successful quarantine otherwise holds the original bytes, never a rewrite.
+  std::string quarantine_path;
 };
 
 [[nodiscard]] constexpr RegionLocation region_location(
@@ -80,6 +91,14 @@ public:
   // complete VXCH record. Existing records are validated before any write.
   // FileSystem::write performs the atomic temporary-file replacement.
   [[nodiscard]] ws::core::Status save_chunk(const Chunk& chunk);
+
+  // T3.5: build and validate the complete replacement before touching the
+  // active path. Healthy decodable records survive; damaged records other than
+  // the requested target are omitted for their own later saved-first recovery.
+  // The original file moves byte-for-byte to a fresh .corrupt[.n] sibling via
+  // atomic rename. A failed activation attempts to restore that original path.
+  [[nodiscard]] ws::core::Result<RegionRecovery> recover_chunk(
+      const Chunk& replacement);
 
 private:
   [[nodiscard]] std::string path_for(ws::world::ChunkCoord region) const;

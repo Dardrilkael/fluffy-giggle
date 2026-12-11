@@ -358,8 +358,11 @@ record, copy untouched VXCH bytes and atomically replace the complete file;
 failed writes preserve the previous valid region. T3.3's
 `persistence/saved_chunk_source.*` connects saved-first reads to normal Play's
 existing bounded streamer jobs under `saves/seed-<seed>/regions`; only a genuine
-miss generates, and corrupt/incompatible saves are never silently overwritten.
-Generator/content versions must match 2/1; there is no implicit migration.
+miss generates unconditionally. Sources without a recovery handler reject
+corrupt/incompatible saves without overwriting them; production's T3.5 handler
+quarantines the original and regenerates recoverable damage instead. I/O
+failures are never healed. Generator/content versions must match 2/1; there is
+no implicit migration.
 App-owned edit/saved revisions survive generic dirty-flag coalescing and prevent
 a stale successful save from clearing a newer edit. Generated and loaded chunks
 are save-clean. T3.4's `persistence/chunk_saver.*` connects normal Play to a
@@ -370,9 +373,15 @@ FileSystem, directory and `ws::platform::Autosave` calls stay on that worker.
 Recovery content precedes its marker, region/session commits precede cleanup,
 and exact-revision completion keeps newer edits dirty. The minimal session JSON
 currently stores only seed and generator/content identity; player/inventory/time
-state, migrations, live corruption quarantine and world management remain
-T3.5-T3.7. Native edit/quit/relaunch, interrupted-process and one-hour save
-acceptance remain open.
+state, migrations and world management remain T3.6/T3.7. T3.5 recovery serializes
+behind the same disk pool, validates the complete replacement, atomically
+quarantines to a fresh `.corrupt[.n]` path, activates and reloads before returning
+an owned durable chunk. The streamer never rereads after that handler, avoiding a
+same-region replacement race. Healthy siblings survive; malformed directories
+salvage no untrusted offsets. Activation failure attempts rollback, and the
+separate renames still need real process-interruption acceptance. One bounded
+owner-thread HUD/log notice coalesces incidents. Native edit/quit/relaunch,
+interrupted-process, visual-notice and one-hour save acceptance remain open.
 
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the

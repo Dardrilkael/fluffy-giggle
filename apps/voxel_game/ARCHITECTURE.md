@@ -407,11 +407,54 @@ does not rewrite clean regions. Cancellation conservatively leaves chunks dirty
 and retains recovery data; it never calls recovery cleanup. Cleanup failure is
 reported and the recoverable pair is not falsely discarded.
 
-Player pose, inventory/tool wear, health, game time, full session migrations,
-world management and live corruption quarantine remain T3.5-T3.7. The phase's
-native edit/quit/relaunch, forced-process interruption and one-hour frame-spike
-acceptance runs have not been performed; focused deterministic tests do not
-replace those gates.
+Player pose, inventory/tool wear, health, game time, full session migrations
+and world management remain T3.6-T3.7. The phase's native edit/quit/relaunch,
+forced-process interruption and one-hour frame-spike acceptance runs have not
+been performed; focused deterministic tests do not replace those gates.
+
+## Corruption quarantine and durable recovery (T3.5)
+
+`SavedChunkSource` accepts an optional recovery handler. A source without one
+retains the T3.3 contract: corruption and incompatible versions are hard errors
+and never overwrite data. Normal Play configures the handler. Genuine missing
+records generate normally; truncated, corrupt, unknown-version and incompatible
+generator/content data generate an immutable replacement on the streamer worker
+and delegate durable recovery to `ChunkSaveService`. I/O failures never heal.
+The generated identity must match the active world before any replacement write.
+
+All quarantine and activation work joins the same one-thread disk pool as
+ordinary saves. That serialized worker first rechecks the current target, so a
+compatible chunk committed by a racing recovery wins with `replaced=false`. It
+encodes the replacement, preserves independently decodable sibling VXCH records
+only when the old directory is trustworthy, builds the complete canonical VXRG
+container and parses it before touching the active file. A malformed directory
+salvages no records through untrusted offsets, but its exact original bytes are
+still quarantined.
+
+The recovery staging path is `<region>.recover`; `FileSystem::write` supplies
+its `.recover.tmp` temporary write and atomic staging rename. The active region
+is renamed to the first free `.corrupt`, `.corrupt.1`, ... path (at most 1,024
+probes), then staging is renamed over the active path. Activation failure
+attempts to rename quarantine back. Staging, quarantine and rollback failures
+are explicit errors. Each rename is atomic through the FileSystem seam, but the
+pair is not one transaction; forced-process interruption between the renames
+remains an external acceptance gate. Existing quarantine evidence is never
+overwritten.
+
+After commit, the disk worker reloads the durable chunk and returns that owned
+copy before releasing the disk queue. The streamer adopts exactly this result;
+a second streamer-side region read is forbidden because another same-region
+recovery could quarantine/reactivate the file between the two reads. Owner
+adoption therefore cannot observe a partial recovery: failed commit/reload
+returns no `ChunkLoad`. Recovery retains generated origin and does not touch
+owner revisions or lifecycle state.
+
+The disk worker records one mutex-protected notice; concurrent incidents only
+increase its recovered-chunk count, retaining the first coordinate, quarantine
+path and reason. The owner drains it, logs details and shows a nonfatal warning
+for eight seconds of Playing time, so loading/modal states cannot expire it
+before display. Native HUD visual review and real-filesystem/process-interruption
+acceptance remain open.
 
 ## RGBA terrain import
 

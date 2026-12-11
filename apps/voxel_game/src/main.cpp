@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include <ws/core/log.hpp>
 #include <ws/input/event.hpp>
@@ -380,6 +381,24 @@ class VoxelApp final : public ws::ui::App {
       if (const auto error = chunk_saver_->take_error()) {
         ws::core::error("voxel: asynchronous save failed: {}", error->message);
       }
+      if (const auto notice = chunk_saver_->take_recovery_notice()) {
+        recovery_notice_ =
+            "Recovered " + std::to_string(notice->recovered_chunks) +
+            " damaged chunk(s); original data quarantined.";
+        recovery_notice_seconds_ = 8.0f;
+        ws::core::warn(
+            "voxel: recovered {} damaged chunk(s); first at {},{}; "
+            "quarantine '{}'; reason: {}",
+            notice->recovered_chunks, notice->coord.x, notice->coord.z,
+            notice->quarantine_path, notice->reason);
+      }
+      // Loading and modal states retain the message. Only visible gameplay
+      // advances its countdown, so recovery cannot expire before it is shown.
+      if (state_.current() == voxel::game::GameState::Playing &&
+          recovery_notice_seconds_ > 0.0f) {
+        recovery_notice_seconds_ -= dt;
+        if (recovery_notice_seconds_ <= 0.0f) recovery_notice_.clear();
+      }
     }
     sync_cursor();
     if (quit_requested_) request_stop();
@@ -414,11 +433,20 @@ class VoxelApp final : public ws::ui::App {
     const voxel::persistence::WorldIdentity identity{
         loader_.seed(), voxel::terrain_world_profile::kGeneratorVersion,
         voxel::terrain_world_profile::kContentVersion};
+    chunk_saver_ = std::make_unique<voxel::persistence::ChunkSaveService>(
+        persistence_files_, identity);
+    auto* const saver = chunk_saver_.get();
     auto source = std::make_shared<voxel::persistence::SavedChunkSource>(
         persistence_files_,
-        voxel::persistence::world_region_root(loader_.seed()), identity);
-    // Reads join the same bounded worker jobs as generation. Only a genuine
-    // missing record generates; an incompatible/corrupt save remains a failure.
+        voxel::persistence::world_region_root(loader_.seed()), identity,
+        [saver](const voxel::Chunk& replacement,
+                const ws::core::Error& damaged_error) {
+          return saver->recover_corrupt_chunk(replacement, damaged_error);
+        });
+    // Reads and replacement generation join the bounded streamer jobs. Only
+    // after the saver's distinct disk worker quarantines and commits recovery
+    // can the result return for owner adoption. Shutdown clears these jobs
+    // before resetting the saver captured above.
     streamer_.reset_source(
         [source = std::move(source), generator](
             ws::world::ChunkCoord address,
@@ -445,8 +473,6 @@ class VoxelApp final : public ws::ui::App {
         settings_.render_distance / static_cast<float>(voxel::kChunkSizeX)));
     config.keep_radius = config.view_radius + 2;
     streamer_.set_config(config);
-    chunk_saver_ = std::make_unique<voxel::persistence::ChunkSaveService>(
-        persistence_files_, identity);
     world_loaded_ = true;
     streamer_enabled_ = true;
     awaiting_production_spawn_ = true;
@@ -512,7 +538,8 @@ class VoxelApp final : public ws::ui::App {
         &session_.player(),    &tile_textures_,   &last_timings_,
         &last_counters_,       &frame_percentiles_,
         &gpu_frame_percentiles_, fps_.fps(), gpu_timing_supported_,
-        gpu_frame_valid_,      last_gpu_frame_ms_};
+        gpu_frame_valid_,      last_gpu_frame_ms_,
+        recovery_notice_.empty() ? nullptr : &recovery_notice_};
     return hud;
   }
 
@@ -607,6 +634,8 @@ class VoxelApp final : public ws::ui::App {
   voxel::loader::WorldLoader loader_{};
   voxel::audio_bridge::Bridge audio_{};
   voxel::hud::FpsCounter fps_{};
+  std::string recovery_notice_;
+  float recovery_notice_seconds_ = 0.0f;
 
   bool world_loaded_ = false;
   bool streamer_enabled_ = false;

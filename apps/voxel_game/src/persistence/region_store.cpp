@@ -215,9 +215,11 @@ void write_u32(std::vector<std::uint8_t>& bytes, std::size_t offset,
   return RegionBytes{std::move(*read), std::move(*parsed)};
 }
 
-[[nodiscard]] std::vector<std::uint8_t> build_region(
-    ws::world::ChunkCoord region, const RegionBytes* previous,
-    std::size_t replacement_slot, std::span<const std::uint8_t> replacement) {
+using RegionRecords =
+    std::array<std::span<const std::uint8_t>, kChunksPerRegion>;
+
+[[nodiscard]] std::vector<std::uint8_t> build_region_records(
+    ws::world::ChunkCoord region, const RegionRecords& records) {
   std::vector<std::uint8_t> out(kRegionDataOffset, 0);
   out[0] = 'V';
   out[1] = 'X';
@@ -232,16 +234,8 @@ void write_u32(std::vector<std::uint8_t>& bytes, std::size_t offset,
   write_u16(out, 20, static_cast<std::uint16_t>(kChunksPerRegion));
   write_u16(out, 22, static_cast<std::uint16_t>(kRegionEntryBytes));
 
-  const auto old_bytes = previous != nullptr ? as_bytes(previous->bytes)
-                                             : std::span<const std::uint8_t>{};
   for (std::size_t slot = 0; slot < kChunksPerRegion; ++slot) {
-    std::span<const std::uint8_t> record;
-    if (slot == replacement_slot) {
-      record = replacement;
-    } else if (previous != nullptr && previous->parsed.entries[slot].length != 0u) {
-      const auto entry = previous->parsed.entries[slot];
-      record = old_bytes.subspan(entry.offset, entry.length);
-    }
+    const auto record = records[slot];
     if (record.empty()) continue;
     const std::size_t entry_offset = kRegionHeaderBytes + slot * kRegionEntryBytes;
     write_u32(out, entry_offset, static_cast<std::uint32_t>(out.size()));
@@ -253,6 +247,23 @@ void write_u32(std::vector<std::uint8_t>& bytes, std::size_t offset,
   write_u32(out, 28, crc32(std::span<const std::uint8_t>(
                               out.data(), kRegionDataOffset)));
   return out;
+}
+
+[[nodiscard]] std::vector<std::uint8_t> build_region(
+    ws::world::ChunkCoord region, const RegionBytes* previous,
+    std::size_t replacement_slot, std::span<const std::uint8_t> replacement) {
+  RegionRecords records{};
+  const auto old_bytes = previous != nullptr ? as_bytes(previous->bytes)
+                                             : std::span<const std::uint8_t>{};
+  for (std::size_t slot = 0; slot < kChunksPerRegion; ++slot) {
+    if (slot == replacement_slot) {
+      records[slot] = replacement;
+    } else if (previous != nullptr && previous->parsed.entries[slot].length != 0u) {
+      const auto entry = previous->parsed.entries[slot];
+      records[slot] = old_bytes.subspan(entry.offset, entry.length);
+    }
+  }
+  return build_region_records(region, records);
 }
 
 }  // namespace
@@ -339,6 +350,127 @@ ws::core::Status RegionStore::save_chunk(const Chunk& chunk) {
     return fail(RegionError::io, std::move(message));
   }
   return {};
+}
+
+ws::core::Result<RegionRecovery> RegionStore::recover_chunk(
+    const Chunk& replacement) {
+  auto encoded = encode_chunk(replacement);
+  if (!encoded) {
+    return fail(RegionError::invalid_chunk,
+                "cannot encode recovery chunk: " + encoded.error().message);
+  }
+
+  const auto location = region_location(replacement.coord);
+  const std::string path = path_for(location.region);
+  RegionRecords records{};
+  records[location.slot] = *encoded;
+  RegionRecovery recovery;
+
+  // Keep the previous region alive until build_region_records has copied every
+  // retained span. Declaring it inside the read scope would leave those spans
+  // dangling before the rebuilt container was assembled.
+  std::optional<RegionBytes> previous;
+  if (files_.exists(path)) {
+    auto loaded = read_region(files_, path, location.region);
+    if (!loaded &&
+        loaded.error().code == static_cast<std::int32_t>(RegionError::io)) {
+      return ws::core::unexpected<ws::core::Error>(std::move(loaded.error()));
+    }
+    if (loaded) previous = std::move(*loaded);
+  }
+  if (previous) {
+    // The directory is trustworthy here. Preserve every independently valid
+    // record, not just the requested one; other damaged records stay absent
+    // and will receive their own explicit regeneration when requested.
+    const auto old_bytes = as_bytes(previous->bytes);
+    for (std::size_t slot = 0; slot < kChunksPerRegion; ++slot) {
+      if (slot == location.slot) continue;
+      const auto entry = previous->parsed.entries[slot];
+      if (entry.length == 0u) continue;
+      const auto record = old_bytes.subspan(entry.offset, entry.length);
+      auto decoded = decode_record(record, chunk_coord(location.region, slot));
+      if (!decoded) continue;
+      records[slot] = record;
+      ++recovery.preserved_chunks;
+    }
+  }
+
+  const auto output = build_region_records(location.region, records);
+  const auto validated = parse_region(output, location.region);
+  if (!validated) {
+    return fail(RegionError::invalid_header,
+                "recovered region failed its pre-commit validation: " +
+                    validated.error().message);
+  }
+  const std::string_view output_bytes{
+      reinterpret_cast<const char*>(output.data()), output.size()};
+  if (!files_.exists(path)) {
+    // A racing recovery may already have moved the damaged file away. There is
+    // no original left at the active path to quarantine a second time.
+    const auto written = files_.write(path, output_bytes);
+    if (!written) {
+      return fail(RegionError::io,
+                  "recovered region write failed for '" + path + "': " +
+                      written.error().message);
+    }
+    recovery.replaced = true;
+    return recovery;
+  }
+
+  const std::string staging = path + ".recover";
+  const std::string staging_temp = staging + ".tmp";
+  for (const std::string* stale : {&staging, &staging_temp}) {
+    if (files_.exists(*stale) && !files_.remove(*stale)) {
+      return fail(RegionError::temp_cleanup_failed,
+                  "cannot remove stale recovery file: " + *stale);
+    }
+  }
+  const auto staged = files_.write(staging, output_bytes);
+  if (!staged) {
+    (void)files_.remove(staging_temp);
+    return fail(RegionError::io,
+                "cannot stage recovered region beside '" + path + "': " +
+                    staged.error().message);
+  }
+
+  // Never replace an older quarantine: each damaged incarnation keeps its own
+  // byte-identical evidence. The bound prevents a malicious file inventory from
+  // turning recovery into an unbounded pathname probe.
+  std::string quarantine;
+  constexpr unsigned kMaxQuarantineProbes = 1024;
+  for (unsigned index = 0; index < kMaxQuarantineProbes; ++index) {
+    std::string candidate = path + ".corrupt";
+    if (index != 0) candidate += "." + std::to_string(index);
+    if (!files_.exists(candidate)) {
+      quarantine = std::move(candidate);
+      break;
+    }
+  }
+  if (quarantine.empty()) {
+    (void)files_.remove(staging);
+    return fail(RegionError::quarantine_failed,
+                "no bounded quarantine pathname is available for: " + path);
+  }
+
+  if (!files_.rename(path, quarantine)) {
+    (void)files_.remove(staging);
+    return fail(RegionError::quarantine_failed,
+                "cannot quarantine damaged region '" + path +
+                    "'; the original active file is unchanged");
+  }
+  if (!files_.rename(staging, path)) {
+    const bool restored = files_.rename(quarantine, path).has_value();
+    return fail(RegionError::recovery_activate_failed,
+                "cannot activate recovered region '" + path +
+                    (restored
+                         ? "'; the original was restored from quarantine"
+                         : "'; rollback also failed, original bytes remain at " +
+                               quarantine));
+  }
+
+  recovery.replaced = true;
+  recovery.quarantine_path = std::move(quarantine);
+  return recovery;
 }
 
 }  // namespace voxel::persistence

@@ -8,9 +8,42 @@
 namespace voxel::persistence {
 namespace {
 
-[[nodiscard]] bool is_not_found(const ws::core::Error& error) noexcept {
+[[nodiscard]] bool is_region_error(const ws::core::Error& error,
+                                   RegionError code) noexcept {
   return std::string_view{error.category} == "voxel.region" &&
-         error.code == static_cast<std::int32_t>(RegionError::not_found);
+         error.code == static_cast<std::int32_t>(code);
+}
+
+[[nodiscard]] bool is_not_found(const ws::core::Error& error) noexcept {
+  return is_region_error(error, RegionError::not_found);
+}
+
+[[nodiscard]] bool is_recoverable(const ws::core::Error& error) noexcept {
+  if (std::string_view{error.category} == "voxel.source") {
+    return error.code == static_cast<std::int32_t>(
+                             ChunkSourceError::incompatible_generator) ||
+           error.code == static_cast<std::int32_t>(
+                             ChunkSourceError::incompatible_content);
+  }
+  if (std::string_view{error.category} != "voxel.region") return false;
+  switch (static_cast<RegionError>(error.code)) {
+    case RegionError::truncated:
+    case RegionError::bad_magic:
+    case RegionError::unsupported_version:
+    case RegionError::invalid_header:
+    case RegionError::invalid_dimensions:
+    case RegionError::invalid_directory:
+    case RegionError::invalid_chunk:
+    case RegionError::trailing_bytes:
+      return true;
+    case RegionError::io:
+    case RegionError::not_found:
+    case RegionError::temp_cleanup_failed:
+    case RegionError::quarantine_failed:
+    case RegionError::recovery_activate_failed:
+      return false;
+  }
+  return false;
 }
 
 [[nodiscard]] ws::core::Status check_identity(
@@ -55,8 +88,11 @@ void complete_chunk_save(Chunk& chunk,
 }
 
 SavedChunkSource::SavedChunkSource(ws::settings::FileSystem& files,
-                                   std::string root, WorldIdentity identity)
-    : store_(files, std::move(root)), identity_(identity) {}
+                                   std::string root, WorldIdentity identity,
+                                   RecoveryHandler recovery)
+    : store_(files, std::move(root)),
+      identity_(identity),
+      recovery_(std::move(recovery)) {}
 
 ws::core::Result<ChunkLoad> SavedChunkSource::load_or_generate(
     ws::world::ChunkCoord coord, const ws::jobs::CancelToken& cancel,
@@ -69,13 +105,32 @@ ws::core::Result<ChunkLoad> SavedChunkSource::load_or_generate(
     }
     return ChunkLoad{std::move(*saved), ChunkOrigin::saved};
   }
-  if (!is_not_found(saved.error())) {
+  const bool missing = is_not_found(saved.error());
+  if (!missing && (!recovery_ || !is_recoverable(saved.error()))) {
     return ws::core::unexpected<ws::core::Error>(std::move(saved.error()));
   }
+  const ws::core::Error damaged_error = saved.error();
   if (cancel.cancelled()) return ws::jobs::fail(ws::jobs::JobError::cancelled);
   auto generated = generator(coord, cancel);
   if (!generated) {
     return ws::core::unexpected<ws::core::Error>(std::move(generated.error()));
+  }
+  if (!missing) {
+    const auto compatible = check_identity(*generated, identity_);
+    if (!compatible) {
+      return ws::core::unexpected<ws::core::Error>(compatible.error());
+    }
+    const auto recovered = recovery_(*generated, damaged_error);
+    if (!recovered) {
+      return ws::core::unexpected<ws::core::Error>(recovered.error());
+    }
+    if (cancel.cancelled()) {
+      return ws::jobs::fail(ws::jobs::JobError::cancelled);
+    }
+    // The disk handler returns exactly what it committed and reloaded. Keeping
+    // this owned copy avoids a second streamer-side read racing another chunk's
+    // atomic quarantine/activation sequence in the same region.
+    return ChunkLoad{std::move(*recovered), ChunkOrigin::generated};
   }
   return ChunkLoad{std::move(*generated), ChunkOrigin::generated};
 }
@@ -107,6 +162,24 @@ ws::core::Status SavedChunkSource::save_snapshot(const Chunk& chunk) {
   const auto compatible = check_identity(chunk, identity_);
   if (!compatible) return compatible;
   return store_.save_chunk(chunk);
+}
+
+ws::core::Result<RegionRecovery> SavedChunkSource::recover_snapshot(
+    const Chunk& replacement) {
+  const auto compatible = check_identity(replacement, identity_);
+  if (!compatible) {
+    return ws::core::unexpected<ws::core::Error>(compatible.error());
+  }
+
+  // Two streamer workers may discover damage in one region together. Their
+  // disk jobs are serialized here; the later job must not quarantine and
+  // replace the healthy result that the earlier one just committed.
+  auto current = load_saved(replacement.coord);
+  if (current) return RegionRecovery{};
+  if (is_region_error(current.error(), RegionError::io)) {
+    return ws::core::unexpected<ws::core::Error>(std::move(current.error()));
+  }
+  return store_.recover_chunk(replacement);
 }
 
 }  // namespace voxel::persistence

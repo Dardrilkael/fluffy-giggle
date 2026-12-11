@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -45,6 +46,13 @@ class ChunkSaveService {
     bool retry_waiting = false;
   };
 
+  struct RecoveryNotice {
+    ws::world::ChunkCoord coord{};
+    std::size_t recovered_chunks = 0;
+    std::string quarantine_path;
+    std::string reason;
+  };
+
   ChunkSaveService(ws::settings::FileSystem& files, WorldIdentity identity,
                    Config config = {});
   ~ChunkSaveService();
@@ -63,6 +71,14 @@ class ChunkSaveService {
   // returned; old saves and unsaved revisions remain intact for a later retry.
   [[nodiscard]] ws::core::Status flush(World& world);
 
+  // Called by a SavedChunkSource on a streamer worker after generation. The
+  // disk operation joins this service's one-thread pool; polling its distinct
+  // handle avoids the prohibited JobHandle::wait() from inside another job.
+  // The streamer result cannot be adopted until this returns the owned chunk
+  // reloaded by the disk worker after its durable commit.
+  [[nodiscard]] ws::core::Result<Chunk> recover_corrupt_chunk(
+      Chunk replacement, ws::core::Error damaged_error);
+
   // Cancellation is tested separately from an orderly flush. join never submits
   // replacement work and restores any kSaving lifecycle it can still reach.
   void cancel() noexcept;
@@ -70,6 +86,9 @@ class ChunkSaveService {
 
   [[nodiscard]] Stats stats() const noexcept;
   [[nodiscard]] std::optional<ws::core::Error> take_error();
+  // Owner-thread drain. Incidents coalesce into one bounded record; the count
+  // grows while the first incident retains its path and human-readable reason.
+  [[nodiscard]] std::optional<RecoveryNotice> take_recovery_notice();
   [[nodiscard]] unsigned disk_thread_count() const noexcept {
     return jobs_.thread_count();
   }
@@ -149,6 +168,9 @@ class ChunkSaveService {
   std::uint64_t stale_completions_ = 0;
   std::uint64_t session_commits_ = 0;
   std::uint64_t recovery_finishes_ = 0;
+
+  mutable std::mutex recovery_notice_mutex_;
+  std::optional<RecoveryNotice> recovery_notice_;
 };
 
 }  // namespace voxel::persistence

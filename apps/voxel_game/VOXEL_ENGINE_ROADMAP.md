@@ -224,8 +224,12 @@ Y space is headroom for later construction and content.
   cleanup ordering are covered by fake-filesystem failure tests.
   `SavedChunkSource::save_chunk` remains the synchronous focused-test primitive;
   the worker uses its const `save_snapshot` counterpart.
-- [ ] Recover from truncated, corrupt or unknown-version chunks in live saves
-  (T3.5); the codec and region store reject those records before allocation.
+- [x] Recover from truncated, corrupt or unknown-version chunks in live saves
+  (T3.5). Production quarantines the damaged region through a fresh atomic
+  `.corrupt[.n]` rename, regenerates on the disk worker's durable-commit path,
+  preserves independently healthy sibling records and returns only a reloaded
+  owned chunk for adoption. Sources without a recovery handler still reject
+  damage; I/O failures are never healed.
 - [x] Never serialize GPU meshes, rebuildable lighting or owner-thread state.
 
 The stable VXCH/VXRG wire contract is `libs/world/FORMAT.md`; its
@@ -233,14 +237,16 @@ block/biome-aware implementation remains app-owned in
 `src/persistence/chunk_codec.*`, `src/persistence/region_store.*`,
 `src/persistence/saved_chunk_source.*` and `src/persistence/chunk_saver.*`.
 Normal Play reads existing regions from the selected seed's root before
-generating and now schedules bounded asynchronous saves. Generator/content
-versions must match 2/1; incompatible data is rejected without an implicit
-migration or overwrite. Focused fake-filesystem tests cover saved hits/misses,
+generating and schedules bounded asynchronous saves. Generator/content versions
+must match 2/1. No-handler sources reject incompatible data without overwrite;
+production's explicit recovery path quarantines and regenerates it rather than
+migrating implicitly. Focused fake-filesystem tests cover saved hits/misses,
 revision-safe writes, owner edits during I/O, stale completions, independent
-budgets, cancellation, pause/exit and every recovery commit/cleanup failure.
-The minimal session stores world identity only: player pose, inventory, health
-and time remain T3.6, corruption quarantine is T3.5, and the native
-edit/quit/relaunch, interrupted-save and one-hour acceptance gates remain open.
+budgets, cancellation, pause/exit, every recovery commit/cleanup failure and
+bounded truncation/bit-flip/malformed-directory sweeps. The minimal session
+stores world identity only: player pose, inventory, health and time remain T3.6,
+and native edit/quit/relaunch, interrupted-save, recovery-HUD and one-hour
+acceptance gates remain open.
 
 ### 7 — lighting and fluids
 

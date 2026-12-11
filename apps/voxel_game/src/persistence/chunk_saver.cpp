@@ -1,6 +1,7 @@
 #include "persistence/chunk_saver.hpp"
 
 #include <algorithm>
+#include <thread>
 #include <utility>
 
 #include <ws/jobs/errors.hpp>
@@ -60,6 +61,44 @@ ws::platform::Autosave ChunkSaveService::recovery() const {
   return ws::platform::Autosave{files_, session_path_, recovery_root_,
                                 config_.recovery_clock,
                                 config_.ensure_directory};
+}
+
+ws::core::Result<Chunk> ChunkSaveService::recover_corrupt_chunk(
+    Chunk replacement, ws::core::Error damaged_error) {
+  auto job = jobs_.submit<Chunk>(
+      [this, replacement = std::move(replacement),
+       damaged_error = std::move(damaged_error)](ws::jobs::JobContext& context)
+          -> ws::core::Result<Chunk> {
+        if (context.cancelled()) {
+          return ws::jobs::fail(ws::jobs::JobError::cancelled);
+        }
+        auto recovered = source_.recover_snapshot(replacement);
+        if (!recovered) {
+          return ws::core::unexpected<ws::core::Error>(
+              std::move(recovered.error()));
+        }
+        // Reload before releasing the disk queue. A later recovery can replace
+        // the region again, but cannot invalidate this owned durable result.
+        auto durable = source_.load_saved(replacement.coord);
+        if (!durable) return durable;
+        if (recovered->replaced) {
+          std::scoped_lock lock{recovery_notice_mutex_};
+          if (!recovery_notice_) {
+            recovery_notice_ = RecoveryNotice{
+                replacement.coord, 1, recovered->quarantine_path,
+                damaged_error.message};
+          } else {
+            ++recovery_notice_->recovered_chunks;
+          }
+        }
+        return durable;
+      });
+
+  // This is deliberately not JobHandle::wait(): the caller is a streamer job.
+  // The independent disk pool can always finish its queued work, while this
+  // streamer worker alone waits for the recovery Result it must return.
+  while (!terminal(job.state())) std::this_thread::yield();
+  return job.take();
 }
 
 ws::core::Result<ChunkSaveService::BatchResult> ChunkSaveService::run_batch(
@@ -403,6 +442,14 @@ std::optional<ws::core::Error> ChunkSaveService::take_error() {
   auto error = std::move(last_error_);
   last_error_.reset();
   return error;
+}
+
+std::optional<ChunkSaveService::RecoveryNotice>
+ChunkSaveService::take_recovery_notice() {
+  std::scoped_lock lock{recovery_notice_mutex_};
+  auto notice = std::move(recovery_notice_);
+  recovery_notice_.reset();
+  return notice;
 }
 
 }  // namespace voxel::persistence

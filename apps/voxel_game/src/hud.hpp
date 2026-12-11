@@ -10,6 +10,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <string>
 
 #include <ws/ui/renderer2d.hpp>
 
@@ -43,6 +44,8 @@ struct HudContext {
   bool gpu_timing_supported = false;
   bool gpu_frame_valid = false;
   float gpu_frame_ms = 0.0f;
+  // Optional nonfatal persistence incident; the shell owns its visible clock.
+  const std::string* recovery_notice = nullptr;
 };
 
 // One second of counted frames: the overlay's own clock.

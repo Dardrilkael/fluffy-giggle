@@ -170,6 +170,16 @@ void draw(const HudContext& context, const r2d::Font& font,
       "Hold LMB to mine - RMB place - 1-9 select - WASD move - space jump - "
       "shift sprint - E inventory - C crafting - P settings - F1-F12 craft - esc menu",
       font, r2d::rgba(160, 164, 174));
+
+  if (context.recovery_notice != nullptr &&
+      !context.recovery_notice->empty()) {
+    constexpr float notice_height = 28.0f;
+    const float notice_width = frame_width - 24.0f;
+    r2d::draw_rounded_quad(12.0f, 88.0f, notice_width, notice_height, 5.0f,
+                           r2d::rgba(65, 48, 20, 225));
+    (void)r2d::draw_text(22.0f, 95.0f, context.recovery_notice->c_str(),
+                         font, r2d::rgba(255, 221, 137));
+  }
 }
 
 }  // namespace voxel::hud

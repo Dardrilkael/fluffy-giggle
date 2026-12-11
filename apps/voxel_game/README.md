@@ -337,26 +337,31 @@ production-plan task that changes ownership or behavior edits this list
   remained stationary; its stationary frame-time/memory plateau is not moving
   streaming acceptance, and its 18 frames over 50 ms do not meet a no-hitch
   claim.
-- T3.1–T3.4 provide app-owned VXCH v1 chunk encoding, VXRG v1 sparse
-  32x32-chunk regions, saved-first streaming and bounded asynchronous saves,
-  with stable wire contracts in `libs/world/FORMAT.md`. Normal Play reads
-  compatible records from `saves/seed-<seed>/regions` inside existing bounded
-  streamer jobs; only a genuine miss generates. Corrupt, unsupported,
-  incompatible and I/O-failed records remain errors rather than silently
-  regenerating or overwriting data. Region updates validate old records,
-  preserve untouched VXCH bytes and atomically replace complete files. Every
-  real edit advances an app-owned revision, and successful writes clear only
-  their exact snapshot; generated and loaded terrain starts save-clean.
-  `ChunkSaveService` snapshots at most eight chunks per batch on the owner and
-  integrates at most two outcomes per normal update. One dedicated disk worker
-  performs all region, session, directory and recovery I/O: autosave runs every
-  five seconds, pause requests a nonblocking drain, and orderly exit flushes
-  remaining edits. Recovery content is written before its marker, regions and
-  the minimal identity-only session commit before cleanup; failures preserve
-  old saves and keep unsaved revisions dirty. Live corruption quarantine is
-  still T3.5. Player pose, inventory/tool wear, health, game time, full session
-  migrations and world management remain T3.6/T3.7. Native edit/quit/relaunch,
-  forced-process interruption and one-hour save acceptance have not been run.
+- T3.1–T3.5 provide app-owned VXCH v1 chunk encoding, VXRG v1 sparse
+  32x32-chunk regions, saved-first streaming, bounded asynchronous saves and
+  opt-in corruption recovery, with stable wire contracts in
+  `libs/world/FORMAT.md`. Normal Play reads compatible records from
+  `saves/seed-<seed>/regions` inside existing bounded streamer jobs; only a
+  genuine miss generates unconditionally. Production hands damaged or
+  incompatible data to the dedicated disk worker, which preserves valid sibling
+  records, quarantines the original to a fresh `.corrupt[.n]` path, activates a
+  validated regenerated region and returns the reloaded durable chunk. Sources
+  without that handler still reject damage, and I/O failures never regenerate
+  or overwrite data. Region updates validate old records, preserve untouched
+  VXCH bytes and atomically replace complete files. Every real edit advances an
+  app-owned revision, and successful writes clear only their exact snapshot;
+  generated and loaded terrain starts save-clean. `ChunkSaveService` snapshots
+  at most eight chunks per batch on the owner and integrates at most two
+  outcomes per normal update. One dedicated disk worker performs all region,
+  session, directory and recovery I/O: autosave runs every five seconds, pause
+  requests a nonblocking drain, and orderly exit flushes remaining edits.
+  Recovery content is written before its marker, regions and the minimal
+  identity-only session commit before cleanup; failures preserve old saves and
+  keep unsaved revisions dirty. Corruption incidents coalesce into one bounded
+  nonfatal HUD/log notice. Player pose, inventory/tool wear, health, game time,
+  full session migrations and world management remain T3.6/T3.7. Native
+  edit/quit/relaunch, forced-process interruption, visual recovery-notice and
+  one-hour save acceptance have not been run.
 - No lighting beyond one fixed directional light + ambient:
   `BlockDef::emitted_light` is declared but unused; there is no
   day/night cycle, fog or clouds (plan Phase 5).

@@ -199,6 +199,22 @@ if(TARGET test_voxel_chunk_saver)
   target_link_libraries(test_voxel_chunk_saver PRIVATE Threads::Threads)
 endif()
 
+# T3.5: bounded quarantine/regeneration, disk-worker isolation, failure
+# rollback and owner adoption only after a durable recovered region commits.
+ws_add_test(voxel_chunk_recovery
+  SOURCES src/world.cpp src/chunk_streamer.cpp
+          src/persistence/chunk_codec.cpp src/persistence/region_store.cpp
+          src/persistence/saved_chunk_source.cpp
+          src/persistence/chunk_saver.cpp tests/test_chunk_recovery.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::settings ws::platform)
+if(TARGET test_voxel_chunk_recovery)
+  target_include_directories(test_voxel_chunk_recovery PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
+  target_link_libraries(test_voxel_chunk_recovery PRIVATE Threads::Threads)
+endif()
+
 # Opt-in Release benchmarks; deliberately not CTest tests. The layout bench
 # samples the production plan once, then compares equal-resident-volume section
 # layouts. The generation bench times cumulative T2.6 passes over a fixed 3x3
