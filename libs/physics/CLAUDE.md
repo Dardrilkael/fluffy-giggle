@@ -274,6 +274,17 @@ world2d/world3d.cpp - the tests now pin it.
   checked against +-0.99*pi (both engines measure the UNWOUND relative
   angle - a limit beyond one turn is meaningless and Box2D asserts there).
 
+## Character-controller save/restore
+`ws::physics3d::CharacterPose` carries position, velocity and exact yaw/pitch.
+`CharacterController::pose()` exposes an immutable value snapshot and
+`restore_pose()` restores it without yaw normalization. Restore rejects
+nonfinite components and pitch outside the controller's +-1.5533-radian clamp;
+a rejected restore leaves the previous pose untouched. A successful restore
+clears grounded, coyote-time and buffered-jump state. Collision residency and
+overlap safety belong to the caller: this API restores controller state, not a
+world-safe spawn. `test_character_controller.cpp` pins bitwise-exact pose round
+trips, all rejection paths and buffered-input clearing.
+
 ## Tests
 `ctest --preset debug -R "physics|check_deps" --output-on-failure`
 (cwd in the repo root; the preset handles the build dir). Windows+MSVC and

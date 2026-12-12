@@ -2,11 +2,43 @@
 // implementation. See gameplay_session.hpp for the module's contract.
 #include "gameplay_session.hpp"
 
+#include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include "item_defs.hpp"
 
 namespace voxel::session {
+namespace {
+
+[[nodiscard]] bool resident_volume(const World& world,
+                                   const ws::physics3d::Aabb& bounds) noexcept {
+  // VoxelGrid3D is deliberately a local view. Validate residency separately so
+  // an AABB beyond its extent cannot escape the unloaded-is-solid rule.
+  const double min_x = std::floor(static_cast<double>(bounds.min.x));
+  const double min_z = std::floor(static_cast<double>(bounds.min.z));
+  const double max_x = std::ceil(static_cast<double>(bounds.max.x)) - 1.0;
+  const double max_z = std::ceil(static_cast<double>(bounds.max.z)) - 1.0;
+  constexpr double kIntMin = static_cast<double>(std::numeric_limits<int>::min());
+  constexpr double kIntMax = static_cast<double>(std::numeric_limits<int>::max());
+  if (min_x < kIntMin || min_x > kIntMax || max_x < kIntMin ||
+      max_x > kIntMax || min_z < kIntMin || min_z > kIntMax ||
+      max_z < kIntMin || max_z > kIntMax) {
+    return false;
+  }
+  for (std::int64_t z = static_cast<std::int64_t>(min_z);
+       z <= static_cast<std::int64_t>(max_z); ++z) {
+    for (std::int64_t x = static_cast<std::int64_t>(min_x);
+         x <= static_cast<std::int64_t>(max_x); ++x) {
+      const auto cell = ws::world::block_of(
+          static_cast<int>(x), 0, static_cast<int>(z), kChunkSizeX, kChunkSizeZ);
+      if (!world.has_chunk(cell.chunk.x, cell.chunk.z)) return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
 
 Session::Session() {
   // Starter supplies make the sandbox immediately playable; all later
@@ -97,6 +129,34 @@ void Session::select_hotbar(int index) {
   mining_.cancel();  // tool swap cancels any in-progress dig
 }
 
+bool Session::restore_progress(const Inventory& inventory, int hotbar_slot,
+                               double game_time_seconds) noexcept {
+  if (hotbar_slot < 0 || hotbar_slot >= hotbar::kSlots ||
+      !std::isfinite(game_time_seconds) || game_time_seconds < 0.0) {
+    return false;
+  }
+  inventory_ = inventory;
+  hotbar_ = hotbar_slot;
+  game_time_seconds_ = game_time_seconds;
+  mining_.cancel();
+  target_hit_ = {};
+  return true;
+}
+
+bool Session::restore_player_pose(
+    const ws::physics3d::CharacterPose& pose) noexcept {
+  const auto previous = player_.pose();
+  if (!player_.restore_pose(pose)) return false;
+  if (!resident_volume(world_, player_.bounds()) ||
+      world_.collision_grid().overlaps(player_.bounds())) {
+    (void)player_.restore_pose(previous);
+    return false;
+  }
+  target_hit_ = {};
+  mining_.cancel();
+  return true;
+}
+
 bool Session::craft(std::size_t recipe_index) {
   if (recipe_index >= kRecipes.size()) return false;
   return craft_recipe(inventory_, kRecipes[recipe_index]);
@@ -104,6 +164,7 @@ bool Session::craft(std::size_t recipe_index) {
 
 void Session::tick(const input::Intents& intents, float dt,
                    bool instant_dig) {
+  if (std::isfinite(dt) && dt > 0.0f) game_time_seconds_ += dt;
   // --- the controller tick -------------------------------------------------
   player_.tick(intents.move, dt, world_.collision_grid());
 

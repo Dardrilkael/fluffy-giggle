@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -121,7 +122,8 @@ class VoxelApp final : public ws::ui::App {
     const float requested =
         voxel::bench::bench_render_distance_from_env();
     if (requested > 0.0f) {
-      settings_.render_distance = std::clamp(requested, 16.0f, 512.0f);
+      render_distance_override_ = std::clamp(requested, 16.0f, 512.0f);
+      settings_.render_distance = *render_distance_override_;
     }
 
     // --- the world --------------------------------------------------------
@@ -268,6 +270,7 @@ class VoxelApp final : public ws::ui::App {
       request_stop();
       return;
     }
+    poll_session_load();
     const auto now = std::chrono::steady_clock::now();
     const float dt =
         last_time_.has_value()
@@ -281,12 +284,12 @@ class VoxelApp final : public ws::ui::App {
     timings.wall_frame_ms = std::max(0.0f, dt * 1000.0f);
     collect_gpu_stats(timings);
     const auto priority = session_.player().eye_position();
-    voxel_renderer_.set_priority_origin(priority.x, priority.z);
+    const float focus_x = awaiting_production_spawn_
+        ? static_cast<float>(production_spawn_.x) + 0.5f : priority.x;
+    const float focus_z = awaiting_production_spawn_
+        ? static_cast<float>(production_spawn_.z) + 0.5f : priority.z;
+    voxel_renderer_.set_priority_origin(focus_x, focus_z);
     if (streamer_enabled_ && world_loaded_) {
-      const float focus_x = awaiting_production_spawn_
-          ? static_cast<float>(production_spawn_.x) + 0.5f : priority.x;
-      const float focus_z = awaiting_production_spawn_
-          ? static_cast<float>(production_spawn_.z) + 0.5f : priority.z;
       streamer_.update(session_.world(), focus_x, focus_z);
       voxel_renderer_.request_dirty(session_.world(), 4);
       if (awaiting_production_spawn_) {
@@ -294,22 +297,43 @@ class VoxelApp final : public ws::ui::App {
             session_.world(), production_spawn_);
         const auto streaming = streamer_.stats();
         loader_.set_status(
-            "Streaming spawn collision area: " +
+            std::string(pending_saved_pose_ ? "Streaming saved position: "
+                                            : "Streaming spawn collision area: ") +
             std::to_string(neighborhood.resident) + "/" +
             std::to_string(neighborhood.required) + " resident, " +
             std::to_string(streaming.in_flight) + " in flight, " +
             std::to_string(streaming.failures) + " failed.");
         if (neighborhood.ready()) {
-          try {
-            session_.spawn_at(production_spawn_.x, production_spawn_.ground_y,
-                              production_spawn_.z);
+          bool entered = false;
+          if (pending_saved_pose_) {
+            const auto pose = *pending_saved_pose_;
+            pending_saved_pose_.reset();
+            entered = session_.restore_player_pose(pose);
+            if (!entered) {
+              // Never retarget a colliding saved pose. Keep the valid progress,
+              // but permanently switch this entry to the sampler's safe spawn.
+              production_spawn_ = loader_.production_spawn();
+              loader_.set_status(
+                  "Saved position is obstructed; streaming a safe spawn instead.");
+              ws::core::warn(
+                  "voxel: saved player position failed residency/collision validation; using safe spawn");
+            }
+          } else {
+            try {
+              session_.spawn_at(production_spawn_.x, production_spawn_.ground_y,
+                                production_spawn_.z);
+              entered = true;
+            } catch (const std::exception& exception) {
+              loader_.set_status(std::string("Could not spawn: ") + exception.what());
+              streamer_enabled_ = false;
+              awaiting_production_spawn_ = false;
+            }
+          }
+          if (entered) {
             awaiting_production_spawn_ = false;
+            session_save_ready_ = true;
             state_.enter_world();
             loader_.set_status("Production world ready.");
-          } catch (const std::exception& exception) {
-            loader_.set_status(std::string("Could not spawn: ") + exception.what());
-            streamer_enabled_ = false;
-            awaiting_production_spawn_ = false;
           }
         }
       }
@@ -371,13 +395,16 @@ class VoxelApp final : public ws::ui::App {
         break;
     }
     if (chunk_saver_) {
-      if (previous_state != voxel::game::GameState::Paused &&
-          state_.current() == voxel::game::GameState::Paused) {
-        chunk_saver_->request_flush();
+      if (session_save_ready_) {
+        if (previous_state != voxel::game::GameState::Paused &&
+            state_.current() == voxel::game::GameState::Paused) {
+          chunk_saver_->request_flush();
+        }
+        // Run after state dispatch so this frame's edits are in the snapshot.
+        // Disk I/O and serialization remain on the saver's dedicated worker.
+        refresh_session_snapshot();
+        chunk_saver_->update(session_.world(), dt, session_snapshot_);
       }
-      // Run after state dispatch so this frame's edits are in the snapshot.
-      // Disk I/O and serialization remain on the saver's dedicated worker.
-      chunk_saver_->update(session_.world(), dt);
       if (const auto error = chunk_saver_->take_error()) {
         ws::core::error("voxel: asynchronous save failed: {}", error->message);
       }
@@ -405,19 +432,116 @@ class VoxelApp final : public ws::ui::App {
   }
 
   [[nodiscard]] bool wants_frame() const override {
-    return loader_.generating() || (streamer_enabled_ && world_loaded_);
+    return loader_.generating() || session_load_pending_ ||
+           (streamer_enabled_ && world_loaded_);
   }
 
  private:
+  void refresh_session_snapshot() {
+    auto& snapshot = session_snapshot_;
+    snapshot.player = session_.player().pose();
+    snapshot.game_time_seconds = session_.game_time_seconds();
+    snapshot.hotbar_slot = session_.hotbar();
+    snapshot.settings = settings_;
+    for (std::size_t i = 0; i < voxel::kInventorySize; ++i) {
+      snapshot.inventory[i] = session_.inventory().slot(i);
+    }
+  }
+
+  void poll_session_load() {
+    if (!session_load_pending_ || !chunk_saver_) return;
+    auto result = chunk_saver_->take_session_load();
+    if (!result) return;
+    session_load_pending_ = false;
+    if (!result->has_value()) {
+      loader_.set_status("Could not load session: " + result->error().message +
+                         ". The original file was left unchanged.");
+      ws::core::error("voxel: session load rejected: {}", result->error().message);
+      return;
+    }
+
+    auto loaded = std::move(**result);
+    production_spawn_ = loader_.production_spawn();
+    pending_saved_pose_.reset();
+    if (loaded.found) {
+      session_snapshot_ = std::move(loaded.snapshot);
+      settings_ = session_snapshot_.settings;
+      if (render_distance_override_) {
+        settings_.render_distance = *render_distance_override_;
+      }
+      session_snapshot_.settings = settings_;
+      voxel::Inventory restored_inventory;
+      for (std::size_t i = 0; i < voxel::kInventorySize; ++i) {
+        restored_inventory.mutable_slot(i) = session_snapshot_.inventory[i];
+      }
+      if (!session_.restore_progress(restored_inventory,
+                                     session_snapshot_.hotbar_slot,
+                                     session_snapshot_.game_time_seconds)) {
+        // The worker already validated these fields; keep this guard at the
+        // owner boundary and never autosave over a session that was not adopted.
+        loader_.set_status("Could not adopt the loaded session; no save was written.");
+        ws::core::error("voxel: validated session progress could not be adopted");
+        return;
+      }
+
+      if (session_snapshot_.player) {
+        const auto& position = session_snapshot_.player->position;
+        const double x = std::floor(static_cast<double>(position.x));
+        const double z = std::floor(static_cast<double>(position.z));
+        constexpr auto kMinX = voxel::terrain_world_profile::kProductionOriginX;
+        constexpr auto kMinZ = voxel::terrain_world_profile::kProductionOriginZ;
+        constexpr auto kMaxX = kMinX +
+            voxel::terrain_world_profile::kProductionWidth;
+        constexpr auto kMaxZ = kMinZ +
+            voxel::terrain_world_profile::kProductionDepth;
+        if (x >= static_cast<double>(kMinX) && x < static_cast<double>(kMaxX) &&
+            z >= static_cast<double>(kMinZ) && z < static_cast<double>(kMaxZ)) {
+          // ground_y is only the descriptor's validity sentinel here. Exact Y,
+          // velocity and look are restored from pending_saved_pose_ below.
+          production_spawn_ = {static_cast<int>(x), 1, static_cast<int>(z)};
+          pending_saved_pose_ = session_snapshot_.player;
+        }
+      }
+    } else {
+      session_snapshot_ = voxel::persistence::default_session_snapshot(
+          session_snapshot_.identity);
+      session_snapshot_.created_unix_seconds =
+          std::chrono::duration_cast<std::chrono::seconds>(
+              std::chrono::system_clock::now().time_since_epoch()).count();
+      session_snapshot_.settings = settings_;
+    }
+
+    voxel::ChunkStreamer::Config config;
+    config.view_radius = std::max(1, static_cast<int>(
+        settings_.render_distance / static_cast<float>(voxel::kChunkSizeX)));
+    config.keep_radius = config.view_radius + 2;
+    streamer_.set_config(config);
+    world_loaded_ = true;
+    streamer_enabled_ = true;
+    awaiting_production_spawn_ = true;
+    loader_.set_status(pending_saved_pose_
+                           ? "Session loaded. Streaming saved position..."
+                           : "Session loaded. Streaming safe spawn...");
+  }
+
   void shutdown_persistence() {
     if (!chunk_saver_) return;
     // No new admission or eviction may race the final owner-thread drain.
     streamer_enabled_ = false;
     streamer_.clear();
-    if (const auto saved = chunk_saver_->flush(session_.world()); !saved) {
-      ws::core::error("voxel: orderly-exit save failed: {}",
-                      saved.error().message);
+    if (session_save_ready_) {
+      refresh_session_snapshot();
+      if (const auto saved = chunk_saver_->flush(session_.world(),
+                                                 session_snapshot_);
+          !saved) {
+        ws::core::error("voxel: orderly-exit save failed: {}",
+                        saved.error().message);
+      }
     }
+    session_save_ready_ = false;
+    session_load_pending_ = false;
+    awaiting_production_spawn_ = false;
+    pending_saved_pose_.reset();
     chunk_saver_.reset();
   }
 
@@ -435,6 +559,8 @@ class VoxelApp final : public ws::ui::App {
         voxel::terrain_world_profile::kContentVersion};
     chunk_saver_ = std::make_unique<voxel::persistence::ChunkSaveService>(
         persistence_files_, identity);
+    session_snapshot_ = voxel::persistence::default_session_snapshot(identity);
+    chunk_saver_->request_session_load();
     auto* const saver = chunk_saver_.get();
     auto source = std::make_shared<voxel::persistence::SavedChunkSource>(
         persistence_files_,
@@ -473,10 +599,12 @@ class VoxelApp final : public ws::ui::App {
         settings_.render_distance / static_cast<float>(voxel::kChunkSizeX)));
     config.keep_radius = config.view_radius + 2;
     streamer_.set_config(config);
-    world_loaded_ = true;
-    streamer_enabled_ = true;
-    awaiting_production_spawn_ = true;
-    loader_.set_status("Streaming spawn terrain...");
+    world_loaded_ = false;
+    streamer_enabled_ = false;
+    session_save_ready_ = false;
+    session_load_pending_ = true;
+    awaiting_production_spawn_ = false;
+    loader_.set_status("Loading world session...");
   }
 
   // --- the playing frame ----------------------------------------------------
@@ -628,6 +756,8 @@ class VoxelApp final : public ws::ui::App {
   voxel::VoxelRenderer voxel_renderer_;
   voxel::ChunkStreamer streamer_;
   std::unique_ptr<voxel::persistence::ChunkSaveService> chunk_saver_;
+  voxel::persistence::SessionSnapshot session_snapshot_{};
+  std::optional<float> render_distance_override_{};
   voxel::settings_menu::Settings settings_{};
   voxel::game::StateMachine state_{};
   voxel::input::Mapper input_{};
@@ -639,7 +769,10 @@ class VoxelApp final : public ws::ui::App {
 
   bool world_loaded_ = false;
   bool streamer_enabled_ = false;
+  bool session_load_pending_ = false;
+  bool session_save_ready_ = false;
   bool awaiting_production_spawn_ = false;
+  std::optional<ws::physics3d::CharacterPose> pending_saved_pose_{};
   voxel::ProductionSpawn production_spawn_{};
   bool entry_preview_loaded_ = false;
   r2d::Texture terrain_preview_texture_{};

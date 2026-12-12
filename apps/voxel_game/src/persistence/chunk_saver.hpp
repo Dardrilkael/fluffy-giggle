@@ -15,6 +15,7 @@
 #include <ws/platform/autosave.hpp>
 
 #include "persistence/saved_chunk_source.hpp"
+#include "persistence/session_snapshot.hpp"
 
 namespace voxel::persistence {
 
@@ -60,15 +61,33 @@ class ChunkSaveService {
   ChunkSaveService(const ChunkSaveService&) = delete;
   ChunkSaveService& operator=(const ChunkSaveService&) = delete;
 
+  struct SessionLoad {
+    bool found = false;
+    SessionSnapshot snapshot{};
+  };
+
+  // Initial session reads join the same one-thread disk queue as saves. The
+  // owner polls take_session_load; no live game object crosses to the worker.
+  void request_session_load();
+  [[nodiscard]] std::optional<ws::core::Result<SessionLoad>>
+  take_session_load();
+
   // One nonblocking owner-thread pass. elapsed_seconds uses the real frame
-  // clock, not the simulation's clamped physics step.
+  // clock, not the simulation's clamped physics step. The complete session is
+  // copied only when a batch is submitted. The compatibility overload saves a
+  // default v2 document for pre-T3.6 headless users.
+  void update(World& world, float elapsed_seconds,
+              const SessionSnapshot& session);
   void update(World& world, float elapsed_seconds);
   // Pause and other explicit save points request a full drain over later
-  // updates without blocking the frame.
+  // updates without blocking the frame. A request during an older active batch
+  // forces a fresh session batch even when every chunk is clean.
   void request_flush();
   // Orderly exit: wait for the dedicated worker, save every remaining dirty
-  // chunk, commit the session and finish recovery. The first failure is
-  // returned; old saves and unsaved revisions remain intact for a later retry.
+  // chunk, commit the supplied final session and finish recovery. The first
+  // failure is returned; old saves and unsaved revisions remain intact.
+  [[nodiscard]] ws::core::Status flush(World& world,
+                                       const SessionSnapshot& session);
   [[nodiscard]] ws::core::Status flush(World& world);
 
   // Called by a SavedChunkSource on a streamer worker after generation. The
@@ -101,7 +120,7 @@ class ChunkSaveService {
   };
   struct Batch {
     std::vector<Snapshot> snapshots;
-    std::string session_bytes;
+    SessionSnapshot session;
   };
   struct ChunkOutcome {
     ws::world::ChunkCoord coord{};
@@ -129,7 +148,8 @@ class ChunkSaveService {
   void collect_finish();
   void integrate(World& world, std::size_t max_completions);
   void finish_session_result();
-  void submit_batch(World& world, std::size_t max_snapshots);
+  void submit_batch(World& world, std::size_t max_snapshots,
+                    const SessionSnapshot& session);
   void submit_finish();
   void restore_lifecycle(Chunk& chunk) const noexcept;
   void note_error(const ws::core::Error& error);
@@ -143,9 +163,13 @@ class ChunkSaveService {
   SavedChunkSource source_;
   std::string session_path_;
   std::string recovery_root_;
-  std::string session_bytes_;
   ws::jobs::JobSystem jobs_{1};
 
+  ws::jobs::JobHandle<SessionLoad> session_load_job_{};
+  bool session_load_requested_ = false;
+  bool session_load_rejected_ = false;
+  std::optional<ws::core::Error> session_load_error_{};
+  std::optional<SessionSnapshot> active_session_{};
   ws::jobs::JobHandle<BatchResult> batch_job_{};
   ws::jobs::JobHandle<int> finish_job_{};
   std::size_t queued_snapshots_ = 0;

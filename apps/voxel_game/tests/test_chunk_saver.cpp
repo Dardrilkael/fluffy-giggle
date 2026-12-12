@@ -162,6 +162,32 @@ void wait_until(std::atomic<bool>& condition, std::atomic<bool>& release) {
       harness.config.recovery_clock, harness.config.ensure_directory};
 }
 
+[[nodiscard]] ws::core::Result<ChunkSaveService::SessionLoad> wait_for_load(
+    ChunkSaveService& saver) {
+  std::optional<ws::core::Result<ChunkSaveService::SessionLoad>> loaded;
+  for (int i = 0; i < 100000 && !loaded; ++i) {
+    loaded = saver.take_session_load();
+    if (!loaded) std::this_thread::yield();
+  }
+  REQUIRE(loaded.has_value());
+  return std::move(*loaded);
+}
+
+[[nodiscard]] voxel::persistence::SessionSnapshot complete_snapshot() {
+  auto snapshot = voxel::persistence::default_session_snapshot(kIdentity);
+  snapshot.world_name = "Persistent watershed";
+  snapshot.created_unix_seconds = 1765440000;
+  snapshot.game_time_seconds = 912.5;
+  snapshot.player = ws::physics3d::CharacterPose{
+      {4.5f, 72.25f, -8.75f}, {1.25f, -0.5f, 2.0f}, 7.25f, -1.125f};
+  snapshot.inventory[0] = {voxel::Item::iron_pickaxe, 1, 23};
+  snapshot.inventory[1] = {voxel::Item::glass, 7, 0};
+  snapshot.inventory[26] = {voxel::Item::coal, 64, 0};
+  snapshot.hotbar_slot = 7;
+  snapshot.settings = {0.0075f, 93.0f, 384.0f};
+  return snapshot;
+}
+
 TEST_CASE("chunk saver: one disk worker commits in recovery order") {
   Harness harness;
   ChunkSaveService saver{harness.files, kIdentity, harness.config};
@@ -441,6 +467,140 @@ TEST_CASE("chunk saver: autosave interval, pause request and orderly exit") {
   const auto sessions = saver.stats().session_commits;
   REQUIRE(saver.flush(world));  // clean orderly exit still commits the session
   CHECK(saver.stats().session_commits == sessions + 1);
+}
+
+TEST_CASE("chunk saver: edit quit relaunch restores blocks and every session field") {
+  Harness harness;
+  const auto saved = complete_snapshot();
+  {
+    ChunkSaveService saver{harness.files, kIdentity, harness.config};
+    World world = dirty_world(2);
+    REQUIRE(saver.flush(world, saved));
+  }
+
+  ChunkSaveService saver{harness.files, kIdentity, harness.config};
+  saver.request_session_load();
+  auto loaded = wait_for_load(saver);
+  REQUIRE(loaded.has_value());
+  REQUIRE(loaded->found);
+  const auto& session = loaded->snapshot;
+  CHECK(session.identity.seed == saved.identity.seed);
+  CHECK(session.identity.generator_version == saved.identity.generator_version);
+  CHECK(session.identity.content_version == saved.identity.content_version);
+  CHECK(session.world_name == saved.world_name);
+  CHECK(session.created_unix_seconds == saved.created_unix_seconds);
+  CHECK(session.game_time_seconds == saved.game_time_seconds);
+  REQUIRE(session.player.has_value());
+  CHECK(session.player->position.x == saved.player->position.x);
+  CHECK(session.player->position.y == saved.player->position.y);
+  CHECK(session.player->position.z == saved.player->position.z);
+  CHECK(session.player->velocity.x == saved.player->velocity.x);
+  CHECK(session.player->velocity.y == saved.player->velocity.y);
+  CHECK(session.player->velocity.z == saved.player->velocity.z);
+  CHECK(session.player->yaw_radians == saved.player->yaw_radians);
+  CHECK(session.player->pitch_radians == saved.player->pitch_radians);
+  CHECK(session.hotbar_slot == saved.hotbar_slot);
+  CHECK(session.settings.mouse_sensitivity == saved.settings.mouse_sensitivity);
+  CHECK(session.settings.fov_degrees == saved.settings.fov_degrees);
+  CHECK(session.settings.render_distance == saved.settings.render_distance);
+  for (std::size_t i = 0; i < voxel::kInventorySize; ++i) {
+    CHECK(session.inventory[i].item == saved.inventory[i].item);
+    CHECK(session.inventory[i].count == saved.inventory[i].count);
+    CHECK(session.inventory[i].wear == saved.inventory[i].wear);
+  }
+
+  SavedChunkSource source{harness.files, world_region_root(kIdentity.seed),
+                          kIdentity};
+  for (int i = 0; i < 2; ++i) {
+    const auto chunk = source.load_saved({i, 0});
+    REQUIRE(chunk.has_value());
+    CHECK(chunk->blocks[static_cast<std::size_t>(
+              voxel::block_index(0, 4, 0))] == Block::bricks);
+  }
+}
+
+TEST_CASE("chunk saver: clean chunks still autosave fresh player and time") {
+  Harness harness;
+  harness.config.autosave_seconds = 5.0f;
+  ChunkSaveService saver{harness.files, kIdentity, harness.config};
+  World world;
+  auto snapshot = complete_snapshot();
+  saver.update(world, 4.9f, snapshot);
+  CHECK(saver.stats().batches == 0);
+  snapshot.game_time_seconds = 1000.0;
+  snapshot.player->position.x = 19.25f;
+  saver.update(world, 0.1f, snapshot);
+  REQUIRE(saver.flush(world, snapshot));
+  CHECK(saver.stats().session_commits == 1);
+  CHECK(event_count(harness.files.events, ".vxr") == 0);
+
+  saver.request_session_load();
+  const auto loaded = wait_for_load(saver);
+  REQUIRE(loaded.has_value());
+  REQUIRE(loaded->found);
+  CHECK(loaded->snapshot.game_time_seconds == 1000.0);
+  REQUIRE(loaded->snapshot.player.has_value());
+  CHECK(loaded->snapshot.player->position.x == 19.25f);
+}
+
+TEST_CASE("chunk saver: final snapshot follows an older active batch") {
+  Harness harness;
+  ChunkSaveService saver{harness.files, kIdentity, harness.config};
+  World world = dirty_world(1);
+  auto first = complete_snapshot();
+  first.game_time_seconds = 1.0;
+  auto final = first;
+  final.game_time_seconds = 2.0;
+  final.player->pitch_radians = 0.75f;
+  harness.gate_first_region_write();
+
+  saver.request_flush();
+  saver.update(world, 0.0f, first);
+  wait_until(harness.writing, harness.release);
+  saver.request_flush();
+  saver.update(world, 0.0f, final);
+  CHECK(saver.stats().batches == 1);
+  harness.release.store(true);
+  REQUIRE(saver.flush(world, final));
+  CHECK(saver.stats().session_commits == 2);
+
+  saver.request_session_load();
+  const auto loaded = wait_for_load(saver);
+  REQUIRE(loaded.has_value());
+  REQUIRE(loaded->found);
+  CHECK(loaded->snapshot.game_time_seconds == 2.0);
+  REQUIRE(loaded->snapshot.player.has_value());
+  CHECK(loaded->snapshot.player->pitch_radians == 0.75f);
+}
+
+TEST_CASE("chunk saver: missing load is distinct from a durable session") {
+  Harness harness;
+  ChunkSaveService saver{harness.files, kIdentity, harness.config};
+  saver.request_session_load();
+  const auto loaded = wait_for_load(saver);
+  REQUIRE(loaded.has_value());
+  CHECK_FALSE(loaded->found);
+  CHECK(harness.files.events.empty());
+}
+
+TEST_CASE("chunk saver: rejected initial load cannot be overwritten") {
+  Harness harness;
+  const std::string future = R"({"version":999,"seed":42,"keep":"original"})";
+  harness.files.files[kSessionPath] = future;
+  ChunkSaveService saver{harness.files, kIdentity, harness.config};
+  saver.request_session_load();
+  const auto loaded = wait_for_load(saver);
+  REQUIRE_FALSE(loaded.has_value());
+  CHECK(harness.files.files.at(kSessionPath) == future);
+  const auto events = harness.files.events;
+
+  World world = dirty_world(1);
+  const auto snapshot = complete_snapshot();
+  saver.update(world, 100.0f, snapshot);
+  REQUIRE_FALSE(saver.flush(world, snapshot));
+  CHECK(harness.files.files.at(kSessionPath) == future);
+  CHECK(harness.files.events == events);
+  CHECK(world.find_chunk(0, 0)->state.is_dirty(DirtyFlag::kSave));
 }
 
 TEST_CASE("chunk saver: cancellation joins without clearing unsaved revisions") {

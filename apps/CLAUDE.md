@@ -371,9 +371,16 @@ batch), independent completion integration (two per update), five-second
 autosave, a nonblocking pause drain and a blocking orderly-exit flush. All
 FileSystem, directory and `ws::platform::Autosave` calls stay on that worker.
 Recovery content precedes its marker, region/session commits precede cleanup,
-and exact-revision completion keeps newer edits dirty. The minimal session JSON
-currently stores only seed and generator/content identity; player/inventory/time
-state, migrations and world management remain T3.6/T3.7. T3.5 recovery serializes
+and exact-revision completion keeps newer edits dirty. T3.6's versioned session
+JSON stores the complete player pose, all inventory stacks/tool wear, hotbar,
+game time, settings, world name/creation timestamp and seed/generator/content
+identity. `ws::settings::Migrations` explicitly upgrades identity-only v1;
+unknown root/nested fields survive, while malformed/newer/incompatible files
+fail without overwrite. Startup adopts the session before streaming/saving,
+streams the saved position's collision neighborhood and restores its exact pose
+only when resident and clear; failure permanently falls back to safe spawn.
+Clean chunks still permit periodic session commits and orderly exit captures a
+fresh final snapshot. T3.5 recovery serializes
 behind the same disk pool, validates the complete replacement, atomically
 quarantines to a fresh `.corrupt[.n]` path, activates and reloads before returning
 an owned durable chunk. The streamer never rereads after that handler, avoiding a

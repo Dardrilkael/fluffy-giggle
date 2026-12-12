@@ -29,9 +29,22 @@ struct CharacterTuning {
   float collision_skin = 0.001f;
 };
 
+struct CharacterPose {
+  ws::math::Vec3 position{};
+  ws::math::Vec3 velocity{};
+  float yaw_radians = 0.0f;
+  float pitch_radians = 0.0f;
+};
+
 class CharacterController {
  public:
   [[nodiscard]] bool spawn(const ws::math::Vec3& center) noexcept;
+
+  // Exact durable movement state. Restoring rejects non-finite components and
+  // pitches outside the controller's look limits, leaves the old pose unchanged
+  // on failure, and clears transient grounded/coyote/jump state on success.
+  [[nodiscard]] CharacterPose pose() const noexcept;
+  [[nodiscard]] bool restore_pose(const CharacterPose& pose) noexcept;
 
   struct MoveInput {
     bool forward = false;

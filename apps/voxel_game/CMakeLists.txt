@@ -10,7 +10,8 @@ target_sources(voxel_game PRIVATE
   src/production_spawn.cpp src/gameplay_session.cpp src/screens.cpp
   src/menus.cpp src/hud.cpp src/world_loader.cpp src/audio_bridge.cpp
   src/persistence/chunk_codec.cpp src/persistence/region_store.cpp
-  src/persistence/saved_chunk_source.cpp src/persistence/chunk_saver.cpp)
+  src/persistence/saved_chunk_source.cpp src/persistence/session_snapshot.cpp
+  src/persistence/chunk_saver.cpp)
 target_link_libraries(voxel_game PRIVATE Threads::Threads)
 target_include_directories(voxel_game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
@@ -189,7 +190,8 @@ endif()
 ws_add_test(voxel_chunk_saver
   SOURCES src/world.cpp src/persistence/chunk_codec.cpp
           src/persistence/region_store.cpp src/persistence/saved_chunk_source.cpp
-          src/persistence/chunk_saver.cpp tests/test_chunk_saver.cpp
+          src/persistence/chunk_saver.cpp src/persistence/session_snapshot.cpp
+          tests/test_chunk_saver.cpp
   LINK ws::ui
   DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::settings ws::platform)
 if(TARGET test_voxel_chunk_saver)
@@ -205,7 +207,8 @@ ws_add_test(voxel_chunk_recovery
   SOURCES src/world.cpp src/chunk_streamer.cpp
           src/persistence/chunk_codec.cpp src/persistence/region_store.cpp
           src/persistence/saved_chunk_source.cpp
-          src/persistence/chunk_saver.cpp tests/test_chunk_recovery.cpp
+          src/persistence/chunk_saver.cpp src/persistence/session_snapshot.cpp
+          tests/test_chunk_recovery.cpp
   LINK ws::ui
   DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::settings ws::platform)
 if(TARGET test_voxel_chunk_recovery)
@@ -213,6 +216,18 @@ if(TARGET test_voxel_chunk_recovery)
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
   target_link_libraries(test_voxel_chunk_recovery PRIVATE Threads::Threads)
+endif()
+
+# T3.6: complete versioned player/world session documents and migrations.
+ws_add_test(voxel_session_persistence
+  SOURCES src/persistence/session_snapshot.cpp
+          tests/test_session_persistence.cpp
+  LINK ws::ui
+  DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::settings)
+if(TARGET test_voxel_session_persistence)
+  target_include_directories(test_voxel_session_persistence PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_SOURCE_DIR}/libs/physics/include")
 endif()
 
 # Opt-in Release benchmarks; deliberately not CTest tests. The layout bench

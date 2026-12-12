@@ -230,6 +230,12 @@ Y space is headroom for later construction and content.
   preserves independently healthy sibling records and returns only a reloaded
   owned chunk for adoption. Sources without a recovery handler still reject
   damage; I/O failures are never healed.
+- [x] Save complete player/world session state (T3.6): exact
+  position/velocity/yaw/pitch, 27 inventory slots with tool wear, selected
+  hotbar slot, game time, settings overrides, world name/creation timestamp and
+  seed/generator/content identity. Versioned `ws::settings::json` migrates v1
+  explicitly, retains unknown fields, rejects unsupported/newer/incompatible
+  documents without overwrite and uses safe spawn for unsafe saved poses.
 - [x] Never serialize GPU meshes, rebuildable lighting or owner-thread state.
 
 The stable VXCH/VXRG wire contract is `libs/world/FORMAT.md`; its
@@ -243,10 +249,12 @@ production's explicit recovery path quarantines and regenerates it rather than
 migrating implicitly. Focused fake-filesystem tests cover saved hits/misses,
 revision-safe writes, owner edits during I/O, stale completions, independent
 budgets, cancellation, pause/exit, every recovery commit/cleanup failure and
-bounded truncation/bit-flip/malformed-directory sweeps. The minimal session
-stores world identity only: player pose, inventory, health and time remain T3.6,
-and native edit/quit/relaunch, interrupted-save, recovery-HUD and one-hour
-acceptance gates remain open.
+bounded truncation/bit-flip/malformed-directory sweeps. T3.6's v2 session
+round-trips every live gameplay field, including bitwise-exact controller pose
+and per-slot wear, and its edit/quit/relaunch test reconstructs both chunks and
+session through a fresh service. Health/survival state and world management are
+later tasks; native production-process relaunch, interrupted-save, recovery-HUD
+and one-hour acceptance gates remain open.
 
 ### 7 — lighting and fluids
 

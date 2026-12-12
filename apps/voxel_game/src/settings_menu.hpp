@@ -7,6 +7,8 @@
 
 #include <ws/ui/layout.hpp>
 
+#include "settings.hpp"
+
 namespace voxel::settings_menu {
 
 inline constexpr int kSliderCount = 3;
@@ -17,11 +19,7 @@ inline constexpr float kSliderHeight = 12.0f;
 inline constexpr float kSliderTop = 112.0f;
 inline constexpr float kSliderStep = 62.0f;
 
-struct Settings {
-  float mouse_sensitivity = 0.0025f;
-  float fov_degrees = 70.0f;
-  float render_distance = 260.0f;
-};
+using voxel::Settings;
 
 struct Slider {
   ws::ui::layout::Rect bounds{};

@@ -363,13 +363,14 @@ creation and `ws::platform::Autosave` operations execute in jobs on that
 worker. The frame/owner thread only copies immutable snapshots, submits and
 collects jobs, integrates owned results and mutates `World`.
 
-Normal Play saves every five seconds while dirty work exists, requests a full
-nonblocking drain on entry to `Paused`, and performs a blocking `flush()` on
-orderly shutdown. Shutdown first disables streamer admission, clears and joins
-its work, then drains the saver; no generation or eviction can race the final
-owner-thread pass. The saver updates after gameplay/state dispatch so edits
-from the current frame are included. Save failures are logged non-fatally;
-legacy/import generation-only modes remain unchanged.
+Normal Play saves every five seconds, even with clean chunks because pose/time
+continue changing, requests a full nonblocking drain on entry to `Paused`, and
+performs a blocking `flush()` on orderly shutdown. Shutdown first disables
+streamer admission, clears and joins its work, then drains the saver; no
+generation or eviction can race the final owner-thread pass. The saver updates
+after gameplay/state dispatch so edits from the current frame are included.
+Save failures are logged non-fatally; legacy/import generation-only modes
+remain unchanged.
 
 A batch owns at most eight immutable chunk snapshots by default. One batch is
 outstanding at a time, and a separate default budget integrates at most two
@@ -388,11 +389,12 @@ Failures re-mark `kSave` and retain the old saved revision. Ordinary updates do
 not immediately spin retrying a failed disk; an explicit flush authorizes an
 orderly retry, while periodic retry waits for a later autosave interval.
 
-The minimal `saves/seed-<seed>/session.json` currently contains only format
-version 1, seed, generator version and content version. Its commit sequence is:
+The complete `saves/seed-<seed>/session.json` is encoded before directory and
+recovery-marker operations. Its commit sequence is:
 
 ```text
-ensure world and region directories
+encode complete versioned session
+-> ensure world and region directories
 -> write recovery content, then its marker
 -> atomically commit each chunk snapshot
 -> atomically commit session.json only if the whole batch committed
@@ -407,10 +409,41 @@ does not rewrite clean regions. Cancellation conservatively leaves chunks dirty
 and retains recovery data; it never calls recovery cleanup. Cleanup failure is
 reported and the recoverable pair is not falsely discarded.
 
-Player pose, inventory/tool wear, health, game time, full session migrations
-and world management remain T3.6-T3.7. The phase's native edit/quit/relaunch,
-forced-process interruption and one-hour frame-spike acceptance runs have not
-been performed; focused deterministic tests do not replace those gates.
+## Complete player/world sessions (T3.6)
+
+`persistence/session_snapshot.*` owns an immutable, complete owner-to-worker
+session value and its version-2 `ws::settings::json` codec. It stores world
+name/creation timestamp, seed/generator/content identity, game time, settings,
+exact position/velocity/yaw/pitch, selected hotbar slot and all 27 inventory
+slots including per-stack tool wear. `ws::settings::Migrations` explicitly
+upgrades the identity-only v1 document with defaults and no fabricated pose.
+Unknown root, settings, player, position/velocity and per-slot fields survive a
+load/save round trip. Newer unsupported versions, identity mismatches,
+malformed metadata/settings and noncanonical stacks are hard errors. A
+structurally valid but unsafe/nonfinite-after-float-narrowing pose is discarded
+without discarding the other progress; live nonfinite values fail encoding.
+
+Initial loading runs on the same dedicated disk worker. Production adopts the
+loaded settings/progress and configures streaming before enabling any save.
+Saved X/Z selects the streaming focus; the exact pose is restored only after
+its collision neighborhood is resident and `Session::restore_player_pose` has
+validated both every overlapping chunk's residency and collision clearance.
+That explicit residency check is necessary because `VoxelGrid3D` is a local
+view: its unloaded-is-solid callback cannot protect an AABB wholly beyond the
+grid's extent. A rejected/colliding saved pose permanently switches this entry
+to the sampler-selected safe spawn; inventory, hotbar, time and settings still
+survive. Pending/rejected/future-version loads cannot be overwritten.
+
+The saver submits a copied `SessionSnapshot`, not worker-visible live state.
+An active older batch followed by a changed final snapshot forces a fresh
+session commit after the old one drains; an identical final snapshot reuses the
+active commit. Exact-revision chunk acknowledgement remains independent.
+Headless tests verify all fields, migration/unknown fields/malformed inputs and
+edit -> quit -> relaunch through a fresh service, including edited blocks,
+bitwise pose, every inventory slot and time. Health/survival state and world
+management remain later tasks. Native production-process relaunch,
+forced-process interruption, visual restoration and one-hour frame-spike
+acceptance have not been performed.
 
 ## Corruption quarantine and durable recovery (T3.5)
 

@@ -337,10 +337,11 @@ production-plan task that changes ownership or behavior edits this list
   remained stationary; its stationary frame-time/memory plateau is not moving
   streaming acceptance, and its 18 frames over 50 ms do not meet a no-hitch
   claim.
-- T3.1–T3.5 provide app-owned VXCH v1 chunk encoding, VXRG v1 sparse
-  32x32-chunk regions, saved-first streaming, bounded asynchronous saves and
-  opt-in corruption recovery, with stable wire contracts in
-  `libs/world/FORMAT.md`. Normal Play reads compatible records from
+- T3.1–T3.6 provide app-owned VXCH v1 chunk encoding, VXRG v1 sparse
+  32x32-chunk regions, saved-first streaming, bounded asynchronous saves,
+  opt-in corruption recovery and complete versioned player/world sessions, with
+  stable chunk/region wire contracts in `libs/world/FORMAT.md`. Normal Play
+  reads compatible records from
   `saves/seed-<seed>/regions` inside existing bounded streamer jobs; only a
   genuine miss generates unconditionally. Production hands damaged or
   incompatible data to the dedicated disk worker, which preserves valid sibling
@@ -355,12 +356,18 @@ production-plan task that changes ownership or behavior edits this list
   outcomes per normal update. One dedicated disk worker performs all region,
   session, directory and recovery I/O: autosave runs every five seconds, pause
   requests a nonblocking drain, and orderly exit flushes remaining edits.
-  Recovery content is written before its marker, regions and the minimal
-  identity-only session commit before cleanup; failures preserve old saves and
-  keep unsaved revisions dirty. Corruption incidents coalesce into one bounded
-  nonfatal HUD/log notice. Player pose, inventory/tool wear, health, game time,
-  full session migrations and world management remain T3.6/T3.7. Native
-  edit/quit/relaunch, forced-process interruption, visual recovery-notice and
+  Recovery content is written before its marker, regions and the session commit
+  before cleanup; failures preserve old saves and keep unsaved revisions dirty.
+  Corruption incidents coalesce into one bounded nonfatal HUD/log notice.
+  Session v2 stores exact position/velocity/yaw/pitch, all inventory slots/tool
+  wear, hotbar, game time, settings, world name/creation timestamp and identity;
+  v1 migrates explicitly and unknown fields survive. Startup loads before
+  streaming/saving, then restores a saved pose only when its collision
+  neighborhood is resident and clear, otherwise retaining other progress and
+  using safe spawn. Newer/malformed/incompatible sessions are not overwritten.
+  Deterministic tests cover edit/quit/relaunch and every session field.
+  Health/survival state and world management remain later tasks. Native
+  production-process relaunch, forced-process interruption, visual recovery and
   one-hour save acceptance have not been run.
 - No lighting beyond one fixed directional light + ambient:
   `BlockDef::emitted_light` is declared but unused; there is no

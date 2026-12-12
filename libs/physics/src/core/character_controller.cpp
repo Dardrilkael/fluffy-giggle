@@ -48,6 +48,30 @@ bool CharacterController::spawn(const ws::math::Vec3& center) noexcept {
   return true;
 }
 
+CharacterPose CharacterController::pose() const noexcept {
+  return CharacterPose{position_, velocity_, yaw_, pitch_};
+}
+
+bool CharacterController::restore_pose(const CharacterPose& pose) noexcept {
+  constexpr float kPitchLimit = 1.5533f;
+  const auto finite = [](float value) { return std::isfinite(value); };
+  if (!finite(pose.position.x) || !finite(pose.position.y) ||
+      !finite(pose.position.z) || !finite(pose.velocity.x) ||
+      !finite(pose.velocity.y) || !finite(pose.velocity.z) ||
+      !finite(pose.yaw_radians) || !finite(pose.pitch_radians) ||
+      pose.pitch_radians < -kPitchLimit || pose.pitch_radians > kPitchLimit) {
+    return false;
+  }
+  position_ = pose.position;
+  velocity_ = pose.velocity;
+  yaw_ = pose.yaw_radians;
+  pitch_ = pose.pitch_radians;
+  grounded_ = false;
+  coyote_time_ = 0.0f;
+  jump_buffer_ = 0.0f;
+  return true;
+}
+
 ws::physics3d::Aabb CharacterController::bounds() const noexcept {
   const ws::math::Vec3 half{tuning_.half_width, tuning_.half_height,
                             tuning_.half_width};

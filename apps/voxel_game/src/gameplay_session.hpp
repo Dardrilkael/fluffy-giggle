@@ -73,6 +73,18 @@ class Session {
   }
   void select_hotbar(int index);  // cancels any in-progress dig
   [[nodiscard]] int hotbar() const noexcept { return hotbar_; }
+  // Exact T3.6 restore: replaces every starter/progression slot rather than
+  // merging. Invalid time/selection leaves all progress unchanged.
+  [[nodiscard]] bool restore_progress(const Inventory& inventory,
+                                      int hotbar_slot,
+                                      double game_time_seconds) noexcept;
+  [[nodiscard]] double game_time_seconds() const noexcept {
+    return game_time_seconds_;
+  }
+  // Restores the exact controller pose only when its AABB is clear in the
+  // production collision view (unloaded/out-of-plan cells are solid).
+  [[nodiscard]] bool restore_player_pose(
+      const ws::physics3d::CharacterPose& pose) noexcept;
   // Craft by recipe index; false when materials are missing.
   [[nodiscard]] bool craft(std::size_t recipe_index);
 
@@ -107,6 +119,7 @@ class Session {
   ws::gameplay::MiningSession mining_{};
   World::RayHit target_hit_{};
   int hotbar_ = 0;
+  double game_time_seconds_ = 0.0;
   std::vector<ChunkEdit> edits_;
   std::vector<SoundEvent> sounds_;
 };

@@ -6,7 +6,6 @@
 
 #include <ws/jobs/errors.hpp>
 #include <ws/platform/locations.hpp>
-#include <ws/settings/json.hpp>
 
 namespace voxel::persistence {
 namespace {
@@ -17,16 +16,42 @@ namespace {
          state == ws::jobs::JobState::cancelled;
 }
 
-[[nodiscard]] std::string session_document(const WorldIdentity& identity) {
-  namespace json = ws::settings::json;
-  json::Object document;
-  document.set("version", json::Value::integer(1));
-  document.set("seed", json::Value::integer(identity.seed));
-  document.set("generator_version",
-               json::Value::integer(identity.generator_version));
-  document.set("content_version",
-               json::Value::integer(identity.content_version));
-  return json::write(json::Value::object(std::move(document)));
+[[nodiscard]] bool same_vec(const ws::math::Vec3& a,
+                            const ws::math::Vec3& b) noexcept {
+  return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+[[nodiscard]] bool same_session(const SessionSnapshot& a,
+                                const SessionSnapshot& b) {
+  if (a.identity.seed != b.identity.seed ||
+      a.identity.generator_version != b.identity.generator_version ||
+      a.identity.content_version != b.identity.content_version ||
+      a.world_name != b.world_name ||
+      a.created_unix_seconds != b.created_unix_seconds ||
+      a.game_time_seconds != b.game_time_seconds ||
+      a.hotbar_slot != b.hotbar_slot ||
+      a.settings.mouse_sensitivity != b.settings.mouse_sensitivity ||
+      a.settings.fov_degrees != b.settings.fov_degrees ||
+      a.settings.render_distance != b.settings.render_distance ||
+      a.player.has_value() != b.player.has_value() ||
+      a.retained != b.retained) {
+    return false;
+  }
+  if (a.player &&
+      (!same_vec(a.player->position, b.player->position) ||
+       !same_vec(a.player->velocity, b.player->velocity) ||
+       a.player->yaw_radians != b.player->yaw_radians ||
+       a.player->pitch_radians != b.player->pitch_radians)) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.inventory.size(); ++i) {
+    if (a.inventory[i].item != b.inventory[i].item ||
+        a.inventory[i].count != b.inventory[i].count ||
+        a.inventory[i].wear != b.inventory[i].wear) {
+      return false;
+    }
+  }
+  return true;
 }
 
 }  // namespace
@@ -38,8 +63,7 @@ ChunkSaveService::ChunkSaveService(ws::settings::FileSystem& files,
       config_(std::move(config)),
       source_(files, world_region_root(identity.seed), identity),
       session_path_(world_session_path(identity.seed)),
-      recovery_root_(world_root(identity.seed) + "/recovery"),
-      session_bytes_(session_document(identity)) {
+      recovery_root_(world_root(identity.seed) + "/recovery") {
   config_.autosave_seconds = std::max(0.0f, config_.autosave_seconds);
   config_.max_queued_snapshots = std::max<std::size_t>(
       1, config_.max_queued_snapshots);
@@ -61,6 +85,47 @@ ws::platform::Autosave ChunkSaveService::recovery() const {
   return ws::platform::Autosave{files_, session_path_, recovery_root_,
                                 config_.recovery_clock,
                                 config_.ensure_directory};
+}
+
+void ChunkSaveService::request_session_load() {
+  if (session_load_requested_) return;
+  session_load_requested_ = true;
+  session_load_rejected_ = false;
+  session_load_error_.reset();
+  session_load_job_ = jobs_.submit<SessionLoad>(
+      [this](ws::jobs::JobContext& context) -> ws::core::Result<SessionLoad> {
+        if (context.cancelled()) {
+          return ws::jobs::fail(ws::jobs::JobError::cancelled);
+        }
+        SessionLoad loaded;
+        if (!files_.exists(session_path_)) return loaded;
+        auto bytes = files_.read(session_path_);
+        if (!bytes) {
+          return ws::core::unexpected<ws::core::Error>(bytes.error());
+        }
+        auto snapshot = decode_session(*bytes, identity_);
+        if (!snapshot) {
+          return ws::core::unexpected<ws::core::Error>(snapshot.error());
+        }
+        loaded.found = true;
+        loaded.snapshot = std::move(*snapshot);
+        return loaded;
+      });
+}
+
+std::optional<ws::core::Result<ChunkSaveService::SessionLoad>>
+ChunkSaveService::take_session_load() {
+  if (!session_load_job_ || !terminal(session_load_job_.state())) {
+    return std::nullopt;
+  }
+  auto loaded = session_load_job_.take();
+  session_load_job_ = {};
+  if (!loaded) {
+    session_load_rejected_ = true;
+    session_load_error_ = loaded.error();
+    note_error(loaded.error());
+  }
+  return std::optional<ws::core::Result<SessionLoad>>{std::move(loaded)};
 }
 
 ws::core::Result<Chunk> ChunkSaveService::recover_corrupt_chunk(
@@ -104,11 +169,15 @@ ws::core::Result<Chunk> ChunkSaveService::recover_corrupt_chunk(
 ws::core::Result<ChunkSaveService::BatchResult> ChunkSaveService::run_batch(
     const Batch& batch, const ws::jobs::CancelToken& cancel) {
   if (cancel.cancelled()) return ws::jobs::fail(ws::jobs::JobError::cancelled);
+  auto session_bytes = encode_session(batch.session);
+  if (!session_bytes) {
+    return ws::core::unexpected<ws::core::Error>(session_bytes.error());
+  }
   WS_TRY(config_.ensure_directory(world_root(identity_.seed)));
   WS_TRY(config_.ensure_directory(world_region_root(identity_.seed)));
 
   auto recovery = this->recovery();
-  WS_TRY(recovery.snapshot(batch.session_bytes));
+  WS_TRY(recovery.snapshot(*session_bytes));
 
   BatchResult result;
   result.chunks.reserve(batch.snapshots.size());
@@ -133,7 +202,7 @@ ws::core::Result<ChunkSaveService::BatchResult> ChunkSaveService::run_batch(
     if (cancel.cancelled()) {
       return ws::jobs::fail(ws::jobs::JobError::cancelled);
     }
-    const auto session = files_.write(session_path_, batch.session_bytes);
+    const auto session = files_.write(session_path_, *session_bytes);
     if (session) {
       result.session_committed = true;
     } else {
@@ -192,6 +261,7 @@ void ChunkSaveService::collect_finish() {
   }
   ++recovery_finishes_;
   cycle_active_ = false;
+  active_session_.reset();
   session_needs_commit_ = false;
   retry_waiting_ = false;
   flush_requested_ = false;
@@ -246,7 +316,6 @@ void ChunkSaveService::finish_session_result() {
   if (!session_result_ready_ || !completed_.empty()) return;
   if (session_succeeded_) {
     ++session_commits_;
-    session_needs_commit_ = false;
   } else {
     session_needs_commit_ = true;
     retry_waiting_ = true;
@@ -259,9 +328,11 @@ void ChunkSaveService::finish_session_result() {
 }
 
 void ChunkSaveService::submit_batch(World& world,
-                                    std::size_t max_snapshots) {
+                                    std::size_t max_snapshots,
+                                    const SessionSnapshot& session) {
   Batch batch;
-  batch.session_bytes = session_bytes_;
+  batch.session = session;
+  active_session_ = session;
   batch.snapshots.reserve(max_snapshots);
   active_.clear();
   active_.reserve(max_snapshots);
@@ -291,7 +362,7 @@ void ChunkSaveService::submit_batch(World& world,
 
   queued_snapshots_ = batch.snapshots.size();
   cycle_active_ = true;
-  session_needs_commit_ = true;
+  session_needs_commit_ = false;
   retry_waiting_ = false;
   session_result_ready_ = false;
   session_succeeded_ = false;
@@ -340,12 +411,15 @@ ws::core::Status ChunkSaveService::first_error() const {
   return ws::core::fail(1, "voxel.save", "save did not complete");
 }
 
-void ChunkSaveService::update(World& world, float elapsed_seconds) {
+void ChunkSaveService::update(World& world, float elapsed_seconds,
+                              const SessionSnapshot& session) {
   collect_finish();
   collect_batch();
   integrate(world, config_.max_completions_per_update);
   finish_session_result();
-  if (!idle()) return;
+  // A pending or rejected initial load must never be overwritten by a default
+  // session. The owner adopts a successful load before enabling this path.
+  if (session_load_job_ || session_load_rejected_ || !idle()) return;
 
   elapsed_seconds_ += std::max(0.0f, elapsed_seconds);
   const bool due = config_.autosave_seconds > 0.0f &&
@@ -361,16 +435,22 @@ void ChunkSaveService::update(World& world, float elapsed_seconds) {
     session_needs_commit_ = true;
   }
   if (!cycle_active_) {
-    if (!due || !has_unsaved(world)) return;
+    // Pose/time advance with clean chunks, so every interval commits a complete
+    // fresh session. The immutable copy still happens only at submission.
+    if (!due) return;
     cycle_active_ = true;
     session_needs_commit_ = true;
   }
 
   if (has_unsaved(world) || session_needs_commit_) {
-    submit_batch(world, config_.max_queued_snapshots);
+    submit_batch(world, config_.max_queued_snapshots, session);
   } else {
     submit_finish();
   }
+}
+
+void ChunkSaveService::update(World& world, float elapsed_seconds) {
+  update(world, elapsed_seconds, default_session_snapshot(identity_));
 }
 
 void ChunkSaveService::request_flush() {
@@ -379,9 +459,25 @@ void ChunkSaveService::request_flush() {
   session_needs_commit_ = true;
 }
 
-ws::core::Status ChunkSaveService::flush(World& world) {
-  request_flush();
-  update(world, 0.0f);  // an idle explicit flush starts its own save cycle
+ws::core::Status ChunkSaveService::flush(World& world,
+                                         const SessionSnapshot& session) {
+  if (session_load_job_) {
+    return ws::core::fail(1, "voxel.save",
+                          "cannot flush before the initial session load is adopted");
+  }
+  if (session_load_rejected_) {
+    if (session_load_error_) {
+      return ws::core::unexpected<ws::core::Error>(*session_load_error_);
+    }
+    return ws::core::fail(1, "voxel.save", "initial session load was rejected");
+  }
+  // Reuse an active commit of the identical snapshot. A changed final snapshot
+  // still forces a fresh batch after the older one drains; failures always retry.
+  if (!cycle_active_ || retry_waiting_ || !active_session_ ||
+      !same_session(*active_session_, session)) {
+    request_flush();
+  }
+  update(world, 0.0f, session);  // an idle explicit flush starts its own cycle
   for (;;) {
     collect_finish();
     collect_batch();
@@ -400,11 +496,15 @@ ws::core::Status ChunkSaveService::flush(World& world) {
     if (!cycle_active_) return {};
 
     if (has_unsaved(world) || session_needs_commit_) {
-      submit_batch(world, config_.max_queued_snapshots);
+      submit_batch(world, config_.max_queued_snapshots, session);
     } else {
       submit_finish();
     }
   }
+}
+
+ws::core::Status ChunkSaveService::flush(World& world) {
+  return flush(world, default_session_snapshot(identity_));
 }
 
 void ChunkSaveService::cancel() noexcept {

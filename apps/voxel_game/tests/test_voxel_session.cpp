@@ -53,6 +53,60 @@ void settle(Session& session, int ticks = 180) {
 
 }  // namespace
 
+TEST_CASE("session: exact progress restore replaces starters and advances time") {
+  Session session;
+  voxel::Inventory saved;
+  saved.mutable_slot(0) = {Item::iron_pickaxe, 1, 23};
+  saved.mutable_slot(1) = {Item::glass, 7, 0};
+  saved.mutable_slot(26) = {Item::coal, 64, 0};
+  REQUIRE(session.restore_progress(saved, 7, 912.5));
+  CHECK(session.hotbar() == 7);
+  CHECK(session.game_time_seconds() == 912.5);
+  for (std::size_t i = 0; i < voxel::kInventorySize; ++i) {
+    CHECK(session.inventory().slot(i).item == saved.slot(i).item);
+    CHECK(session.inventory().slot(i).count == saved.slot(i).count);
+    CHECK(session.inventory().slot(i).wear == saved.slot(i).wear);
+  }
+  CHECK(session.inventory().slot(2).empty());  // starter stone did not merge
+  session.tick(idle(), kTick);
+  CHECK(session.game_time_seconds() == doctest::Approx(912.5 + kTick));
+  const double before = session.game_time_seconds();
+  CHECK_FALSE(session.restore_progress(saved, 9, 1.0));
+  CHECK(session.game_time_seconds() == before);
+  CHECK(session.hotbar() == 7);
+}
+
+TEST_CASE("session: saved pose requires a clear resident collision volume") {
+  Session session;
+  session.world().reset_empty();
+  (void)session.world().load_chunk(0, 0);
+  for (int z = 0; z < 8; ++z) {
+    for (int x = 0; x < 8; ++x) {
+      REQUIRE(session.world().set_block(x, 0, z, Block::stone));
+    }
+  }
+  session.spawn_at(2, 1, 2);
+  const ws::physics3d::CharacterPose restored{
+      {4.5f, 1.0f + session.player().tuning_half_height(), 4.5f},
+      {1.25f, -0.5f, 2.0f}, 7.25f, -1.125f};
+  REQUIRE(session.restore_player_pose(restored));
+  const auto actual = session.player().pose();
+  CHECK(actual.position.x == restored.position.x);
+  CHECK(actual.position.y == restored.position.y);
+  CHECK(actual.velocity.y == restored.velocity.y);
+  CHECK(actual.yaw_radians == restored.yaw_radians);
+  CHECK(actual.pitch_radians == restored.pitch_radians);
+
+  REQUIRE(session.world().set_block(4, 1, 4, Block::stone));
+  CHECK_FALSE(session.restore_player_pose(restored));
+  CHECK(session.player().position().x == actual.position.x);
+
+  const ws::physics3d::CharacterPose unloaded{
+      {100.5f, restored.position.y, 4.5f}, {}, 0.0f, 0.0f};
+  CHECK_FALSE(session.restore_player_pose(unloaded));
+  CHECK(session.player().position().x == actual.position.x);
+}
+
 TEST_CASE("session: the starter supplies and hotbar selection") {
   Session session;
   CHECK(session.inventory().slot(0).item == Item::grass);
