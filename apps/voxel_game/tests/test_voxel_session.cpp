@@ -449,15 +449,20 @@ TEST_CASE("menus: the panels' clicks resolve engine-free") {
   const float gx = fw * 0.5f - 350.0f + 28.0f;
   const float gy = (fh - 370.0f) * 0.5f + 100.0f;
 
-  // Inventory view: a hotbar slot selects, a bag slot swaps.
+  // Inventory view: storage occupies the first two rows; the hotbar is
+  // the bottom row, as in familiar survival-game inventories.
   auto click = voxel::menu_ui::inventory_click(true, fw, fh, gx + 10.0f,
                                                gy + 10.0f);
-  CHECK(click.kind == Kind::SelectHotbar);
-  CHECK(click.index == 0);
+  CHECK(click.kind == Kind::SwapSlot);
+  CHECK(click.index == 9);
   click = voxel::menu_ui::inventory_click(true, fw, fh, gx + 10.0f,
                                            gy + 56.0f + 10.0f);
   CHECK(click.kind == Kind::SwapSlot);
-  CHECK(click.index == 9);
+  CHECK(click.index == 18);
+  click = voxel::menu_ui::inventory_click(true, fw, fh, gx + 10.0f,
+                                           gy + 112.0f + 10.0f);
+  CHECK(click.kind == Kind::SelectHotbar);
+  CHECK(click.index == 0);
   click = voxel::menu_ui::inventory_click(true, fw, fh, 5.0f, 5.0f);
   CHECK(click.kind == Kind::None);
 
