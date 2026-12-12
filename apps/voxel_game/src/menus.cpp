@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <ctime>
+#include <initializer_list>
 
 #include "hud.hpp"
 #include "item_defs.hpp"
@@ -609,7 +610,7 @@ void draw_inventory(const Inventory& inventory, int hotbar,
   const float x = (frame_width - panel_w) * 0.5f;
   const float y = (frame_height - panel_h) * 0.5f;
 
-  // Soft dimmer + layered panel, matching the game's earthy palette.
+  // Darkened world view + the stone-gray inventory panel.
   r2d::draw_quad(0, 0, frame_width, frame_height, theme::overlay());
   theme::draw_panel(x, y, panel_w, panel_h);
   r2d::draw_quad(x + 3.0f, y + 3.0f, panel_w - 6.0f, 46.0f,
@@ -641,12 +642,14 @@ void draw_inventory(const Inventory& inventory, int hotbar,
         char amount[8];
         std::snprintf(amount, sizeof(amount), "%u", stack.count);
         (void)r2d::draw_text(sx + 30, sy + 33, amount, font,
+                             r2d::rgba(0, 0, 0, 235));
+        (void)r2d::draw_text(sx + 29, sy + 32, amount, font,
                              r2d::rgba(255, 255, 255));
       }
       if (slot_index < hotbar::kSlots) {
         char key[2] = {static_cast<char>('1' + slot_index), '\0'};
         (void)r2d::draw_text(sx + 4, sy + 3, key, font,
-                             r2d::rgba(190, 198, 184));
+                             r2d::rgba(55, 55, 55, 255));
       }
     }
 
@@ -662,15 +665,15 @@ void draw_inventory(const Inventory& inventory, int hotbar,
                           tiles);
       (void)r2d::draw_text(ix + 14, iy + 116,
                            items::name(selected_stack.item), font,
-                           r2d::rgba(246, 244, 232));
+                           theme::text_primary());
       char count[32];
       std::snprintf(count, sizeof(count), "Quantity: %u",
                     selected_stack.count);
       (void)r2d::draw_text(ix + 14, iy + 143, count, font,
-                           r2d::rgba(184, 194, 179));
+                           theme::text_secondary());
     } else {
       (void)r2d::draw_text(ix + 14, iy + 58, "Empty slot", font,
-                           r2d::rgba(155, 163, 165));
+                           theme::text_muted());
     }
     (void)r2d::draw_text(
         x + 28, y + panel_h - 34,
