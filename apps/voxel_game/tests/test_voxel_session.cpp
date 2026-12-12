@@ -460,7 +460,7 @@ TEST_CASE("menus: the panels' clicks resolve engine-free") {
   CHECK(click.kind == Kind::SwapSlot);
   CHECK(click.index == 18);
   click = voxel::menu_ui::inventory_click(true, fw, fh, gx + 10.0f,
-                                           gy + 112.0f + 10.0f);
+                                           gy + 112.0f + 16.0f + 10.0f);
   CHECK(click.kind == Kind::SelectHotbar);
   CHECK(click.index == 0);
   click = voxel::menu_ui::inventory_click(true, fw, fh, 5.0f, 5.0f);
