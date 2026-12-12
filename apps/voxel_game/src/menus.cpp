@@ -3,6 +3,7 @@
 #include "menus.hpp"
 
 #include <cstdio>
+#include <ctime>
 
 #include "hud.hpp"
 #include "item_defs.hpp"
@@ -18,6 +19,22 @@ namespace theme = voxel::ui_theme;
                                    float y) noexcept {
   return x >= rect.x && x < rect.x + rect.w &&
          y >= rect.y && y < rect.y + rect.h;
+}
+
+[[nodiscard]] inline std::string last_played_label(
+    std::int64_t unix_seconds) {
+  if (unix_seconds <= 0) return "NEVER PLAYED";
+  const std::time_t timestamp = static_cast<std::time_t>(unix_seconds);
+  std::tm utc{};
+#if defined(_WIN32)
+  if (gmtime_s(&utc, &timestamp) != 0) return "UNKNOWN";
+#else
+  if (gmtime_r(&timestamp, &utc) == nullptr) return "UNKNOWN";
+#endif
+  char label[24]{};
+  if (std::strftime(label, sizeof(label), "%Y-%m-%d", &utc) == 0)
+    return "UNKNOWN";
+  return label;
 }
 
 [[nodiscard]] inline UiRect entry_panel(float frame_width,
@@ -286,9 +303,10 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
       (void)r2d::draw_text(row.x + 14.0f, row.y + 6.0f, world.name.c_str(),
                            font, theme::text_primary());
       char details[96]{};
-      std::snprintf(details, sizeof(details), "SEED %u  |  LAST PLAYED %lld",
-                    world.seed,
-                    static_cast<long long>(world.last_played_unix_seconds));
+      const std::string played = last_played_label(
+          world.last_played_unix_seconds);
+      std::snprintf(details, sizeof(details), "SEED %u  |  LAST PLAYED %s",
+                    world.seed, played.c_str());
       (void)r2d::draw_text(row.x + 14.0f, row.y + 27.0f, details, font,
                            theme::text_secondary());
     }
