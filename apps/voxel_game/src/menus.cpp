@@ -571,16 +571,17 @@ InventoryAction inventory_click(bool inventory_view, float frame_width,
     const float gx = x + 28.0f, gy = y + 100.0f;
     for (int i = 0; i < static_cast<int>(kInventorySize); ++i) {
       const int col = i % 9, row = i / 9;
+      const int slot_index = row < 2 ? 9 + row * 9 + col : col;
       const float sx = gx + static_cast<float>(col) * 54.0f;
       const float sy = gy + static_cast<float>(row) * 56.0f;
       if (mouse_x < sx || mouse_x > sx + 48.0f ||
           mouse_y < sy || mouse_y > sy + 48.0f) {
         continue;
       }
-      if (i < hotbar::kSlots) {
-        return {InventoryAction::Kind::SelectHotbar, i};
+      if (slot_index < hotbar::kSlots) {
+        return {InventoryAction::Kind::SelectHotbar, slot_index};
       }
-      return {InventoryAction::Kind::SwapSlot, i};
+      return {InventoryAction::Kind::SwapSlot, slot_index};
     }
   } else {
     const float x = (frame_width - CraftPanel::kWidth) * 0.5f;
@@ -626,12 +627,14 @@ void draw_inventory(const Inventory& inventory, int hotbar,
     const float gx = x + 28.0f, gy = y + 100.0f;
     for (int i = 0; i < static_cast<int>(kInventorySize); ++i) {
       const int col = i % 9, row = i / 9;
+      // Storage first, hotbar last, without changing the backing slot indices.
+      const int slot_index = row < 2 ? 9 + row * 9 + col : col;
       const float sx = gx + static_cast<float>(col) * 54.0f;
       const float sy = gy + static_cast<float>(row) * 56.0f;
-      const bool selected = i == hotbar;
+      const bool selected = slot_index == hotbar;
       const bool hovered = mouse_x >= sx && mouse_x <= sx + 48.0f &&
                            mouse_y >= sy && mouse_y <= sy + 48.0f;
-      const auto& stack = inventory.slot(static_cast<std::size_t>(i));
+      const auto& stack = inventory.slot(static_cast<std::size_t>(slot_index));
       theme::draw_slot(sx, sy, 48.0f, 48.0f, selected, hovered);
       if (!stack.empty()) {
         hud::draw_item_icon(stack.item, sx + 8, sy + 7, 31, font, tiles);
@@ -640,8 +643,8 @@ void draw_inventory(const Inventory& inventory, int hotbar,
         (void)r2d::draw_text(sx + 30, sy + 33, amount, font,
                              r2d::rgba(255, 255, 255));
       }
-      if (i < hotbar::kSlots) {
-        char key[2] = {static_cast<char>('1' + i), '\0'};
+      if (slot_index < hotbar::kSlots) {
+        char key[2] = {static_cast<char>('1' + slot_index), '\0'};
         (void)r2d::draw_text(sx + 4, sy + 3, key, font,
                              r2d::rgba(190, 198, 184));
       }
