@@ -277,39 +277,32 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
     const UiRect raw_tab{panel.x + 28.0f, panel.y + 82.0f, 132.0f, 28.0f};
     const UiRect rgb_tab{panel.x + 166.0f, panel.y + 82.0f, 132.0f, 28.0f};
     const UiRect close{panel.x + 408.0f, panel.y + 82.0f, 132.0f, 28.0f};
-    r2d::draw_rounded_quad(raw_tab.x, raw_tab.y, raw_tab.w, raw_tab.h, 5.0f,
-                          model.combined_rgb ? theme::surface()
-                                             : theme::accent());
-    r2d::draw_rounded_quad(rgb_tab.x, rgb_tab.y, rgb_tab.w, rgb_tab.h, 5.0f,
-                          model.combined_rgb ? theme::accent()
-                                             : theme::surface());
+    r2d::draw_quad(raw_tab.x, raw_tab.y, raw_tab.w, raw_tab.h,
+                   model.combined_rgb ? theme::surface() : theme::accent());
+    r2d::draw_quad(rgb_tab.x, rgb_tab.y, rgb_tab.w, rgb_tab.h,
+                   model.combined_rgb ? theme::accent() : theme::surface());
     draw_entry_button(close, "WORLD LIST",
                       entry_hit(close, mouse_x, mouse_y), false, font);
     (void)r2d::draw_text(raw_tab.x + 13.0f, raw_tab.y + 7.0f, "RAW RGBA",
                          font, r2d::rgba(239, 243, 229));
     (void)r2d::draw_text(rgb_tab.x + 13.0f, rgb_tab.y + 7.0f, "COMBINED RGB",
                          font, r2d::rgba(239, 243, 229));
-    r2d::draw_rounded_quad(preview_x - 4.0f, preview_y - 4.0f,
-                           preview_size + 8.0f, preview_size + 8.0f, 6.0f,
-                           theme::panel_shadow());
-    r2d::draw_rounded_quad(preview_x - 2.0f, preview_y - 2.0f,
-                           preview_size + 4.0f, preview_size + 4.0f, 5.0f,
-                           theme::border());
+    theme::draw_panel(preview_x - 2.0f, preview_y - 2.0f,
+                      preview_size + 4.0f, preview_size + 4.0f);
     if (preview_texture.id != 0) {
       r2d::draw_quad(preview_x, preview_y, preview_size, preview_size,
                      r2d::rgba(255, 255, 255, 255), preview_texture);
     }
   } else {
     (void)r2d::draw_text(panel.x + 28.0f, panel.y + 88.0f, "WORLD SAVES",
-                         font, r2d::rgba(181, 194, 178));
+                         font, theme::text_secondary());
     const auto rows = entry_world_rows(frame_width, frame_height);
     const std::size_t begin = static_cast<std::size_t>(
         std::max(0, model.world_page)) * kEntryWorldRows;
     for (std::size_t i = 0; i < rows.size(); ++i) {
       const UiRect& row = rows[i];
       if (begin + i >= model.worlds.size()) {
-        r2d::draw_rounded_quad(row.x, row.y, row.w, row.h, 6.0f,
-                               theme::panel_inset());
+        theme::draw_slot(row.x, row.y, row.w, row.h, false, false);
         continue;
       }
       const EntryWorld& world = model.worlds[begin + i];
@@ -331,8 +324,8 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
                            theme::text_secondary());
     }
     if (model.worlds.empty()) {
-      r2d::draw_rounded_quad(panel.x + 28.0f, panel.y + 118.0f, 512.0f,
-                             100.0f, 7.0f, theme::panel_inset());
+      theme::draw_panel(panel.x + 28.0f, panel.y + 118.0f,
+                        512.0f, 100.0f);
       (void)r2d::draw_text(panel.x + 48.0f, panel.y + 145.0f,
                            "YOUR NEXT ADVENTURE STARTS HERE", font,
                            theme::text_primary());
@@ -351,12 +344,12 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
                       (model.worlds.size() + kEntryWorldRows - 1) /
                       kEntryWorldRows)));
     (void)r2d::draw_text(panel.x + 232.0f, panel.y + 406.0f, page, font,
-                         r2d::rgba(177, 191, 174));
+                         theme::text_muted());
     (void)r2d::draw_text(panel.x + 28.0f, panel.y + 440.0f,
                          "WORLD NAME  (type here; Backspace edits)", font,
-                         r2d::rgba(181, 194, 178));
-    r2d::draw_rounded_quad(panel.x + 28.0f, panel.y + 460.0f, 512.0f, 28.0f,
-                           5.0f, theme::panel_inset());
+                         theme::text_secondary());
+    theme::draw_slot(panel.x + 28.0f, panel.y + 460.0f,
+                     512.0f, 28.0f, false, false);
     r2d::draw_quad(panel.x + 34.0f, panel.y + 461.0f, 500.0f, 1.0f,
                    theme::border());
     (void)r2d::draw_text(panel.x + 40.0f, panel.y + 467.0f,
@@ -383,27 +376,27 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
                        "WORLD SEED", font, theme::text_secondary());
   char seed_text[48]{};
   std::snprintf(seed_text, sizeof(seed_text), "%u", model.seed);
-  r2d::draw_rounded_quad(controls_x + 118.0f, panel.y + 86.0f, 132.0f,
-                         30.0f, 5.0f, theme::panel_inset());
+  theme::draw_slot(controls_x + 118.0f, panel.y + 86.0f,
+                   132.0f, 30.0f, false, false);
   (void)r2d::draw_text(controls_x + 130.0f, panel.y + 94.0f,
                        seed_text, font, theme::text_primary());
   if (model.combined_rgb) {
     (void)r2d::draw_text(controls_x, panel.y + 190.0f,
                          "RGB uses source R, G and B bytes directly.", font,
-                         r2d::rgba(190, 201, 186));
+                         theme::text_secondary());
     (void)r2d::draw_text(controls_x, panel.y + 208.0f,
                          "No palette, scaling or channel remapping.", font,
-                         r2d::rgba(190, 201, 186));
+                         theme::text_secondary());
     (void)r2d::draw_text(controls_x, panel.y + 226.0f,
                          "Biome ID remains available in RAW RGBA.", font,
-                         r2d::rgba(190, 201, 186));
+                         theme::text_secondary());
   } else {
     (void)r2d::draw_text(controls_x, panel.y + 190.0f,
                          "R: height MSB    G: height LSB", font,
-                         r2d::rgba(190, 201, 186));
+                         theme::text_secondary());
     (void)r2d::draw_text(controls_x, panel.y + 208.0f,
                          "B: material/flags    A: biome ID", font,
-                         r2d::rgba(190, 201, 186));
+                         theme::text_secondary());
   }
   const auto controls = entry_seed_controls(frame_width, frame_height);
   for (const auto& control : controls) {
@@ -437,9 +430,8 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
                       tones[i]);
   }
   if (model.status != nullptr && !model.status->empty()) {
-    r2d::draw_rounded_quad(controls_x, panel.y + 494.0f,
-                           std::max(0.0f, panel.w - 584.0f), 36.0f, 5.0f,
-                           theme::panel_inset());
+    theme::draw_panel(controls_x, panel.y + 494.0f,
+                      std::max(0.0f, panel.w - 584.0f), 36.0f);
     (void)r2d::draw_text(controls_x + 8.0f, panel.y + 504.0f,
                          model.status->c_str(), font,
                          theme::text_secondary());
@@ -696,7 +688,11 @@ void draw_inventory(const Inventory& inventory, int hotbar,
       const bool hovered = mouse_x >= rx && mouse_x <= rx + CraftPanel::kRowW &&
                            mouse_y >= ry && mouse_y <= ry + CraftPanel::kRowH;
       theme::draw_slot(rx, ry, CraftPanel::kRowW, CraftPanel::kRowH,
-                       ready, hovered);
+                       false, hovered);
+      r2d::draw_quad(rx + 2.0f, ry + 2.0f, 3.0f,
+                     CraftPanel::kRowH - 4.0f,
+                     ready ? r2d::rgba(91, 160, 68, 255)
+                           : r2d::rgba(85, 85, 85, 255));
       hud::draw_item_icon(recipe.output, rx + 5, ry + 5, 24, font, tiles);
       char output[48];
       std::snprintf(output, sizeof(output), "%s x%u",
