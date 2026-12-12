@@ -20,6 +20,7 @@
 #include "input_mapper.hpp"
 #include "menus.hpp"
 #include "perf.hpp"
+#include "persistence/world_browser.hpp"
 #include "renderer.hpp"
 #include "settings_menu.hpp"
 #include "texture_atlas.hpp"
@@ -47,6 +48,10 @@ struct Context {
   bool* preview_loaded = nullptr;
   r2d::Texture* preview_texture = nullptr;
   bool* combined_rgb = nullptr;
+  persistence::WorldBrowser* worlds = nullptr;
+  std::string* world_name = nullptr;
+  int* world_page = nullptr;
+  bool* play_requested = nullptr;
   // A quit asked for mid-frame (the pause/entry menu's quit); the
   // shell honors it with request_stop() at the frame's end.
   bool* quit_requested = nullptr;

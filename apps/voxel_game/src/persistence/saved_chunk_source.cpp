@@ -65,18 +65,6 @@ namespace {
 
 }  // namespace
 
-std::string world_root(std::uint32_t seed) {
-  return "saves/seed-" + std::to_string(seed);
-}
-
-std::string world_region_root(std::uint32_t seed) {
-  return world_root(seed) + "/regions";
-}
-
-std::string world_session_path(std::uint32_t seed) {
-  return world_root(seed) + "/session.json";
-}
-
 void complete_chunk_save(Chunk& chunk,
                          std::uint64_t snapshot_revision) noexcept {
   if (snapshot_revision > chunk.saved_revision) {

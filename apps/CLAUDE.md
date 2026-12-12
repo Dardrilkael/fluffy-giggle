@@ -390,6 +390,25 @@ separate renames still need real process-interruption acceptance. One bounded
 owner-thread HUD/log notice coalesces incidents. Native edit/quit/relaunch,
 interrupted-process, visual-notice and one-hour save acceptance remain open.
 
+T3.7's `persistence/world_manifest.*` and `world_browser.*` add the atomic
+`saves/worlds.json` catalog and the title-screen world manager. Positive stable
+IDs own `worlds/<16-digit-id>` paths independently of display names; legacy
+`seed-<seed>` directories can be imported without moving or rewriting them.
+Names are trimmed, nonempty, at most 64 UTF-8 bytes and unique under ASCII case
+folding; IDs, names and relative paths cannot collide. Unknown root/entry JSON
+fields survive saves, corrupt/newer manifests fail without replacing visible or
+durable state, and last-played order is timestamp-descending then ID-ascending.
+A separate one-thread job pool serializes browser operations and native delete
+confirmation, returning owned snapshots to the render thread. Play completes
+`mark_played` before the save service exists, preventing concurrent manifest
+writers. That save worker reloads/merges the manifest and records prospective
+session/recovery/region/temp destinations before data writes, plus quarantine
+paths after recovery. Delete removes only recorded files through FileSystem;
+missing files are harmless, failures retain the entry, and unrecorded legacy,
+sibling and unrelated files are never recursively discovered or removed.
+Android's unavailable confirmation refuses deletion without changing the world.
+Native world-management interaction and the one-hour save capture remain open.
+
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the
 background, selects a deterministic safe spawn from final generated content

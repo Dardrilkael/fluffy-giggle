@@ -7,6 +7,8 @@
 #include <ws/jobs/errors.hpp>
 #include <ws/platform/locations.hpp>
 
+#include "persistence/world_manifest.hpp"
+
 namespace voxel::persistence {
 namespace {
 
@@ -54,16 +56,38 @@ namespace {
   return true;
 }
 
+[[nodiscard]] std::string world_relative_path(std::string_view root,
+                                              std::string_view path) {
+  const std::string prefix = std::string{root} + "/";
+  return path.starts_with(prefix) ? std::string{path.substr(prefix.size())}
+                                  : std::string{};
+}
+
+void record_path(std::vector<std::string>& paths, std::string path) {
+  if (path.empty()) return;
+  if (std::find(paths.begin(), paths.end(), path) == paths.end()) {
+    paths.push_back(std::move(path));
+  }
+}
+
+void record_file_and_temp(std::vector<std::string>& paths, std::string path) {
+  if (path.empty()) return;
+  record_path(paths, path);
+  record_path(paths, std::move(path) + ".tmp");
+}
+
 }  // namespace
 
 ChunkSaveService::ChunkSaveService(ws::settings::FileSystem& files,
                                    WorldIdentity identity, Config config)
     : files_(files),
       identity_(identity),
-      config_(std::move(config)),
-      source_(files, world_region_root(identity.seed), identity),
-      session_path_(world_session_path(identity.seed)),
-      recovery_root_(world_root(identity.seed) + "/recovery") {
+      config_(config),
+      world_root_(config.world_root.empty() ? world_root(identity.seed)
+                                            : config.world_root),
+      source_(files, world_root_ + "/regions", identity),
+      session_path_(world_root_ + "/session.json"),
+      recovery_root_(world_root_ + "/recovery") {
   config_.autosave_seconds = std::max(0.0f, config_.autosave_seconds);
   config_.max_queued_snapshots = std::max<std::size_t>(
       1, config_.max_queued_snapshots);
@@ -146,6 +170,12 @@ ws::core::Result<Chunk> ChunkSaveService::recover_corrupt_chunk(
         // the region again, but cannot invalidate this owned durable result.
         auto durable = source_.load_saved(replacement.coord);
         if (!durable) return durable;
+        if (recovered->replaced && !config_.manifest_path.empty()) {
+          const std::string quarantine = world_relative_path(
+              world_root_, recovered->quarantine_path);
+          WS_TRY(update_world_file_inventory(files_, config_.manifest_path,
+                                             config_.world_id, {quarantine}));
+        }
         if (recovered->replaced) {
           std::scoped_lock lock{recovery_notice_mutex_};
           if (!recovery_notice_) {
@@ -173,8 +203,15 @@ ws::core::Result<ChunkSaveService::BatchResult> ChunkSaveService::run_batch(
   if (!session_bytes) {
     return ws::core::unexpected<ws::core::Error>(session_bytes.error());
   }
-  WS_TRY(config_.ensure_directory(world_root(identity_.seed)));
-  WS_TRY(config_.ensure_directory(world_region_root(identity_.seed)));
+  WS_TRY(config_.ensure_directory(world_root_));
+  WS_TRY(config_.ensure_directory(world_root_ + "/regions"));
+  if (!config_.manifest_path.empty()) {
+    // Record every prospective destination before the recovery/data writes.
+    // Missing files are harmless on delete; unrecorded files are never removed.
+    WS_TRY(update_world_file_inventory(files_, config_.manifest_path,
+                                       config_.world_id,
+                                       batch.manifest_files));
+  }
 
   auto recovery = this->recovery();
   WS_TRY(recovery.snapshot(*session_bytes));
@@ -333,6 +370,16 @@ void ChunkSaveService::submit_batch(World& world,
   Batch batch;
   batch.session = session;
   active_session_ = session;
+  if (!config_.manifest_path.empty()) {
+    record_file_and_temp(batch.manifest_files, "session.json");
+    const auto recovery_files = recovery();
+    record_file_and_temp(batch.manifest_files,
+                         world_relative_path(world_root_,
+                                             recovery_files.autosave_path()));
+    record_file_and_temp(batch.manifest_files,
+                         world_relative_path(world_root_,
+                                             recovery_files.marker_path()));
+  }
   batch.snapshots.reserve(max_snapshots);
   active_.clear();
   active_.reserve(max_snapshots);
@@ -348,6 +395,11 @@ void ChunkSaveService::submit_batch(World& world,
     const std::uint64_t revision = chunk->edit_revision;
     batch.snapshots.push_back(Snapshot{chunk->coord, revision, *chunk});
     active_.push_back(Completion{chunk->coord, revision, {}});
+    if (!config_.manifest_path.empty()) {
+      record_file_and_temp(
+          batch.manifest_files,
+          "regions/" + region_filename(region_location(chunk->coord).region));
+    }
 
     // Saving is a real lifecycle only where the generic edge table permits it.
     // A meshing column remains meshing; its kSave flag still prevents eviction

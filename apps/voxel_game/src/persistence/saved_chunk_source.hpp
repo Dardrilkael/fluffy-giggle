@@ -13,27 +13,15 @@
 
 #include "chunk_source.hpp"
 #include "persistence/region_store.hpp"
+#include "persistence/world_identity.hpp"
+#include "persistence/world_paths.hpp"
 
 namespace voxel::persistence {
-
-// The seed selects the world root; the version pair is also present in every
-// VXCH record. There is no implicit migration between either version value.
-struct WorldIdentity {
-  std::uint32_t seed = 0;
-  std::uint32_t generator_version = 0;
-  std::uint32_t content_version = 0;
-};
 
 enum class ChunkSourceError : std::int32_t {
   incompatible_generator = 1,
   incompatible_content = 2,
 };
-
-// The default root is relative to the process working directory, matching the
-// existing preview files. World management/path selection arrives in T3.7.
-[[nodiscard]] std::string world_root(std::uint32_t seed);
-[[nodiscard]] std::string world_region_root(std::uint32_t seed);
-[[nodiscard]] std::string world_session_path(std::uint32_t seed);
 
 // A successful durable write advances saved_revision to the snapshot revision.
 // Only an unchanged edit_revision loses kSave; a newer edit remains dirty.

@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 
 #include "persistence/chunk_saver.hpp"
+#include "persistence/world_manifest.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -186,6 +187,18 @@ void wait_until(std::atomic<bool>& condition, std::atomic<bool>& release) {
   snapshot.hotbar_slot = 7;
   snapshot.settings = {0.0075f, 93.0f, 384.0f};
   return snapshot;
+}
+
+[[nodiscard]] voxel::persistence::WorldEntry managed_world(
+    Harness& harness, voxel::persistence::WorldId id = 123) {
+  voxel::persistence::WorldCatalog catalog{harness.files, "saves"};
+  REQUIRE(catalog.load());
+  auto entry = catalog.create("Managed watershed", kIdentity, 1765440000, id);
+  REQUIRE(entry.has_value());
+  harness.config.world_root = "saves/" + entry->path;
+  harness.config.manifest_path = "saves/worlds.json";
+  harness.config.world_id = id;
+  return *entry;
 }
 
 TEST_CASE("chunk saver: one disk worker commits in recovery order") {
@@ -601,6 +614,102 @@ TEST_CASE("chunk saver: rejected initial load cannot be overwritten") {
   CHECK(harness.files.files.at(kSessionPath) == future);
   CHECK(harness.files.events == events);
   CHECK(world.find_chunk(0, 0)->state.is_dirty(DirtyFlag::kSave));
+}
+
+TEST_CASE("chunk saver: managed paths and inventory precede every data write") {
+  Harness harness;
+  const auto entry = managed_world(harness);
+  const std::string root = harness.config.world_root;
+  const std::string region = root + "/regions/r.0.0.vxr";
+  const std::string session = root + "/session.json";
+  World world = dirty_world(1);
+  {
+    ChunkSaveService saver{harness.files, kIdentity, harness.config};
+    REQUIRE(saver.flush(world, complete_snapshot()));
+    CHECK(harness.files.files.contains(region));
+    CHECK(harness.files.files.contains(session));
+    CHECK_FALSE(harness.files.files.contains(kRegionPath));
+    CHECK_FALSE(harness.files.files.contains(kSessionPath));
+    const auto& events = harness.files.events;
+    CHECK(event_index(events, "write:saves/worlds.json") <
+          event_index(events, ".autosave"));
+    CHECK(event_index(events, "write:saves/worlds.json") <
+          event_index(events, ".vxr"));
+    CHECK(event_index(events, "write:saves/worlds.json") <
+          event_index(events, "write:" + session));
+  }
+
+  voxel::persistence::WorldCatalog catalog{harness.files, "saves"};
+  REQUIRE(catalog.load());
+  const auto* indexed = catalog.find(entry.id);
+  REQUIRE(indexed != nullptr);
+  for (const std::string& path : {
+           std::string{"session.json"}, std::string{"session.json.tmp"},
+           std::string{"regions/r.0.0.vxr"},
+           std::string{"regions/r.0.0.vxr.tmp"}}) {
+    CHECK(std::find(indexed->files.begin(), indexed->files.end(), path) !=
+          indexed->files.end());
+  }
+  CHECK(std::any_of(indexed->files.begin(), indexed->files.end(),
+                    [](const std::string& path) {
+                      return path.find(".autosave") != std::string::npos;
+                    }));
+  CHECK(std::any_of(indexed->files.begin(), indexed->files.end(),
+                    [](const std::string& path) {
+                      return path.find(".marker") != std::string::npos;
+                    }));
+
+  const std::string old_region = harness.files.files.at(region);
+  const std::string old_session = harness.files.files.at(session);
+  REQUIRE(world.set_block(0, 4, 0, Block::glass));
+  Chunk& new_region = world.load_chunk(32, 0);
+  new_region.generator_version = kIdentity.generator_version;
+  new_region.content_version = kIdentity.content_version;
+  new_region.state.lifecycle = ChunkLifecycle::kResident;
+  REQUIRE(world.set_block(32 * voxel::kChunkSizeX, 4, 0, Block::glass));
+  {
+    ChunkSaveService saver{harness.files, kIdentity, harness.config};
+    harness.files.fail_write_contains = "worlds.json";
+    harness.files.write_failures = 1;
+    REQUIRE_FALSE(saver.flush(world, complete_snapshot()));
+    CHECK(harness.files.files.at(region) == old_region);
+    CHECK(harness.files.files.at(session) == old_session);
+    CHECK(world.find_chunk(0, 0)->state.is_dirty(DirtyFlag::kSave));
+  }
+
+  harness.files.files[root + "/unrecorded.txt"] = "preserve";
+  harness.files.files["saves/unrelated.txt"] = "preserve";
+  REQUIRE(catalog.remove(entry.id));
+  CHECK_FALSE(harness.files.files.contains(region));
+  CHECK_FALSE(harness.files.files.contains(session));
+  CHECK(harness.files.files.at(root + "/unrecorded.txt") == "preserve");
+  CHECK(harness.files.files.at("saves/unrelated.txt") == "preserve");
+}
+
+TEST_CASE("chunk saver: managed world migrates an identity-only v1 session") {
+  Harness harness;
+  const auto entry = managed_world(harness);
+  const std::string session = harness.config.world_root + "/session.json";
+  harness.files.files[session] =
+      R"({"version":1,"seed":42,"generator_version":2,"content_version":1,"keep":"retained"})";
+  ChunkSaveService saver{harness.files, kIdentity, harness.config};
+  saver.request_session_load();
+  auto loaded = wait_for_load(saver);
+  REQUIRE(loaded.has_value());
+  REQUIRE(loaded->found);
+  CHECK(loaded->snapshot.world_name == "World");
+  CHECK(loaded->snapshot.created_unix_seconds == 0);
+  CHECK_FALSE(loaded->snapshot.player.has_value());
+  CHECK(loaded->snapshot.retained.find("keep") != nullptr);
+
+  loaded->snapshot.world_name = entry.name;
+  loaded->snapshot.created_unix_seconds = entry.created_unix_seconds;
+  World world;
+  REQUIRE(saver.flush(world, loaded->snapshot));
+  CHECK(harness.files.files.at(session).find("\"version\": 2") !=
+        std::string::npos);
+  CHECK(harness.files.files.at(session).find("\"keep\": \"retained\"") !=
+        std::string::npos);
 }
 
 TEST_CASE("chunk saver: cancellation joins without clearing unsaved revisions") {

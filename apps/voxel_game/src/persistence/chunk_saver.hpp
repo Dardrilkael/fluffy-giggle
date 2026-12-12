@@ -32,6 +32,12 @@ class ChunkSaveService {
     // lexical/fake-directory operation and a deterministic recovery clock.
     ws::platform::Autosave::DirEnsurer ensure_directory{};
     ws::platform::Autosave::Clock recovery_clock{};
+    // Empty keeps the pre-T3.7 seed-derived compatibility location. Production
+    // supplies the manifest entry's path and ID; only the disk worker updates
+    // that manifest's file inventory, never a shared owner-thread catalog.
+    std::string world_root;
+    std::string manifest_path;
+    std::uint64_t world_id = 0;
   };
 
   struct Stats {
@@ -121,6 +127,7 @@ class ChunkSaveService {
   struct Batch {
     std::vector<Snapshot> snapshots;
     SessionSnapshot session;
+    std::vector<std::string> manifest_files;
   };
   struct ChunkOutcome {
     ws::world::ChunkCoord coord{};
@@ -160,6 +167,7 @@ class ChunkSaveService {
   ws::settings::FileSystem& files_;
   WorldIdentity identity_{};
   Config config_{};
+  std::string world_root_;
   SavedChunkSource source_;
   std::string session_path_;
   std::string recovery_root_;

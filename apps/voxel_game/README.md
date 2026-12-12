@@ -19,14 +19,16 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
   addresses. The current production
   plan is a finite 4096×4096-block world centered on signed game coordinates
   `[-2048,2047]` (default seed `0xC0FFEE`).
-- **World entry screen**: choose or randomize a seed, then select **Play
-  World**. The app pre-warms shared plan hydrology on a worker, selects a
-  deterministic open-sky, non-water, structure-clear spawn from final generated
-  content, and waits for the plan-clipped 3×3 collision neighborhood before
-  entering gameplay; no preview is required. **Generate Optional PNG Preview**
-  separately exports a centered
-  256×256 region of the same plan for inspection or bounded import. **Load
-  Saved PNG / Preview** loads that export without starting gameplay.
+- **World management**: the title screen lists stable-ID worlds by last-played
+  time, five per page. Type a name and choose a seed to create a world; select a
+  row to load, rename or delete it. Renaming changes metadata, not the save
+  directory. Delete asks for native confirmation and removes only files recorded
+  for that world. **Import Current Seed** indexes an existing pre-T3.7
+  `saves/seed-<seed>` save without moving it. Play pre-warms shared plan
+  hydrology on a worker, selects a deterministic safe spawn when no valid saved
+  pose exists, and waits for the required collision neighborhood before entering
+  gameplay. **Generate Optional PNG Preview** separately exports a centered
+  256×256 region for inspection; it is never required to create or play a world.
 - **A first-person player**: WASD movement, mouse look, space jump
   (~1.5 m apex — clears a full block with margin), shift sprint. The
   player uses a backend-independent swept-AABB character controller
@@ -83,7 +85,11 @@ gameplay world-generation path.
 
 ## Generating and loading worlds
 
-**Play World** needs only the selected seed. It initializes the shared
+**Play World** uses the selected manifest entry's stable path and identity.
+Managed saves live under `saves/worlds/<16-digit-id>/`; imported old saves stay
+under `saves/seed-<seed>/`. The shared atomic `saves/worlds.json` catalog records
+names, IDs, paths, timestamps, seed/generator/content identity and known files.
+It initializes the shared
 4096×4096 plan hydrology once on a worker. Each generation job then samples
 its own 16×16 typed region plus a seven-cell halo (30×30, clipped at plan
 edges), caches the sampled columns and applies six ordered passes: sampled
@@ -267,6 +273,9 @@ src/persistence/chunk_saver.*
                       on the owner; one dedicated worker performs five-second
                       autosave, pause drain, orderly-exit flush and recovery
                       marker ordering without disk I/O in the frame loop.
+src/persistence/world_manifest.* / world_browser.*
+                      stable-ID atomic catalog, validated names/paths and
+                      recorded-file deletion on a serialized catalog worker.
 src/production_terrain.hpp/.cpp
                       pure sampled-halo generation, six ordered passes and
                       deterministic feature-site inspection.
@@ -337,13 +346,13 @@ production-plan task that changes ownership or behavior edits this list
   remained stationary; its stationary frame-time/memory plateau is not moving
   streaming acceptance, and its 18 frames over 50 ms do not meet a no-hitch
   claim.
-- T3.1–T3.6 provide app-owned VXCH v1 chunk encoding, VXRG v1 sparse
+- T3.1–T3.7 provide app-owned VXCH v1 chunk encoding, VXRG v1 sparse
   32x32-chunk regions, saved-first streaming, bounded asynchronous saves,
   opt-in corruption recovery and complete versioned player/world sessions, with
   stable chunk/region wire contracts in `libs/world/FORMAT.md`. Normal Play
-  reads compatible records from
-  `saves/seed-<seed>/regions` inside existing bounded streamer jobs; only a
-  genuine miss generates unconditionally. Production hands damaged or
+  reads compatible records from the selected stable-ID world (or its non-moving
+  legacy `saves/seed-<seed>` import) inside existing bounded streamer jobs; only
+  a genuine miss generates unconditionally. Production hands damaged or
   incompatible data to the dedicated disk worker, which preserves valid sibling
   records, quarantines the original to a fresh `.corrupt[.n]` path, activates a
   validated regenerated region and returns the reloaded durable chunk. Sources
@@ -366,9 +375,13 @@ production-plan task that changes ownership or behavior edits this list
   neighborhood is resident and clear, otherwise retaining other progress and
   using safe spawn. Newer/malformed/incompatible sessions are not overwritten.
   Deterministic tests cover edit/quit/relaunch and every session field.
-  Health/survival state and world management remain later tasks. Native
+  T3.7 adds stable-ID create/list/load/rename/delete and non-moving legacy
+  import. Catalog writes and native confirmation run on their own worker; delete
+  is limited to recorded files, so unrecorded legacy and unrelated files survive
+  by design. Health/survival state remains a later task. Native world-management,
   production-process relaunch, forced-process interruption, visual recovery and
-  one-hour save acceptance have not been run.
+  one-hour save acceptance have not been run. Android currently refuses delete
+  because native confirmation is unavailable there.
 - No lighting beyond one fixed directional light + ambient:
   `BlockDef::emitted_light` is declared but unused; there is no
   day/night cycle, fog or clouds (plan Phase 5).

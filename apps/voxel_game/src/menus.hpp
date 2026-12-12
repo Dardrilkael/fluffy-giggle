@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <ws/ui/renderer2d.hpp>
 
@@ -33,14 +34,26 @@ using UiRect = ws::ui::layout::Rect;
 
 // --- the entry (title/world) menu ------------------------------------------
 
+struct EntryWorld {
+  std::uint64_t id = 0;
+  std::string name;
+  std::uint32_t seed = 0;
+  std::int64_t last_played_unix_seconds = 0;
+};
+
 // Everything the entry menu paints and hit-tests against.
 struct EntryModel {
   bool generating = false;        // a generation job is in flight
-  bool preview_loaded = false;   // a terrain PNG preview is on screen
+  bool preview_loaded = false;   // the optional PNG preview covers the list
   bool combined_rgb = false;     // preview tab: combined RGB vs raw RGBA
   bool saved_available = false;  // a saved map exists on disk
   std::uint32_t seed = 0xC0FFEEu;
   const std::string* status = nullptr;  // the status line (may be empty)
+  std::vector<EntryWorld> worlds;
+  std::uint64_t selected_world = 0;
+  std::string world_name = "New World";
+  int world_page = 0;
+  bool catalog_busy = false;
 };
 
 // What one click on the entry screen asked for (engine-free resolution).
@@ -56,8 +69,17 @@ struct EntryAction {
     SeedRandom,    // seed randomize
     TabRaw,        // RAW RGBA preview tab
     TabRgb,        // COMBINED RGB preview tab
+    ClosePreview,  // return from the optional PNG to the world list
+    SelectWorld,   // world row; id identifies the stable manifest entry
+    WorldPrevious, // previous world-list page
+    WorldNext,     // next world-list page
+    CreateWorld,   // create a stable-ID world from name + current seed
+    ImportLegacy,  // index the existing seed-derived save without moving it
+    RenameWorld,   // metadata-only rename of the selected stable ID
+    DeleteWorld,   // worker-side native confirmation + recorded-file delete
   };
   Kind kind = Kind::None;
+  std::uint64_t id = 0;
 };
 
 [[nodiscard]] EntryAction entry_click(const EntryModel& model,

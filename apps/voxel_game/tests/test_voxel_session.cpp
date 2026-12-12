@@ -477,28 +477,82 @@ TEST_CASE("menus: the entry screen's clicks resolve engine-free") {
   using Model = voxel::menu_ui::EntryModel;
   constexpr float fw = 1280.0f, fh = 720.0f;
   // The panel geometry (entry_panel at 1280x720): x=80, y=40,
-  // w=1120, h=640.
-  const Model ready{false, true, false, true, 42u, nullptr};
-  // PLAY (button 2) at x=630, y=382, 520x48.
+  // w=1120, h=640. A stable selected world, not a PNG, enables Play.
+  Model ready{false, true, false, true, 42u, nullptr};
+  ready.worlds = {{7, "Watershed", 42, 1000}};
+  ready.selected_world = 7;
   auto action =
       voxel::menu_ui::entry_click(ready, fw, fh, 640.0f, 392.0f);
   CHECK(action.kind == Kind::Play);
-  // PLAY is seed-driven and does not require a PNG preview.
-  const Model no_preview{false, false, false, true, 42u, nullptr};
+  Model no_preview = ready;
+  no_preview.preview_loaded = false;
   action = voxel::menu_ui::entry_click(no_preview, fw, fh, 640.0f, 392.0f);
   CHECK(action.kind == Kind::Play);
-  // GENERATE (button 0) at y=266 works regardless of the preview.
+  Model unselected = no_preview;
+  unselected.selected_world = 0;
+  action = voxel::menu_ui::entry_click(unselected, fw, fh, 640.0f, 392.0f);
+  CHECK(action.kind == Kind::None);
+
+  // World rows carry the manifest's stable ID; world management never depends
+  // on the display name or the optional preview.
+  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 120.0f, 170.0f);
+  CHECK(action.kind == Kind::SelectWorld);
+  CHECK(action.id == 7);
+  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 150.0f, 550.0f);
+  CHECK(action.kind == Kind::CreateWorld);
+  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 450.0f, 550.0f);
+  CHECK(action.kind == Kind::ImportLegacy);
+  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 150.0f, 600.0f);
+  CHECK(action.kind == Kind::RenameWorld);
+  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 450.0f, 600.0f);
+  CHECK(action.kind == Kind::DeleteWorld);
+  action = voxel::menu_ui::entry_click(unselected, fw, fh, 150.0f, 600.0f);
+  CHECK(action.kind == Kind::None);
+  action = voxel::menu_ui::entry_click(unselected, fw, fh, 450.0f, 600.0f);
+  CHECK(action.kind == Kind::None);
+
+  for (int i = 1; i < 6; ++i) {
+    no_preview.worlds.push_back(
+        {static_cast<std::uint64_t>(7 + i), "Another",
+         42u + static_cast<std::uint32_t>(i), 1000});
+  }
+  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 520.0f, 450.0f);
+  CHECK(action.kind == Kind::WorldNext);
+  no_preview.world_page = 1;
+  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 130.0f, 450.0f);
+  CHECK(action.kind == Kind::WorldPrevious);
+  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 120.0f, 170.0f);
+  CHECK(action.kind == Kind::SelectWorld);
+  CHECK(action.id == 12);
+
+  // The preview is an overlay: it never turns its old world-list area into
+  // management actions, and WORLD LIST returns to the catalog.
+  action = voxel::menu_ui::entry_click(ready, fw, fh, 550.0f, 130.0f);
+  CHECK(action.kind == Kind::ClosePreview);
+  action = voxel::menu_ui::entry_click(ready, fw, fh, 150.0f, 550.0f);
+  CHECK(action.kind == Kind::None);
+
+  // GENERATE and the seed controls retain their previous geometry.
   action = voxel::menu_ui::entry_click(ready, fw, fh, 640.0f, 276.0f);
   CHECK(action.kind == Kind::Generate);
-  // The seed controls: - at (640,182,46x34), + at (696,182).
   action = voxel::menu_ui::entry_click(ready, fw, fh, 645.0f, 190.0f);
   CHECK(action.kind == Kind::SeedDec);
   action = voxel::menu_ui::entry_click(ready, fw, fh, 700.0f, 190.0f);
   CHECK(action.kind == Kind::SeedInc);
-  // While generating, everything but GENERATE is disabled.
-  const Model busy{true, true, false, true, 42u, nullptr};
+
+  Model busy = ready;
+  busy.generating = true;
   action = voxel::menu_ui::entry_click(busy, fw, fh, 640.0f, 392.0f);
   CHECK(action.kind == Kind::None);
+  Model catalog_busy = no_preview;
+  catalog_busy.catalog_busy = true;
+  for (const auto& point : {std::pair{640.0f, 392.0f},
+                            std::pair{120.0f, 170.0f},
+                            std::pair{150.0f, 550.0f}}) {
+    action = voxel::menu_ui::entry_click(catalog_busy, fw, fh, point.first,
+                                         point.second);
+    CHECK(action.kind == Kind::None);
+  }
 }
 
 TEST_CASE("session: state machine + session wiring is replay-safe") {

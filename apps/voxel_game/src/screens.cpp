@@ -2,6 +2,7 @@
 // screens.hpp.
 #include "screens.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <utility>
@@ -10,6 +11,7 @@
 
 #include "audio_bridge.hpp"
 #include "terrain_world_io.hpp"
+#include "terrain_world_profile.hpp"
 
 namespace voxel::screens {
 namespace r2d = ws::ui::r2d;
@@ -60,12 +62,22 @@ void refresh_preview_texture(const Context& context) {
   *context.preview_texture = new_texture;
 }
 
-void enter_current_world(const Context& context) {
-  // Production Play is seed-driven and never imports a preview. The app enters
-  // gameplay only after pre-warm and spawn-chunk residency have completed.
-  context.loader->start_play();
+void request_selected_world(const Context& context) {
+  const auto* selected = context.worlds->selected();
+  if (selected == nullptr) return;
+  // The app starts terrain preparation only after this serialized catalog write
+  // completes. The later save worker therefore cannot race this manifest update.
+  if (context.worlds->mark_played(selected->id)) {
+    *context.play_requested = true;
+  }
   (void)context.input->take_click();
   context.input->reset_look();
+}
+
+[[nodiscard]] voxel::persistence::WorldIdentity entry_identity(
+    const Context& context) {
+  return {context.loader->seed(), terrain_world_profile::kGeneratorVersion,
+          terrain_world_profile::kContentVersion};
 }
 
 void execute_entry_action(const Context& context,
@@ -97,7 +109,38 @@ void execute_entry_action(const Context& context,
                                    exception.what());
       }
       break;
-    case Kind::Play: enter_current_world(context); break;
+    case Kind::Play: request_selected_world(context); break;
+    case Kind::ClosePreview: *context.preview_loaded = false; break;
+    case Kind::SelectWorld:
+      if (context.worlds->select(action.id)) {
+        if (const auto* world = context.worlds->selected()) {
+          context.loader->set_seed(world->seed);
+          *context.world_name = world->name;
+        }
+      }
+      break;
+    case Kind::WorldPrevious:
+      *context.world_page = std::max(0, *context.world_page - 1);
+      break;
+    case Kind::WorldNext: ++*context.world_page; break;
+    case Kind::CreateWorld:
+      (void)context.worlds->create(*context.world_name,
+                                   entry_identity(context));
+      break;
+    case Kind::ImportLegacy:
+      (void)context.worlds->import_legacy(*context.world_name,
+                                          entry_identity(context));
+      break;
+    case Kind::RenameWorld:
+      if (const auto* world = context.worlds->selected()) {
+        (void)context.worlds->rename(world->id, *context.world_name);
+      }
+      break;
+    case Kind::DeleteWorld:
+      if (const auto* world = context.worlds->selected()) {
+        (void)context.worlds->request_delete(world->id);
+      }
+      break;
     case Kind::Quit: *context.quit_requested = true; break;
     case Kind::None: break;
   }
@@ -142,11 +185,26 @@ void refresh_completed_preview(const Context& context) {
 }
 
 void run_entry(const Context& context, float frame_width, float frame_height) {
-  const auto& status = context.loader->status();
-  const menu_ui::EntryModel model{
+  const auto& loader_status = context.loader->status();
+  const auto& browser_status = context.worlds->status();
+  const std::string& status = *context.preview_loaded ? loader_status
+                                                      : browser_status;
+  menu_ui::EntryModel model{
       context.loader->generating(), *context.preview_loaded,
       *context.combined_rgb, context.loader->saved_map_available(),
       context.loader->seed(), &status};
+  model.catalog_busy = context.worlds->busy() || *context.play_requested;
+  model.selected_world = context.worlds->selected_id();
+  model.world_name = *context.world_name;
+  const int pages = std::max(1, static_cast<int>(
+      (context.worlds->worlds().size() + 4) / 5));
+  *context.world_page = std::clamp(*context.world_page, 0, pages - 1);
+  model.world_page = *context.world_page;
+  model.worlds.reserve(context.worlds->worlds().size());
+  for (const auto& world : context.worlds->worlds()) {
+    model.worlds.push_back({world.id, world.name, world.seed,
+                            world.last_played_unix_seconds});
+  }
   if (context.input->take_click()) {
     execute_entry_action(
         context, menu_ui::entry_click(model, frame_width, frame_height,

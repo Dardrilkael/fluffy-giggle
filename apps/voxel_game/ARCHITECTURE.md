@@ -17,6 +17,8 @@ owning one seam:
 | `menus.hpp/.cpp` | entry/pause/settings/inventory painting and the engine-free click resolution |
 | `screens.hpp/.cpp` | the per-state frame bodies over the module bundle |
 | `world_loader.hpp/.cpp` | the title screen's seed lifecycle: async production-sampler pre-warm and safe-spawn selection, optional PNG previews and the env-var terrain import |
+| `persistence/world_manifest.*` | stable world IDs, validated display names/relative paths, atomic JSON catalog and recorded-file-only deletion |
+| `persistence/world_browser.*` | serialized create/import/rename/delete/mark-played jobs, worker-side native confirmation and owned world-list snapshots for the owner thread |
 | `production_terrain.hpp/.cpp` | pure sampled-halo → six-pass → owned-chunk generation, deterministic feature sites, finite-plan admission and the signed-game/plan coordinate boundary |
 | `production_spawn.hpp/.cpp` | deterministic safe-column search over final generated chunks before World residency, plus the plan-clipped 3×3 entry-collision neighborhood |
 | `production_content.hpp` | compiled ore and decoration rule tables, biome/support masks and the feature-halo derivation |
@@ -328,9 +330,10 @@ both arrive as owned worker results, adopt only on the owner thread, owe mesh
 work and remain save-clean. Streamer statistics count saved and generated
 adoptions separately.
 
-Normal Play selects `saves/seed-<seed>/regions` relative to the process working
-directory and constructs a `WorldIdentity` from the selected seed plus generator
-2/content 1. `SavedChunkSource` reads the saved chunk inside the streamer job,
+Normal Play selects the managed world's stable-ID path (or an imported
+`seed-<seed>` directory) relative to the process working directory and constructs
+a `WorldIdentity` from the manifest entry's seed plus generator 2/content 1.
+`SavedChunkSource` reads the saved chunk inside the streamer job,
 never synchronously in the frame loop. Only `RegionError::not_found` invokes the
 production generator. Corruption, truncation, unsupported data, version mismatch
 and I/O failure propagate as errors and cannot silently regenerate or overwrite
@@ -440,10 +443,60 @@ session commit after the old one drains; an identical final snapshot reuses the
 active commit. Exact-revision chunk acknowledgement remains independent.
 Headless tests verify all fields, migration/unknown fields/malformed inputs and
 edit -> quit -> relaunch through a fresh service, including edited blocks,
-bitwise pose, every inventory slot and time. Health/survival state and world
-management remain later tasks. Native production-process relaunch,
-forced-process interruption, visual restoration and one-hour frame-spike
-acceptance have not been performed.
+bitwise pose, every inventory slot and time. Health/survival state remains a
+later task. Native production-process relaunch, forced-process interruption,
+visual restoration and one-hour frame-spike acceptance have not been performed.
+
+## Stable world catalog and management (T3.7)
+
+`persistence/world_manifest.*` owns `saves/worlds.json`: positive signed-64-bit
+IDs, trimmed display names, save-root-relative paths, seed/generator/content
+identity, creation/last-played timestamps and a per-world file inventory. Managed
+worlds live at `worlds/<16-digit-id>`, so renaming never renames a directory.
+Names are limited to 64 UTF-8 bytes and unique under ASCII case folding; Unicode
+case folding is not claimed. Duplicate IDs, names and paths, unsafe separators,
+absolute/drive paths and `.`/`..` segments are rejected. Unknown root/entry JSON
+fields survive subsequent writes. Missing catalogs start empty; malformed or
+newer files preserve both their bytes and the previously visible in-memory list.
+Ordering is last-played descending, then ID ascending.
+
+`persistence/world_browser.*` owns a separate one-thread `ws::jobs::JobSystem`.
+Create, legacy import, rename, delete and mark-played reload and modify the
+catalog there and return an owned world-list snapshot; only the owner adopts it
+through `poll()`. Native confirmation blocks that worker, never the render loop.
+Unavailable confirmation, including the Android implementation, refuses deletion
+without changing the world. Selection and new operations are rejected while a
+request is active. Play marks the selected stable ID first and constructs the
+save service only after success, so browser and saver never write the manifest
+concurrently.
+
+Legacy import indexes `seed-<seed>` beneath the same save root without moving or
+rewriting its data. `world_paths.hpp` retains the old `saves/seed-<seed>` helper
+locations for imports, compatibility callers and deterministic benchmarks;
+metadata-only browser code does not depend on gameplay/world/physics headers.
+
+Deletion never enumerates directories, recursively removes a directory, or
+derives targets from a display name or seed. It calls `FileSystem::remove` only
+for paths recorded in the selected entry. Missing files are harmless; a failed
+remove leaves the entry available for inspection/retry. Unrecorded legacy files,
+siblings and unrelated save-root files are preserved. If a later manifest write
+fails after partial deletion, the durable old entry remains as a stale inventory
+rather than silently losing the index.
+
+The save worker reloads, merges and atomically writes the catalog before recovery
+or region/session data writes. It records prospective session, recovery, region
+and fixed-temp destinations; successful quarantine adds its `.corrupt` path.
+No-new-path updates avoid writes. Missing/corrupt catalogs and unknown IDs are
+hard save errors, never an invitation to invent a replacement index. This
+conservative protocol narrows the unrecorded-file window without widening the
+five-verb FileSystem API. It does not make multi-file deletion or recovery
+renames transactional.
+
+Fake filesystems and scripted/unavailable message boxes cover catalog failures,
+cancellation, managed paths, write ordering, v1 session migration and quarantine
+inventory. Engine-free menu tests cover stable-ID selection, pagination and
+disabled/busy actions. Native visual/interactive world management and the
+one-hour save-session frame-spike capture remain open.
 
 ## Corruption quarantine and durable recovery (T3.5)
 

@@ -32,6 +32,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include <ws/core/log.hpp>
 #include <ws/input/event.hpp>
@@ -51,6 +52,7 @@
 #include "perf.hpp"
 #include "persistence/chunk_saver.hpp"
 #include "persistence/saved_chunk_source.hpp"
+#include "persistence/world_browser.hpp"
 #include "production_spawn.hpp"
 #include "production_terrain.hpp"
 #include "renderer.hpp"
@@ -78,12 +80,49 @@ constexpr std::uint32_t kSeed = 0xC0FFEEu;
 constexpr int kWalkSpawnOriginZ = static_cast<int>(
     voxel::terrain_world_profile::kProductionOriginZ +
     voxel::terrain_world_profile::kProductionDepth - 1);
+
+void append_codepoint(std::string& text, std::uint32_t codepoint) {
+  char bytes[4]{};
+  std::size_t count = 0;
+  if (codepoint <= 0x7fu) {
+    bytes[0] = static_cast<char>(codepoint);
+    count = 1;
+  } else if (codepoint <= 0x7ffu) {
+    bytes[0] = static_cast<char>(0xc0u | (codepoint >> 6u));
+    bytes[1] = static_cast<char>(0x80u | (codepoint & 0x3fu));
+    count = 2;
+  } else if (codepoint <= 0xffffu &&
+             !(codepoint >= 0xd800u && codepoint <= 0xdfffu)) {
+    bytes[0] = static_cast<char>(0xe0u | (codepoint >> 12u));
+    bytes[1] = static_cast<char>(0x80u | ((codepoint >> 6u) & 0x3fu));
+    bytes[2] = static_cast<char>(0x80u | (codepoint & 0x3fu));
+    count = 3;
+  } else if (codepoint <= 0x10ffffu) {
+    bytes[0] = static_cast<char>(0xf0u | (codepoint >> 18u));
+    bytes[1] = static_cast<char>(0x80u | ((codepoint >> 12u) & 0x3fu));
+    bytes[2] = static_cast<char>(0x80u | ((codepoint >> 6u) & 0x3fu));
+    bytes[3] = static_cast<char>(0x80u | (codepoint & 0x3fu));
+    count = 4;
+  }
+  if (count != 0 && text.size() + count <= 64) {
+    text.append(bytes, count);
+  }
+}
+
+void erase_last_codepoint(std::string& text) {
+  while (!text.empty()) {
+    const char last = text.back();
+    text.pop_back();
+    if ((static_cast<unsigned char>(last) & 0xc0u) != 0x80u) break;
+  }
+}
 }  // namespace
 
 class VoxelApp final : public ws::ui::App {
  public:
   explicit VoxelApp(const ws::ui::AppConfig& config)
       : App(config),
+        world_browser_(persistence_files_, "saves", *message_boxes_),
         voxel_renderer_(jobs_),
         streamer_(jobs_, [](ws::world::ChunkCoord address,
                             const ws::jobs::CancelToken& cancel) {
@@ -112,10 +151,31 @@ class VoxelApp final : public ws::ui::App {
           return input_.mouse_button_pressed(ev.button == 0,
                                              state_.modal_ui());
         });
+    (void)d.dispatch<ws::input::TextInputEvent>(
+        [this](const ws::input::TextInputEvent& ev) {
+          if (state_.current() != voxel::game::GameState::EntryMenu ||
+              world_browser_.busy()) {
+            return false;
+          }
+          append_codepoint(world_name_input_, ev.codepoint);
+          return true;
+        });
+    (void)d.dispatch<ws::input::KeyPressedEvent>(
+        [this](const ws::input::KeyPressedEvent& ev) {
+          if (state_.current() != voxel::game::GameState::EntryMenu ||
+              world_browser_.busy() || ev.keycode != 259) {  // GLFW backspace
+            return false;
+          }
+          erase_last_codepoint(world_name_input_);
+          return true;
+        });
   }
 
   void on_setup() override {
     install_job_system(jobs_);
+    if (state_.current() == voxel::game::GameState::EntryMenu) {
+      (void)world_browser_.reload();
+    }
     // A benchmark distance override changes only the view range; the
     // world, seed, spawn point and camera orientation remain identical
     // between runs.
@@ -211,19 +271,8 @@ class VoxelApp final : public ws::ui::App {
     // --- audio: reusable DSP + geometry-derived early reflections ----------
     (void)audio_.init();
 
-    // Show an existing PNG immediately, but keep the 3D world unloaded
-    // until PLAY WORLD is selected. The channel sheet is display-only.
-    if (state_.current() == voxel::game::GameState::EntryMenu &&
-        loader_.saved_map_available()) {
-      try {
-        voxel::screens::load_saved_preview(
-            context(),
-            "Saved PNG preview ready. Press PLAY WORLD to enter.");
-      } catch (const std::exception& exception) {
-        loader_.set_status(std::string("Could not preview saved PNG: ") +
-                           exception.what());
-      }
-    }
+    // The title opens on the manifest's world list. PNG generation/loading is an
+    // explicit optional preview overlay and never selects or creates a world.
 
     // --- the gameplay pointer: hidden from the first frame ----------------
     set_cursor_mode(state_.modal_ui() ? ws::ui::CursorMode::normal
@@ -256,6 +305,16 @@ class VoxelApp final : public ws::ui::App {
   void on_update() override {
     if (dead_) {
       return;
+    }
+    world_browser_.poll();
+    if (play_requested_ && !world_browser_.busy()) {
+      play_requested_ = false;
+      const auto* selected = world_browser_.selected();
+      if (world_browser_.last_succeeded() && selected != nullptr) {
+        active_world_ = *selected;
+        loader_.set_seed(active_world_.seed);
+        loader_.start_play();
+      }
     }
     const auto loader_state = loader_.poll();
     if (loader_state == voxel::loader::WorldLoader::State::PreviewReady) {
@@ -432,8 +491,8 @@ class VoxelApp final : public ws::ui::App {
   }
 
   [[nodiscard]] bool wants_frame() const override {
-    return loader_.generating() || session_load_pending_ ||
-           (streamer_enabled_ && world_loaded_);
+    return loader_.generating() || world_browser_.busy() || play_requested_ ||
+           session_load_pending_ || (streamer_enabled_ && world_loaded_);
   }
 
  private:
@@ -510,6 +569,12 @@ class VoxelApp final : public ws::ui::App {
               std::chrono::system_clock::now().time_since_epoch()).count();
       session_snapshot_.settings = settings_;
     }
+    if (active_world_.id != 0) {
+      // The manifest owns display metadata. In particular, a v1 session's
+      // migration defaults never replace the managed world's real name/date.
+      session_snapshot_.world_name = active_world_.name;
+      session_snapshot_.created_unix_seconds = active_world_.created_unix_seconds;
+    }
 
     voxel::ChunkStreamer::Config config;
     config.view_radius = std::max(1, static_cast<int>(
@@ -557,14 +622,25 @@ class VoxelApp final : public ws::ui::App {
     const voxel::persistence::WorldIdentity identity{
         loader_.seed(), voxel::terrain_world_profile::kGeneratorVersion,
         voxel::terrain_world_profile::kContentVersion};
+    const bool managed_world = active_world_.id != 0;
+    const std::string root = managed_world
+        ? world_browser_.save_root() + "/" + active_world_.path
+        : voxel::persistence::world_root(loader_.seed());
+    voxel::persistence::ChunkSaveService::Config save_config;
+    save_config.world_root = root;
+    if (managed_world) {
+      save_config.manifest_path = world_browser_.save_root() + "/worlds.json";
+      save_config.world_id = active_world_.id;
+    }
     chunk_saver_ = std::make_unique<voxel::persistence::ChunkSaveService>(
-        persistence_files_, identity);
+        persistence_files_, identity, std::move(save_config));
     session_snapshot_ = voxel::persistence::default_session_snapshot(identity);
+    session_snapshot_.world_name = managed_world ? active_world_.name : "World";
+    session_snapshot_.created_unix_seconds = active_world_.created_unix_seconds;
     chunk_saver_->request_session_load();
     auto* const saver = chunk_saver_.get();
     auto source = std::make_shared<voxel::persistence::SavedChunkSource>(
-        persistence_files_,
-        voxel::persistence::world_region_root(loader_.seed()), identity,
+        persistence_files_, root + "/regions", identity,
         [saver](const voxel::Chunk& replacement,
                 const ws::core::Error& damaged_error) {
           return saver->recover_corrupt_chunk(replacement, damaged_error);
@@ -656,6 +732,10 @@ class VoxelApp final : public ws::ui::App {
             &entry_preview_loaded_,
             &terrain_preview_texture_,
             &combined_rgb_preview_,
+            &world_browser_,
+            &world_name_input_,
+            &world_page_,
+            &play_requested_,
             &quit_requested_};
   }
 
@@ -751,12 +831,19 @@ class VoxelApp final : public ws::ui::App {
   // stops admission, drains saves, then streamer/renderer join their handles
   // before the shared pool and persistence seam are destroyed.
   ws::settings::StdFileSystem persistence_files_{};
+  std::unique_ptr<ws::platform::MessageBoxes> message_boxes_ =
+      ws::platform::make_message_boxes();
+  voxel::persistence::WorldBrowser world_browser_;
   ws::jobs::JobSystem jobs_{};
   voxel::session::Session session_{};
   voxel::VoxelRenderer voxel_renderer_;
   voxel::ChunkStreamer streamer_;
   std::unique_ptr<voxel::persistence::ChunkSaveService> chunk_saver_;
+  voxel::persistence::WorldEntry active_world_{};
   voxel::persistence::SessionSnapshot session_snapshot_{};
+  std::string world_name_input_ = "New World";
+  int world_page_ = 0;
+  bool play_requested_ = false;
   std::optional<float> render_distance_override_{};
   voxel::settings_menu::Settings settings_{};
   voxel::game::StateMachine state_{};

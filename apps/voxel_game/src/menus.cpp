@@ -37,6 +37,29 @@ namespace r2d = ws::ui::r2d;
            {panel.x + 672.0f, y, panel.w - 700.0f, 34.0f}}};
 }
 
+inline constexpr std::size_t kEntryWorldRows = 5;
+
+[[nodiscard]] inline std::array<UiRect, kEntryWorldRows> entry_world_rows(
+    float frame_width, float frame_height) {
+  const UiRect panel = entry_panel(frame_width, frame_height);
+  std::array<UiRect, kEntryWorldRows> rows{};
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    rows[i] = {panel.x + 28.0f,
+               panel.y + 118.0f + static_cast<float>(i) * 54.0f,
+               512.0f, 48.0f};
+  }
+  return rows;
+}
+
+[[nodiscard]] inline std::array<UiRect, 4> entry_world_actions(
+    float frame_width, float frame_height) {
+  const UiRect panel = entry_panel(frame_width, frame_height);
+  return {{{panel.x + 28.0f, panel.y + 496.0f, 250.0f, 38.0f},
+           {panel.x + 290.0f, panel.y + 496.0f, 250.0f, 38.0f},
+           {panel.x + 28.0f, panel.y + 544.0f, 250.0f, 38.0f},
+           {panel.x + 290.0f, panel.y + 544.0f, 250.0f, 38.0f}}};
+}
+
 [[nodiscard]] inline std::array<UiRect, 4> entry_buttons(
     float frame_width, float frame_height) {
   const UiRect panel = entry_panel(frame_width, frame_height);
@@ -54,27 +77,74 @@ EntryAction entry_click(const EntryModel& model, float frame_width,
   const UiRect panel = entry_panel(frame_width, frame_height);
   const UiRect raw_tab{panel.x + 28.0f, panel.y + 82.0f, 132.0f, 28.0f};
   const UiRect rgb_tab{panel.x + 166.0f, panel.y + 82.0f, 132.0f, 28.0f};
-  if (entry_hit(raw_tab, mouse_x, mouse_y)) {
+  const UiRect close_preview{panel.x + 408.0f, panel.y + 82.0f, 132.0f, 28.0f};
+  if (model.preview_loaded && entry_hit(raw_tab, mouse_x, mouse_y)) {
     action.kind = EntryAction::Kind::TabRaw;
     return action;
   }
-  if (entry_hit(rgb_tab, mouse_x, mouse_y)) {
+  if (model.preview_loaded && entry_hit(rgb_tab, mouse_x, mouse_y)) {
     action.kind = EntryAction::Kind::TabRgb;
     return action;
   }
+  if (model.preview_loaded && entry_hit(close_preview, mouse_x, mouse_y)) {
+    action.kind = EntryAction::Kind::ClosePreview;
+    return action;
+  }
+
+  if (!model.preview_loaded && !model.catalog_busy) {
+    const std::size_t begin = static_cast<std::size_t>(
+        std::max(0, model.world_page)) * kEntryWorldRows;
+    const auto rows = entry_world_rows(frame_width, frame_height);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      if (begin + i < model.worlds.size() &&
+          entry_hit(rows[i], mouse_x, mouse_y)) {
+        return {EntryAction::Kind::SelectWorld, model.worlds[begin + i].id};
+      }
+    }
+    const UiRect previous{panel.x + 28.0f, panel.y + 398.0f, 120.0f, 30.0f};
+    const UiRect next{panel.x + 420.0f, panel.y + 398.0f, 120.0f, 30.0f};
+    if (model.world_page > 0 && entry_hit(previous, mouse_x, mouse_y)) {
+      action.kind = EntryAction::Kind::WorldPrevious;
+      return action;
+    }
+    if (begin + kEntryWorldRows < model.worlds.size() &&
+        entry_hit(next, mouse_x, mouse_y)) {
+      action.kind = EntryAction::Kind::WorldNext;
+      return action;
+    }
+    const auto world_actions = entry_world_actions(frame_width, frame_height);
+    if (entry_hit(world_actions[0], mouse_x, mouse_y)) {
+      action.kind = EntryAction::Kind::CreateWorld;
+      return action;
+    }
+    if (entry_hit(world_actions[1], mouse_x, mouse_y)) {
+      action.kind = EntryAction::Kind::ImportLegacy;
+      return action;
+    }
+    if (model.selected_world != 0 &&
+        entry_hit(world_actions[2], mouse_x, mouse_y)) {
+      action.kind = EntryAction::Kind::RenameWorld;
+      return action;
+    }
+    if (model.selected_world != 0 &&
+        entry_hit(world_actions[3], mouse_x, mouse_y)) {
+      action.kind = EntryAction::Kind::DeleteWorld;
+      return action;
+    }
+  }
 
   const auto seed_controls = entry_seed_controls(frame_width, frame_height);
-  if (!model.generating &&
+  if (!model.generating && !model.catalog_busy &&
       entry_hit(seed_controls[0], mouse_x, mouse_y)) {
     action.kind = EntryAction::Kind::SeedDec;
     return action;
   }
-  if (!model.generating &&
+  if (!model.generating && !model.catalog_busy &&
       entry_hit(seed_controls[1], mouse_x, mouse_y)) {
     action.kind = EntryAction::Kind::SeedInc;
     return action;
   }
-  if (!model.generating &&
+  if (!model.generating && !model.catalog_busy &&
       entry_hit(seed_controls[2], mouse_x, mouse_y)) {
     action.kind = EntryAction::Kind::SeedRandom;
     return action;
@@ -83,13 +153,13 @@ EntryAction entry_click(const EntryModel& model, float frame_width,
   const auto buttons = entry_buttons(frame_width, frame_height);
   if (entry_hit(buttons[0], mouse_x, mouse_y)) {
     action.kind = EntryAction::Kind::Generate;
-  } else if (!model.generating &&
-             entry_hit(buttons[1], mouse_x, mouse_y)) {
+  } else if (!model.generating && entry_hit(buttons[1], mouse_x, mouse_y)) {
     action.kind = EntryAction::Kind::LoadSaved;
-  } else if (!model.generating &&
+  } else if (!model.generating && !model.catalog_busy &&
+             model.selected_world != 0 &&
              entry_hit(buttons[2], mouse_x, mouse_y)) {
     action.kind = EntryAction::Kind::Play;
-  } else if (!model.generating &&
+  } else if (!model.generating && !model.catalog_busy &&
              entry_hit(buttons[3], mouse_x, mouse_y)) {
     action.kind = EntryAction::Kind::Quit;
   }
@@ -146,36 +216,99 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
                        panel.y + 22.0f, title, font,
                        r2d::rgba(239, 247, 225));
 
-  // Left side: the exact R/G/B/A bytes are shown as four grayscale maps.
+  // Left side: stable-ID worlds, or the explicitly requested PNG preview.
   const float preview_x = panel.x + 28.0f;
   const float preview_y = panel.y + 118.0f;
   constexpr float preview_size = 512.0f;
-  const UiRect raw_tab{panel.x + 28.0f, panel.y + 82.0f, 132.0f, 28.0f};
-  const UiRect rgb_tab{panel.x + 166.0f, panel.y + 82.0f, 132.0f, 28.0f};
-  r2d::draw_rounded_quad(raw_tab.x, raw_tab.y, raw_tab.w, raw_tab.h, 5.0f,
-                        model.combined_rgb
-                            ? r2d::rgba(43, 51, 50, 255)
-                            : r2d::rgba(91, 119, 72, 255));
-  r2d::draw_rounded_quad(rgb_tab.x, rgb_tab.y, rgb_tab.w, rgb_tab.h, 5.0f,
-                        model.combined_rgb
-                            ? r2d::rgba(91, 119, 72, 255)
-                            : r2d::rgba(43, 51, 50, 255));
-  (void)r2d::draw_text(raw_tab.x + 13.0f, raw_tab.y + 7.0f, "RAW RGBA",
-                       font, r2d::rgba(239, 243, 229));
-  (void)r2d::draw_text(rgb_tab.x + 13.0f, rgb_tab.y + 7.0f, "COMBINED RGB",
-                       font, r2d::rgba(239, 243, 229));
-  r2d::draw_rounded_quad(preview_x - 3.0f, preview_y - 3.0f,
-                         preview_size + 6.0f, preview_size + 6.0f, 5.0f,
-                         r2d::rgba(8, 11, 13, 255));
-  if (model.preview_loaded && preview_texture.id != 0) {
-    r2d::draw_quad(preview_x, preview_y, preview_size, preview_size,
-                   r2d::rgba(255, 255, 255, 255), preview_texture);
+  if (model.preview_loaded) {
+    const UiRect raw_tab{panel.x + 28.0f, panel.y + 82.0f, 132.0f, 28.0f};
+    const UiRect rgb_tab{panel.x + 166.0f, panel.y + 82.0f, 132.0f, 28.0f};
+    const UiRect close{panel.x + 408.0f, panel.y + 82.0f, 132.0f, 28.0f};
+    r2d::draw_rounded_quad(raw_tab.x, raw_tab.y, raw_tab.w, raw_tab.h, 5.0f,
+                          model.combined_rgb
+                              ? r2d::rgba(43, 51, 50, 255)
+                              : r2d::rgba(91, 119, 72, 255));
+    r2d::draw_rounded_quad(rgb_tab.x, rgb_tab.y, rgb_tab.w, rgb_tab.h, 5.0f,
+                          model.combined_rgb
+                              ? r2d::rgba(91, 119, 72, 255)
+                              : r2d::rgba(43, 51, 50, 255));
+    draw_entry_button(close, "WORLD LIST",
+                      entry_hit(close, mouse_x, mouse_y), false, font);
+    (void)r2d::draw_text(raw_tab.x + 13.0f, raw_tab.y + 7.0f, "RAW RGBA",
+                         font, r2d::rgba(239, 243, 229));
+    (void)r2d::draw_text(rgb_tab.x + 13.0f, rgb_tab.y + 7.0f, "COMBINED RGB",
+                         font, r2d::rgba(239, 243, 229));
+    r2d::draw_rounded_quad(preview_x - 3.0f, preview_y - 3.0f,
+                           preview_size + 6.0f, preview_size + 6.0f, 5.0f,
+                           r2d::rgba(8, 11, 13, 255));
+    if (preview_texture.id != 0) {
+      r2d::draw_quad(preview_x, preview_y, preview_size, preview_size,
+                     r2d::rgba(255, 255, 255, 255), preview_texture);
+    }
   } else {
-    r2d::draw_rounded_quad(preview_x, preview_y, preview_size,
-                           preview_size, 3.0f, r2d::rgba(31, 39, 42, 255));
-    (void)r2d::draw_text(preview_x + 100.0f, preview_y + 225.0f,
-                         "No saved terrain PNG yet", font,
-                         r2d::rgba(155, 170, 160));
+    (void)r2d::draw_text(panel.x + 28.0f, panel.y + 88.0f, "WORLD SAVES",
+                         font, r2d::rgba(181, 194, 178));
+    const auto rows = entry_world_rows(frame_width, frame_height);
+    const std::size_t begin = static_cast<std::size_t>(
+        std::max(0, model.world_page)) * kEntryWorldRows;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      const UiRect& row = rows[i];
+      if (begin + i >= model.worlds.size()) {
+        r2d::draw_rounded_quad(row.x, row.y, row.w, row.h, 5.0f,
+                               r2d::rgba(27, 34, 37, 255));
+        continue;
+      }
+      const EntryWorld& world = model.worlds[begin + i];
+      const bool selected = world.id == model.selected_world;
+      const bool hovered = entry_hit(row, mouse_x, mouse_y);
+      r2d::draw_rounded_quad(row.x, row.y, row.w, row.h, 5.0f,
+                             selected ? r2d::rgba(75, 103, 62, 255)
+                                      : hovered ? r2d::rgba(52, 65, 56, 255)
+                                                : r2d::rgba(34, 43, 43, 255));
+      (void)r2d::draw_text(row.x + 12.0f, row.y + 7.0f, world.name.c_str(), font,
+                           r2d::rgba(239, 243, 229));
+      char details[96]{};
+      std::snprintf(details, sizeof(details), "seed %u   last played %lld",
+                    world.seed,
+                    static_cast<long long>(world.last_played_unix_seconds));
+      (void)r2d::draw_text(row.x + 12.0f, row.y + 27.0f, details, font,
+                           r2d::rgba(177, 191, 174));
+    }
+    if (model.worlds.empty()) {
+      (void)r2d::draw_text(panel.x + 52.0f, panel.y + 132.0f,
+                           "No worlds yet. Name one and select CREATE.",
+                           font, r2d::rgba(155, 170, 160));
+    }
+    draw_entry_button({panel.x + 28.0f, panel.y + 398.0f, 120.0f, 30.0f},
+                      "PREVIOUS", false, model.world_page <= 0, font);
+    draw_entry_button({panel.x + 420.0f, panel.y + 398.0f, 120.0f, 30.0f},
+                      "NEXT", false,
+                      begin + kEntryWorldRows >= model.worlds.size(), font);
+    char page[48]{};
+    std::snprintf(page, sizeof(page), "page %d / %d", model.world_page + 1,
+                  std::max(1, static_cast<int>(
+                      (model.worlds.size() + kEntryWorldRows - 1) /
+                      kEntryWorldRows)));
+    (void)r2d::draw_text(panel.x + 232.0f, panel.y + 406.0f, page, font,
+                         r2d::rgba(177, 191, 174));
+    (void)r2d::draw_text(panel.x + 28.0f, panel.y + 440.0f,
+                         "WORLD NAME  (type here; Backspace edits)", font,
+                         r2d::rgba(181, 194, 178));
+    r2d::draw_rounded_quad(panel.x + 28.0f, panel.y + 460.0f, 512.0f, 28.0f,
+                           5.0f, r2d::rgba(12, 18, 21, 255));
+    (void)r2d::draw_text(panel.x + 40.0f, panel.y + 467.0f,
+                         model.world_name.c_str(), font,
+                         r2d::rgba(232, 238, 222));
+    const auto actions = entry_world_actions(frame_width, frame_height);
+    const char* labels[4] = {"CREATE WORLD", "IMPORT CURRENT SEED",
+                             "RENAME SELECTED", "DELETE SELECTED"};
+    for (std::size_t i = 0; i < actions.size(); ++i) {
+      const bool disabled = model.catalog_busy ||
+                            (i >= 2 && model.selected_world == 0);
+      draw_entry_button(actions[i], labels[i],
+                        !disabled && entry_hit(actions[i], mouse_x, mouse_y),
+                        disabled, font);
+    }
   }
 
   // Right side: seed controls and actions.
@@ -222,7 +355,10 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
       "LOAD SAVED PNG  /  PREVIEW", "PLAY WORLD", "QUIT GAME"};
   for (std::size_t i = 0; i < buttons.size(); ++i) {
     const bool disabled = (model.generating && i != 0u) ||
-                          (i == 1u && !model.saved_available);
+                          (i == 1u && !model.saved_available) ||
+                          (i == 2u && (model.catalog_busy ||
+                                       model.selected_world == 0)) ||
+                          (i == 3u && model.catalog_busy);
     const bool hovered =
         !disabled && entry_hit(buttons[i], mouse_x, mouse_y);
     draw_entry_button(buttons[i], labels[i], hovered, disabled, font);

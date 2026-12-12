@@ -236,14 +236,21 @@ Y space is headroom for later construction and content.
   seed/generator/content identity. Versioned `ws::settings::json` migrates v1
   explicitly, retains unknown fields, rejects unsupported/newer/incompatible
   documents without overwrite and uses safe spawn for unsafe saved poses.
+- [x] Manage worlds through a stable-ID manifest (T3.7): the title screen
+  creates/lists/loads/renames/deletes worlds and imports the old seed-derived
+  location without moving it. One catalog worker serializes metadata writes and
+  native confirmation; the later disk worker records prospective region/session/
+  recovery destinations before data writes. Delete removes only recorded files,
+  preserves unrelated/unrecorded files and keeps a failed/stale entry retryable.
 - [x] Never serialize GPU meshes, rebuildable lighting or owner-thread state.
 
 The stable VXCH/VXRG wire contract is `libs/world/FORMAT.md`; its
 block/biome-aware implementation remains app-owned in
 `src/persistence/chunk_codec.*`, `src/persistence/region_store.*`,
 `src/persistence/saved_chunk_source.*` and `src/persistence/chunk_saver.*`.
-Normal Play reads existing regions from the selected seed's root before
-generating and schedules bounded asynchronous saves. Generator/content versions
+Normal Play reads existing regions from the selected manifest entry's stable
+path (or non-moving legacy seed-derived import) before generating and schedules
+bounded asynchronous saves. Generator/content versions
 must match 2/1. No-handler sources reject incompatible data without overwrite;
 production's explicit recovery path quarantines and regenerates it rather than
 migrating implicitly. Focused fake-filesystem tests cover saved hits/misses,
@@ -252,9 +259,11 @@ budgets, cancellation, pause/exit, every recovery commit/cleanup failure and
 bounded truncation/bit-flip/malformed-directory sweeps. T3.6's v2 session
 round-trips every live gameplay field, including bitwise-exact controller pose
 and per-slot wear, and its edit/quit/relaunch test reconstructs both chunks and
-session through a fresh service. Health/survival state and world management are
-later tasks; native production-process relaunch, interrupted-save, recovery-HUD
-and one-hour acceptance gates remain open.
+session through a fresh service. T3.7 adds stable-ID catalog/browser tests,
+legacy import, native-dialog cancellation/refusal, menu hit-testing, managed
+save-path/inventory ordering and quarantine recording. Health/survival state is
+a later task; native world-management/production-process relaunch,
+interrupted-save, recovery-HUD and one-hour acceptance gates remain open.
 
 ### 7 — lighting and fluids
 

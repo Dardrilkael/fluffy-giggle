@@ -3,6 +3,7 @@
 
 #include "chunk_streamer.hpp"
 #include "persistence/chunk_saver.hpp"
+#include "persistence/world_manifest.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -647,6 +648,43 @@ TEST_CASE("recovery: streamer adopts only after the distinct disk worker commits
   if (!healthy) FAIL(healthy.error().message);
   REQUIRE(healthy.has_value());
   CHECK(healthy->blocks == generated_chunk({1, 0}, Block::stone).blocks);
+}
+
+TEST_CASE("recovery: managed world records durable quarantine evidence") {
+  FakeFileSystem files;
+  voxel::persistence::WorldCatalog catalog{files, "saves"};
+  REQUIRE(catalog.load());
+  auto entry = catalog.create("Managed recovery", kIdentity, 1234, 456);
+  REQUIRE(entry.has_value());
+  const std::string world_root = "saves/" + entry->path;
+  const std::string region_root = world_root + "/regions";
+  const std::string path = region_root + "/r.0.0.vxr";
+  RegionStore regions{files, region_root};
+  REQUIRE(regions.save_chunk(generated_chunk({0, 0}, Block::bricks)));
+  corrupt_record(files.files[path], {0, 0});
+  const std::string original = files.files.at(path);
+
+  ChunkSaveService::Config config;
+  config.world_root = world_root;
+  config.manifest_path = "saves/worlds.json";
+  config.world_id = entry->id;
+  ChunkSaveService saver{files, kIdentity, config};
+  auto recovered = saver.recover_corrupt_chunk(
+      generated_chunk({0, 0}, Block::glass),
+      ws::core::make_error(1, "test", "injected damaged chunk"));
+  REQUIRE(recovered.has_value());
+  CHECK(recovered->blocks == generated_chunk({0, 0}, Block::glass).blocks);
+  CHECK(files.files.at(path + ".corrupt") == original);
+
+  REQUIRE(catalog.load());
+  const auto* indexed = catalog.find(entry->id);
+  REQUIRE(indexed != nullptr);
+  CHECK(std::find(indexed->files.begin(), indexed->files.end(),
+                  "regions/r.0.0.vxr.corrupt") != indexed->files.end());
+  CHECK(std::find_if(files.events.begin(), files.events.end(),
+                     [](const std::string& event) {
+                       return event == "write:saves/worlds.json";
+                     }) != files.events.end());
 }
 
 TEST_CASE("recovery: failed commit produces no partial world adoption or notice") {

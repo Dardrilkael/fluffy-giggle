@@ -11,6 +11,7 @@ target_sources(voxel_game PRIVATE
   src/menus.cpp src/hud.cpp src/world_loader.cpp src/audio_bridge.cpp
   src/persistence/chunk_codec.cpp src/persistence/region_store.cpp
   src/persistence/saved_chunk_source.cpp src/persistence/session_snapshot.cpp
+  src/persistence/world_manifest.cpp src/persistence/world_browser.cpp
   src/persistence/chunk_saver.cpp)
 target_link_libraries(voxel_game PRIVATE Threads::Threads)
 target_include_directories(voxel_game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -191,6 +192,7 @@ ws_add_test(voxel_chunk_saver
   SOURCES src/world.cpp src/persistence/chunk_codec.cpp
           src/persistence/region_store.cpp src/persistence/saved_chunk_source.cpp
           src/persistence/chunk_saver.cpp src/persistence/session_snapshot.cpp
+          src/persistence/world_manifest.cpp
           tests/test_chunk_saver.cpp
   LINK ws::ui
   DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::settings ws::platform)
@@ -208,6 +210,7 @@ ws_add_test(voxel_chunk_recovery
           src/persistence/chunk_codec.cpp src/persistence/region_store.cpp
           src/persistence/saved_chunk_source.cpp
           src/persistence/chunk_saver.cpp src/persistence/session_snapshot.cpp
+          src/persistence/world_manifest.cpp
           tests/test_chunk_recovery.cpp
   LINK ws::ui
   DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::settings ws::platform)
@@ -228,6 +231,31 @@ if(TARGET test_voxel_session_persistence)
   target_include_directories(test_voxel_session_persistence PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
+endif()
+
+# T3.7: stable-ID world catalog, atomic metadata and recorded-file-only deletion.
+ws_add_test(voxel_world_manifest
+  SOURCES src/persistence/world_manifest.cpp
+          tests/test_world_manifest.cpp
+  LINK ws::settings
+  DEPENDS ws::settings)
+if(TARGET test_voxel_world_manifest)
+  target_include_directories(test_voxel_world_manifest PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
+
+# T3.7: serialized browser jobs keep native confirmation and catalog writes off
+# the render thread; tests script the platform dialog and use a fake filesystem.
+ws_add_test(voxel_world_browser
+  SOURCES src/persistence/world_manifest.cpp
+          src/persistence/world_browser.cpp
+          tests/test_world_browser.cpp
+  LINK ws::platform
+  DEPENDS ws::jobs ws::settings ws::platform)
+if(TARGET test_voxel_world_browser)
+  target_include_directories(test_voxel_world_browser PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_link_libraries(test_voxel_world_browser PRIVATE Threads::Threads)
 endif()
 
 # Opt-in Release benchmarks; deliberately not CTest tests. The layout bench
