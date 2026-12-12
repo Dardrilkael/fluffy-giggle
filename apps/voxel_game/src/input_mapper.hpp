@@ -45,6 +45,7 @@ inline constexpr int kKeyC = 67;
 inline constexpr int kKeyP = 80;
 inline constexpr int kKeyEsc = 256;
 inline constexpr int kKeyF1 = 290;
+inline constexpr int kKeyF3 = kKeyF1 + 2;
 // F-key shortcuts cover the first 12 recipes (F1-F12); the rest are
 // click-only (CraftPanel::kMaxShortcuts is the panel's own half).
 inline constexpr int kCraftShortcuts = 12;
@@ -64,6 +65,7 @@ struct Intents {
   bool toggle_settings = false;
   bool toggle_inventory = false;
   bool toggle_crafting = false;
+  bool toggle_debug_overlay = false;
 };
 
 class Mapper {
@@ -139,6 +141,7 @@ class Mapper {
     out.toggle_settings = input.key_pressed[kKeyP];
     out.toggle_inventory = input.key_pressed[kKeyE];
     out.toggle_crafting = input.key_pressed[kKeyC];
+    out.toggle_debug_overlay = input.key_pressed[kKeyF3];
     return out;
   }
 
