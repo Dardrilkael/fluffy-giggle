@@ -4,9 +4,11 @@
 #include <cstdio>
 
 #include "item_defs.hpp"
+#include "ui_theme.hpp"
 
 namespace voxel::hud {
 namespace r2d = ws::ui::r2d;
+namespace theme = voxel::ui_theme;
 
 void draw_item_icon(Item item, float x, float y, float size,
                      const r2d::Font& font,
@@ -45,23 +47,32 @@ void draw(const HudContext& context, const r2d::Font& font,
   const Player& player = *context.player;
   constexpr int kSlots = hotbar::kSlots;
 
-  // The crosshair: two crossing hairlines at the center.
+  // A restrained crosshair with a dark under-stroke stays readable over
+  // both bright sky and shaded terrain.
   const float cx = frame_width * 0.5f;
   const float cy = frame_height * 0.5f;
-  r2d::draw_line(cx - 7.0f, cy, cx + 7.0f, cy, 2.0f,
-                 r2d::rgba(255, 255, 255, 220));
-  r2d::draw_line(cx, cy - 7.0f, cx, cy + 7.0f, 2.0f,
-                 r2d::rgba(255, 255, 255, 220));
+  r2d::draw_line(cx - 7.0f, cy, cx + 7.0f, cy, 3.5f,
+                 r2d::rgba(8, 12, 12, 180));
+  r2d::draw_line(cx, cy - 7.0f, cx, cy + 7.0f, 3.5f,
+                 r2d::rgba(8, 12, 12, 180));
+  r2d::draw_line(cx - 7.0f, cy, cx + 7.0f, cy, 1.5f,
+                 theme::text_primary());
+  r2d::draw_line(cx, cy - 7.0f, cx, cy + 7.0f, 1.5f,
+                 theme::text_primary());
 
-  // Mining progress: a thin bar under the crosshair.
+  // Mining feedback uses the same bronze/gold accent as other in-game
+  // feedback instead of a bright, unrelated yellow.
   if (mining.active() && mining.progress() > 0.0f) {
     const float bar_w = 60.0f;
     const float bar_h = 4.0f;
     const float bar_x = cx - bar_w * 0.5f;
     const float bar_y = cy + 14.0f;
-    r2d::draw_quad(bar_x, bar_y, bar_w, bar_h, r2d::rgba(0, 0, 0, 140));
-    r2d::draw_quad(bar_x, bar_y, bar_w * mining.progress(), bar_h,
-                   r2d::rgba(255, 220, 80, 220));
+    r2d::draw_rounded_quad(bar_x - 2.0f, bar_y - 2.0f, bar_w + 4.0f,
+                           bar_h + 4.0f, 3.0f, theme::panel_shadow());
+    r2d::draw_rounded_quad(bar_x, bar_y, bar_w, bar_h, 2.0f,
+                           theme::panel_inset());
+    r2d::draw_rounded_quad(bar_x, bar_y, bar_w * mining.progress(), bar_h,
+                           2.0f, r2d::rgba(196, 157, 83, 255));
   }
 
   // Compact, texture-backed hotbar. Geometry and pointer hit testing
@@ -73,7 +84,10 @@ void draw(const HudContext& context, const r2d::Font& font,
   r2d::draw_rounded_quad(
       bx - hotbar::kPanelPadding, by - 7.0f,
       bar_w + 2.0f * hotbar::kPanelPadding, hotbar::kPanelHeight, 9,
-      r2d::rgba(17, 21, 25, 218));
+      r2d::rgba(17, 23, 23, 232));
+  r2d::draw_quad(bx - hotbar::kPanelPadding + 10.0f, by - 7.0f,
+                 bar_w + 2.0f * hotbar::kPanelPadding - 20.0f, 1.5f,
+                 theme::divider());
   for (int i = 0; i < kSlots; ++i) {
     const auto& slot = slots[static_cast<std::size_t>(i)];
     const float sx = slot.bounds.x;
@@ -82,11 +96,11 @@ void draw(const HudContext& context, const r2d::Font& font,
     const bool selected = slot.index == context.hotbar;
     const auto& stack = inventory.slot(static_cast<std::size_t>(i));
     r2d::draw_rounded_quad(sx, sy, slot_size, slot_size, 6,
-                           selected ? r2d::rgba(139, 177, 91, 255)
-                                    : r2d::rgba(78, 87, 83, 255));
+                           selected ? theme::accent_bright()
+                                    : r2d::rgba(77, 91, 82, 255));
     r2d::draw_rounded_quad(sx + 2, sy + 2, slot_size - 4, slot_size - 4, 5,
-                           selected ? r2d::rgba(35, 47, 34, 255)
-                                    : r2d::rgba(31, 36, 40, 245));
+                           selected ? r2d::rgba(28, 42, 30, 255)
+                                    : theme::panel_inset());
     if (!stack.empty() && context.tiles != nullptr) {
       draw_item_icon(stack.item, sx + 9, sy + 8, 32, font,
                      *context.tiles);
@@ -105,22 +119,24 @@ void draw(const HudContext& context, const r2d::Font& font,
           // Green -> yellow -> red as wear increases.
           const auto dur_color =
               frac > 0.5f
-                  ? r2d::rgba(80, 200, 60)
-                  : frac > 0.25f ? r2d::rgba(220, 200, 50)
-                                 : r2d::rgba(220, 60, 40);
+                  ? r2d::rgba(116, 164, 86, 255)
+                  : frac > 0.25f ? r2d::rgba(190, 151, 76, 255)
+                                 : theme::danger();
           r2d::draw_quad(dur_x, dur_y, dur_w * frac, 3.0f, dur_color);
         }
       } else {
         char amount[8];
         std::snprintf(amount, sizeof(amount), "%u", stack.count);
+        (void)r2d::draw_text(sx + 35, sy + 35, amount, font,
+                            r2d::rgba(5, 8, 8, 210));
         (void)r2d::draw_text(sx + 34, sy + 34, amount, font,
-                            r2d::rgba(255, 255, 255));
+                            theme::text_primary());
       }
     }
     char key[2] = {static_cast<char>('1' + i), '\0'};
     (void)r2d::draw_text(sx + 5, sy + 4, key, font,
-                         selected ? r2d::rgba(236, 246, 217)
-                                  : r2d::rgba(170, 180, 174));
+                         selected ? theme::text_primary()
+                                  : theme::text_muted());
   }
 
   // Selected tool/item name, centered below the hotbar.
@@ -129,8 +145,13 @@ void draw(const HudContext& context, const r2d::Font& font,
         inventory.slot(static_cast<std::size_t>(context.hotbar));
     if (!held.empty()) {
       const char* name = items::name(held.item);
-      (void)r2d::draw_text(cx - 40.0f, by - 24.0f, name, font,
-                           r2d::rgba(230, 230, 225, 200));
+      const float name_width = r2d::draw_text(-1000.0f, -1000.0f, name, font);
+      const float tag_width = name_width + 20.0f;
+      const float tag_x = cx - tag_width * 0.5f;
+      r2d::draw_rounded_quad(tag_x, by - 29.0f, tag_width, 22.0f, 5.0f,
+                             r2d::rgba(17, 23, 23, 218));
+      (void)r2d::draw_text(tag_x + 10.0f, by - 24.0f, name, font,
+                           theme::text_primary());
     }
   }
 
@@ -151,11 +172,10 @@ void draw(const HudContext& context, const r2d::Font& font,
   const auto p = player.position();
   std::snprintf(
       stats, sizeof(stats),
-      "fps %u   pos %.1f %.1f %.1f   %s\n"
-      "cpu %.2fms (phys %.2f mesh %.2f upload %.2f submit %.2f)\n"
-      "%s   cpu p50/p95/p99 %.2f/%.2f/%.2fms  "
-      "upload %.1f KB  mesh jobs %u  draws %u tris %u",
-      context.fps, p.x, p.y, p.z, player.grounded() ? "ground" : "air",
+      "FPS %u   |   POS %.1f %.1f %.1f   |   %s\n"
+      "CPU %.2f ms  |  PHYS %.2f  MESH %.2f  UPLOAD %.2f  DRAW %.2f\n"
+      "%s  |  CPU P50/P95/P99 %.1f/%.1f/%.1f ms  |  %.1f KB  |  JOBS %u  |  DRAWS %u  |  TRIS %u",
+      context.fps, p.x, p.y, p.z, player.grounded() ? "GROUND" : "AIR",
       context.timings->total_ms, context.timings->physics_ms,
       context.timings->cpu_mesh_ms, context.timings->upload_ms,
       context.timings->draw_ms, gpu_stats,
@@ -164,21 +184,32 @@ void draw(const HudContext& context, const r2d::Font& font,
       static_cast<double>(context.timings->upload_bytes) / 1024.0,
       context.timings->mesh_jobs, context.counters->draw_calls,
       context.counters->triangles);
-  (void)r2d::draw_text(12.0f, 12.0f, stats, font, r2d::rgba(235, 235, 240));
-  (void)r2d::draw_text(
-      12.0f, 64.0f,
-      "Hold LMB to mine - RMB place - 1-9 select - WASD move - space jump - "
-      "shift sprint - E inventory - C crafting - P settings - F1-F12 craft - esc menu",
-      font, r2d::rgba(160, 164, 174));
+  const float stats_width = std::min(900.0f, std::max(0.0f, frame_width - 24.0f));
+  r2d::draw_rounded_quad(10.0f, 10.0f, stats_width, 78.0f, 7.0f,
+                         r2d::rgba(13, 19, 19, 205));
+  r2d::draw_rounded_quad(10.0f, 10.0f, 3.0f, 78.0f, 2.0f,
+                         theme::accent());
+  (void)r2d::draw_text(22.0f, 16.0f, stats, font,
+                       theme::text_primary());
+
+  constexpr const char* kControls =
+      "WASD move  |  LMB mine  |  RMB place  |  E inventory  |  C craft  |  P settings  |  ESC pause";
+  r2d::draw_rounded_quad(10.0f, 96.0f,
+                         std::min(900.0f, std::max(0.0f, frame_width - 24.0f)),
+                         25.0f, 5.0f, r2d::rgba(13, 19, 19, 178));
+  (void)r2d::draw_text(19.0f, 101.0f, kControls, font,
+                       theme::text_secondary());
 
   if (context.recovery_notice != nullptr &&
       !context.recovery_notice->empty()) {
-    constexpr float notice_height = 28.0f;
-    const float notice_width = frame_width - 24.0f;
-    r2d::draw_rounded_quad(12.0f, 88.0f, notice_width, notice_height, 5.0f,
-                           r2d::rgba(65, 48, 20, 225));
-    (void)r2d::draw_text(22.0f, 95.0f, context.recovery_notice->c_str(),
-                         font, r2d::rgba(255, 221, 137));
+    constexpr float notice_height = 30.0f;
+    const float notice_width = std::min(900.0f, std::max(0.0f, frame_width - 24.0f));
+    r2d::draw_rounded_quad(10.0f, 131.0f, notice_width, notice_height, 5.0f,
+                           r2d::rgba(67, 47, 27, 230));
+    r2d::draw_rounded_quad(10.0f, 131.0f, 3.0f, notice_height, 2.0f,
+                           r2d::rgba(194, 145, 75, 255));
+    (void)r2d::draw_text(20.0f, 138.0f, context.recovery_notice->c_str(),
+                         font, r2d::rgba(245, 220, 163, 255));
   }
 }
 
