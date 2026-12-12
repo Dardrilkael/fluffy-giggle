@@ -46,6 +46,7 @@ struct HudContext {
   float gpu_frame_ms = 0.0f;
   // Optional nonfatal persistence incident; the shell owns its visible clock.
   const std::string* recovery_notice = nullptr;
+  bool debug_overlay_visible = false;
 };
 
 // One second of counted frames: the overlay's own clock.
