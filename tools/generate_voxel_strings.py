@@ -123,7 +123,7 @@ def main() -> int:
         "}  // namespace voxel::strings",
         "",
     ]
-    args.output.write_text("\\n".join(lines), encoding="utf-8")
+    args.output.write_text("\n".join(lines), encoding="utf-8")
     print(f"Generated {len(keys)} strings for {len(tables)} locale(s): {', '.join(tables)}")
     for locale, table in tables.items():
         missing = sorted(set(keys) - set(table))
