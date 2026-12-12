@@ -285,7 +285,7 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
     draw_entry_button(close, "WORLD LIST",
                       entry_hit(close, mouse_x, mouse_y), false, font);
     (void)r2d::draw_text(raw_tab.x + 13.0f, raw_tab.y + 7.0f, "RAW RGBA",
-                         font, r2d::rgba(239, 243, 229));
+                         font, theme::text_primary());
     (void)r2d::draw_text(rgb_tab.x + 13.0f, rgb_tab.y + 7.0f, "COMBINED RGB",
                          font, r2d::rgba(239, 243, 229));
     theme::draw_panel(preview_x - 2.0f, preview_y - 2.0f,
@@ -406,11 +406,11 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
                        theme::ButtonTone::quiet, hovered, model.catalog_busy);
   }
   (void)r2d::draw_text(controls[0].x + 17.0f, controls[0].y + 9.0f,
-                       "-", font, r2d::rgba(245, 245, 235));
+                       "-", font, theme::text_primary());
   (void)r2d::draw_text(controls[1].x + 17.0f, controls[1].y + 9.0f,
-                       "+", font, r2d::rgba(245, 245, 235));
+                       "+", font, theme::text_primary());
   (void)r2d::draw_text(controls[2].x + 12.0f, controls[2].y + 9.0f,
-                       "randomize", font, r2d::rgba(225, 233, 218));
+                       "randomize", font, theme::text_primary());
 
   const auto buttons = entry_buttons(frame_width, frame_height);
   const char* labels[4] = {
@@ -624,7 +624,7 @@ void draw_inventory(const Inventory& inventory, int hotbar,
     (void)r2d::draw_text(x + panel_w - 178, y + 17,
                          "E  CLOSE", font, theme::text_secondary());
 
-    (void)r2d::draw_text(x + 28, y + 72, "INVENTORY",
+    (void)r2d::draw_text(x + 28, y + 72, "STORAGE",
                          font, theme::text_secondary());
     const float gx = x + 28.0f, gy = y + 100.0f;
     r2d::draw_quad(x + 28.0f, y + 220.0f, 488.0f, 1.0f,
@@ -710,19 +710,19 @@ void draw_inventory(const Inventory& inventory, int hotbar,
       std::snprintf(output, sizeof(output), "%s x%u",
                     items::name(recipe.output), recipe.output_count);
       (void)r2d::draw_text(rx + 36, ry + 3, output, font,
-                           r2d::rgba(242, 241, 229));
+                           theme::text_primary());
       if (i < static_cast<std::size_t>(CraftPanel::kMaxShortcuts)) {
         char key[16];
         std::snprintf(key, sizeof(key), "F%u",
                       static_cast<unsigned>(i + 1));
         (void)r2d::draw_text(rx + CraftPanel::kRowW - 28, ry + 3, key,
-                             font, ready ? r2d::rgba(174, 222, 145)
-                                        : r2d::rgba(132, 140, 143));
+                             font, ready ? r2d::rgba(44, 105, 43, 255)
+                                        : theme::text_muted());
       }
       (void)r2d::draw_text(rx + 36, ry + 18,
                            ready ? "Ready" : "Missing items", font,
-                           ready ? r2d::rgba(165, 211, 143)
-                                 : r2d::rgba(145, 151, 153));
+                           ready ? r2d::rgba(44, 105, 43, 255)
+                                 : theme::text_secondary());
     }
     (void)r2d::draw_text(x + 24, y + panel_h - 30,
                          "Click a recipe or F1-F12  |  C to close",
