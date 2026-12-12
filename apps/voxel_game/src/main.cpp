@@ -417,6 +417,9 @@ class VoxelApp final : public ws::ui::App {
       scripted = &walk_move;
     }
     auto intents = input_.consume(ws::input::frame_input(), scripted);
+    if (intents.toggle_debug_overlay) {
+      debug_overlay_visible_ = !debug_overlay_visible_;
+    }
     if (bench_.running() && bench_.wants_edit() && bench_.edit_ready()) {
       if ((bench_frame_ & 15) == 0) intents.place = true;
       if ((bench_frame_ & 15) == 8) {
@@ -747,7 +750,8 @@ class VoxelApp final : public ws::ui::App {
         &last_counters_,       &frame_percentiles_,
         &gpu_frame_percentiles_, fps_.fps(), gpu_timing_supported_,
         gpu_frame_valid_,      last_gpu_frame_ms_,
-        recovery_notice_.empty() ? nullptr : &recovery_notice_};
+        recovery_notice_.empty() ? nullptr : &recovery_notice_,
+        debug_overlay_visible_};
     return hud;
   }
 
@@ -852,6 +856,7 @@ class VoxelApp final : public ws::ui::App {
   voxel::audio_bridge::Bridge audio_{};
   voxel::hud::FpsCounter fps_{};
   std::string recovery_notice_;
+  bool debug_overlay_visible_ = false;
   float recovery_notice_seconds_ = 0.0f;
 
   bool world_loaded_ = false;
