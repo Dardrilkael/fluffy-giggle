@@ -155,50 +155,61 @@ void draw(const HudContext& context, const r2d::Font& font,
     }
   }
 
-  // The stats + help lines, top-left. The perf line carries the
-  // instrumentation's last sample (frame phase means, the draw and body
-  // counts) so the running game answers "where does the frame go"
-  // without a debugger.
-  char gpu_stats[64];
-  if (!context.gpu_timing_supported) {
-    std::snprintf(gpu_stats, sizeof(gpu_stats), "gpu n/a");
-  } else if (!context.gpu_frame_valid) {
-    std::snprintf(gpu_stats, sizeof(gpu_stats), "gpu pending");
+  if (context.debug_overlay_visible) {
+    // The full performance HUD is opt-in (F3) so normal play remains clear.
+    char gpu_stats[64];
+    if (!context.gpu_timing_supported) {
+      std::snprintf(gpu_stats, sizeof(gpu_stats), "GPU n/a");
+    } else if (!context.gpu_frame_valid) {
+      std::snprintf(gpu_stats, sizeof(gpu_stats), "GPU pending");
+    } else {
+      std::snprintf(gpu_stats, sizeof(gpu_stats), "GPU %.2f ms  P95 %.2f ms",
+                    context.gpu_frame_ms, context.gpu_percentiles->p95_ms);
+    }
+    char stats[512];
+    const auto p = player.position();
+    std::snprintf(
+        stats, sizeof(stats),
+        "FPS %u   |   POS %.1f %.1f %.1f   |   %s\n"
+        "CPU %.2f ms  |  PHYS %.2f  MESH %.2f  UPLOAD %.2f  DRAW %.2f\n"
+        "%s  |  CPU P50/P95/P99 %.1f/%.1f/%.1f ms\n"
+        "UPLOAD %.1f KB  |  JOBS %u  |  DRAWS %u  |  TRIS %u",
+        context.fps, p.x, p.y, p.z, player.grounded() ? "GROUND" : "AIR",
+        context.timings->total_ms, context.timings->physics_ms,
+        context.timings->cpu_mesh_ms, context.timings->upload_ms,
+        context.timings->draw_ms, gpu_stats,
+        context.frame_percentiles->p50_ms,
+        context.frame_percentiles->p95_ms, context.frame_percentiles->p99_ms,
+        static_cast<double>(context.timings->upload_bytes) / 1024.0,
+        context.timings->mesh_jobs, context.counters->draw_calls,
+        context.counters->triangles);
+    const float stats_width =
+        std::min(900.0f, std::max(0.0f, frame_width - 24.0f));
+    r2d::draw_rounded_quad(10.0f, 10.0f, stats_width, 82.0f, 7.0f,
+                           r2d::rgba(13, 19, 19, 220));
+    r2d::draw_rounded_quad(10.0f, 10.0f, 3.0f, 82.0f, 2.0f,
+                           theme::accent());
+    (void)r2d::draw_text(22.0f, 16.0f, stats, font,
+                         theme::text_primary());
+    (void)r2d::draw_text(22.0f, 75.0f, "F3  HIDE DIAGNOSTICS", font,
+                         theme::text_muted());
   } else {
-    std::snprintf(gpu_stats, sizeof(gpu_stats), "gpu %.2fms p95 %.2fms",
-                  context.gpu_frame_ms, context.gpu_percentiles->p95_ms);
+    char status[48]{};
+    std::snprintf(status, sizeof(status), "FPS %u  |  F3 DIAGNOSTICS",
+                  context.fps);
+    r2d::draw_rounded_quad(10.0f, 10.0f, 168.0f, 25.0f, 5.0f,
+                           r2d::rgba(13, 19, 19, 160));
+    (void)r2d::draw_text(18.0f, 15.0f, status, font,
+                         theme::text_secondary());
+    constexpr const char* kControls =
+        "WASD MOVE  |  LMB MINE  |  RMB PLACE  |  E INVENTORY  |  C CRAFT  |  P SETTINGS  |  ESC PAUSE";
+    const float controls_width =
+        std::min(760.0f, std::max(0.0f, frame_width - 24.0f));
+    r2d::draw_rounded_quad(10.0f, 42.0f, controls_width, 25.0f, 5.0f,
+                           r2d::rgba(13, 19, 19, 150));
+    (void)r2d::draw_text(18.0f, 47.0f, kControls, font,
+                         theme::text_secondary());
   }
-  char stats[384];
-  const auto p = player.position();
-  std::snprintf(
-      stats, sizeof(stats),
-      "FPS %u   |   POS %.1f %.1f %.1f   |   %s\n"
-      "CPU %.2f ms  |  PHYS %.2f  MESH %.2f  UPLOAD %.2f  DRAW %.2f\n"
-      "%s  |  CPU P50/P95/P99 %.1f/%.1f/%.1f ms  |  %.1f KB  |  JOBS %u  |  DRAWS %u  |  TRIS %u",
-      context.fps, p.x, p.y, p.z, player.grounded() ? "GROUND" : "AIR",
-      context.timings->total_ms, context.timings->physics_ms,
-      context.timings->cpu_mesh_ms, context.timings->upload_ms,
-      context.timings->draw_ms, gpu_stats,
-      context.frame_percentiles->p50_ms,
-      context.frame_percentiles->p95_ms, context.frame_percentiles->p99_ms,
-      static_cast<double>(context.timings->upload_bytes) / 1024.0,
-      context.timings->mesh_jobs, context.counters->draw_calls,
-      context.counters->triangles);
-  const float stats_width = std::min(900.0f, std::max(0.0f, frame_width - 24.0f));
-  r2d::draw_rounded_quad(10.0f, 10.0f, stats_width, 78.0f, 7.0f,
-                         r2d::rgba(13, 19, 19, 205));
-  r2d::draw_rounded_quad(10.0f, 10.0f, 3.0f, 78.0f, 2.0f,
-                         theme::accent());
-  (void)r2d::draw_text(22.0f, 16.0f, stats, font,
-                       theme::text_primary());
-
-  constexpr const char* kControls =
-      "WASD move  |  LMB mine  |  RMB place  |  E inventory  |  C craft  |  P settings  |  ESC pause";
-  r2d::draw_rounded_quad(10.0f, 96.0f,
-                         std::min(900.0f, std::max(0.0f, frame_width - 24.0f)),
-                         25.0f, 5.0f, r2d::rgba(13, 19, 19, 178));
-  (void)r2d::draw_text(19.0f, 101.0f, kControls, font,
-                       theme::text_secondary());
 
   if (context.recovery_notice != nullptr &&
       !context.recovery_notice->empty()) {
