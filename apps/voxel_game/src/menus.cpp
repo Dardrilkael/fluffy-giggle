@@ -6,9 +6,11 @@
 
 #include "hud.hpp"
 #include "item_defs.hpp"
+#include "ui_theme.hpp"
 
 namespace voxel::menu_ui {
 namespace r2d = ws::ui::r2d;
+namespace theme = voxel::ui_theme;
 
 // --- the entry menu: engine-free geometry -----------------------------------
 
@@ -168,19 +170,25 @@ EntryAction entry_click(const EntryModel& model, float frame_width,
 
 // --- the entry menu: painting -------------------------------------------------
 
-void draw_entry_button(const UiRect& bounds, const char* label,
-                       bool hovered, bool disabled, const r2d::Font& font) {
-  const auto fill = disabled ? r2d::rgba(39, 43, 48, 210)
-                   : hovered ? r2d::rgba(87, 116, 68, 255)
-                             : r2d::rgba(47, 61, 49, 245);
-  r2d::draw_rounded_quad(bounds.x, bounds.y, bounds.w, bounds.h, 8.0f, fill);
+void draw_entry_button(
+    const UiRect& bounds, const char* label, bool hovered, bool disabled,
+    const r2d::Font& font,
+    theme::ButtonTone tone = theme::ButtonTone::secondary) {
+  r2d::draw_rounded_quad(bounds.x, bounds.y + 1.0f, bounds.w, bounds.h,
+                         7.0f, theme::panel_shadow());
+  r2d::draw_rounded_quad(bounds.x, bounds.y, bounds.w, bounds.h, 7.0f,
+                         theme::button_fill(tone, hovered, disabled));
+  if (!disabled && (hovered || tone == theme::ButtonTone::primary)) {
+    r2d::draw_quad(bounds.x + 7.0f, bounds.y + 1.0f,
+                   std::max(0.0f, bounds.w - 14.0f), 1.5f,
+                   theme::accent_bright());
+  }
   const float text_width =
       r2d::draw_text(-1000.0f, -1000.0f, label, font);
   (void)r2d::draw_text(
       bounds.x + (bounds.w - text_width) * 0.5f,
       bounds.y + (bounds.h - 16.0f) * 0.5f,
-      label, font, disabled ? r2d::rgba(130, 137, 137)
-                            : r2d::rgba(239, 243, 229));
+      label, font, theme::button_text(disabled));
 }
 
 void draw_entry_background(bool preview_loaded, float frame_width,
@@ -199,22 +207,25 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
                 float frame_height, float mouse_x, float mouse_y) {
   if (font.empty()) return;
   const UiRect panel = entry_panel(frame_width, frame_height);
-  r2d::draw_quad(0.0f, 0.0f, frame_width, frame_height,
-                 r2d::rgba(8, 12, 17, 170));
-  r2d::draw_rounded_quad(panel.x, panel.y + 7.0f, panel.w, panel.h,
-                         16.0f, r2d::rgba(0, 0, 0, 130));
+  r2d::draw_quad(0.0f, 0.0f, frame_width, frame_height, theme::overlay());
+  r2d::draw_rounded_quad(panel.x, panel.y + 8.0f, panel.w, panel.h,
+                         15.0f, theme::panel_shadow());
   r2d::draw_rounded_quad(panel.x, panel.y, panel.w, panel.h,
-                         16.0f, r2d::rgba(22, 29, 34, 248));
+                         15.0f, theme::panel());
   r2d::draw_rounded_quad(panel.x + 2.0f, panel.y + 2.0f,
-                         panel.w - 4.0f, 66.0f, 14.0f,
-                         r2d::rgba(39, 54, 47, 255));
+                         panel.w - 4.0f, 66.0f, 13.0f,
+                         theme::panel_header());
+  r2d::draw_quad(panel.x + 18.0f, panel.y + 67.0f,
+                 panel.w - 36.0f, 1.5f, theme::divider());
 
   const char* title = "VOXEL WORLDS";
   const float title_width =
       r2d::draw_text(-1000.0f, -1000.0f, title, font);
-  (void)r2d::draw_text(panel.x + (panel.w - title_width) * 0.5f,
-                       panel.y + 22.0f, title, font,
-                       r2d::rgba(239, 247, 225));
+  (void)r2d::draw_text(panel.x + 28.0f, panel.y + 22.0f, title, font,
+                       theme::text_primary());
+  (void)r2d::draw_text(panel.x + 28.0f + title_width + 18.0f,
+                       panel.y + 25.0f, "EXPLORE  /  CREATE  /  SURVIVE",
+                       font, theme::text_secondary());
 
   // Left side: stable-ID worlds, or the explicitly requested PNG preview.
   const float preview_x = panel.x + 28.0f;
@@ -225,22 +236,23 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
     const UiRect rgb_tab{panel.x + 166.0f, panel.y + 82.0f, 132.0f, 28.0f};
     const UiRect close{panel.x + 408.0f, panel.y + 82.0f, 132.0f, 28.0f};
     r2d::draw_rounded_quad(raw_tab.x, raw_tab.y, raw_tab.w, raw_tab.h, 5.0f,
-                          model.combined_rgb
-                              ? r2d::rgba(43, 51, 50, 255)
-                              : r2d::rgba(91, 119, 72, 255));
+                          model.combined_rgb ? theme::surface()
+                                             : theme::accent());
     r2d::draw_rounded_quad(rgb_tab.x, rgb_tab.y, rgb_tab.w, rgb_tab.h, 5.0f,
-                          model.combined_rgb
-                              ? r2d::rgba(91, 119, 72, 255)
-                              : r2d::rgba(43, 51, 50, 255));
+                          model.combined_rgb ? theme::accent()
+                                             : theme::surface());
     draw_entry_button(close, "WORLD LIST",
                       entry_hit(close, mouse_x, mouse_y), false, font);
     (void)r2d::draw_text(raw_tab.x + 13.0f, raw_tab.y + 7.0f, "RAW RGBA",
                          font, r2d::rgba(239, 243, 229));
     (void)r2d::draw_text(rgb_tab.x + 13.0f, rgb_tab.y + 7.0f, "COMBINED RGB",
                          font, r2d::rgba(239, 243, 229));
-    r2d::draw_rounded_quad(preview_x - 3.0f, preview_y - 3.0f,
-                           preview_size + 6.0f, preview_size + 6.0f, 5.0f,
-                           r2d::rgba(8, 11, 13, 255));
+    r2d::draw_rounded_quad(preview_x - 4.0f, preview_y - 4.0f,
+                           preview_size + 8.0f, preview_size + 8.0f, 6.0f,
+                           theme::panel_shadow());
+    r2d::draw_rounded_quad(preview_x - 2.0f, preview_y - 2.0f,
+                           preview_size + 4.0f, preview_size + 4.0f, 5.0f,
+                           theme::border());
     if (preview_texture.id != 0) {
       r2d::draw_quad(preview_x, preview_y, preview_size, preview_size,
                      r2d::rgba(255, 255, 255, 255), preview_texture);
@@ -254,30 +266,41 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
     for (std::size_t i = 0; i < rows.size(); ++i) {
       const UiRect& row = rows[i];
       if (begin + i >= model.worlds.size()) {
-        r2d::draw_rounded_quad(row.x, row.y, row.w, row.h, 5.0f,
-                               r2d::rgba(27, 34, 37, 255));
+        r2d::draw_rounded_quad(row.x, row.y, row.w, row.h, 6.0f,
+                               theme::panel_inset());
         continue;
       }
       const EntryWorld& world = model.worlds[begin + i];
       const bool selected = world.id == model.selected_world;
       const bool hovered = entry_hit(row, mouse_x, mouse_y);
-      r2d::draw_rounded_quad(row.x, row.y, row.w, row.h, 5.0f,
-                             selected ? r2d::rgba(75, 103, 62, 255)
-                                      : hovered ? r2d::rgba(52, 65, 56, 255)
-                                                : r2d::rgba(34, 43, 43, 255));
-      (void)r2d::draw_text(row.x + 12.0f, row.y + 7.0f, world.name.c_str(), font,
-                           r2d::rgba(239, 243, 229));
+      r2d::draw_rounded_quad(row.x, row.y, row.w, row.h, 6.0f,
+                             selected ? r2d::rgba(48, 66, 48, 255)
+                                      : hovered ? theme::surface()
+                                                : theme::panel_inset());
+      if (selected) {
+        r2d::draw_rounded_quad(row.x, row.y, 4.0f, row.h, 2.0f,
+                               theme::accent_bright());
+        r2d::draw_quad(row.x + 12.0f, row.y + row.h - 2.0f,
+                       row.w - 24.0f, 1.0f, theme::accent());
+      }
+      (void)r2d::draw_text(row.x + 14.0f, row.y + 6.0f, world.name.c_str(),
+                           font, theme::text_primary());
       char details[96]{};
-      std::snprintf(details, sizeof(details), "seed %u   last played %lld",
+      std::snprintf(details, sizeof(details), "SEED %u  |  LAST PLAYED %lld",
                     world.seed,
                     static_cast<long long>(world.last_played_unix_seconds));
-      (void)r2d::draw_text(row.x + 12.0f, row.y + 27.0f, details, font,
-                           r2d::rgba(177, 191, 174));
+      (void)r2d::draw_text(row.x + 14.0f, row.y + 27.0f, details, font,
+                           theme::text_secondary());
     }
     if (model.worlds.empty()) {
-      (void)r2d::draw_text(panel.x + 52.0f, panel.y + 132.0f,
-                           "No worlds yet. Name one and select CREATE.",
-                           font, r2d::rgba(155, 170, 160));
+      r2d::draw_rounded_quad(panel.x + 28.0f, panel.y + 118.0f, 512.0f,
+                             100.0f, 7.0f, theme::panel_inset());
+      (void)r2d::draw_text(panel.x + 48.0f, panel.y + 145.0f,
+                           "YOUR NEXT ADVENTURE STARTS HERE", font,
+                           theme::text_primary());
+      (void)r2d::draw_text(panel.x + 48.0f, panel.y + 170.0f,
+                           "Enter a name below, choose a seed, and create a world.",
+                           font, theme::text_secondary());
     }
     draw_entry_button({panel.x + 28.0f, panel.y + 398.0f, 120.0f, 30.0f},
                       "PREVIOUS", false, model.world_page <= 0, font);
@@ -295,30 +318,37 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
                          "WORLD NAME  (type here; Backspace edits)", font,
                          r2d::rgba(181, 194, 178));
     r2d::draw_rounded_quad(panel.x + 28.0f, panel.y + 460.0f, 512.0f, 28.0f,
-                           5.0f, r2d::rgba(12, 18, 21, 255));
+                           5.0f, theme::panel_inset());
+    r2d::draw_quad(panel.x + 34.0f, panel.y + 461.0f, 500.0f, 1.0f,
+                   theme::border());
     (void)r2d::draw_text(panel.x + 40.0f, panel.y + 467.0f,
                          model.world_name.c_str(), font,
-                         r2d::rgba(232, 238, 222));
+                         theme::text_primary());
     const auto actions = entry_world_actions(frame_width, frame_height);
     const char* labels[4] = {"CREATE WORLD", "IMPORT CURRENT SEED",
                              "RENAME SELECTED", "DELETE SELECTED"};
+    constexpr theme::ButtonTone tones[4] = {
+        theme::ButtonTone::primary, theme::ButtonTone::secondary,
+        theme::ButtonTone::quiet, theme::ButtonTone::danger};
     for (std::size_t i = 0; i < actions.size(); ++i) {
       const bool disabled = model.catalog_busy ||
                             (i >= 2 && model.selected_world == 0);
       draw_entry_button(actions[i], labels[i],
                         !disabled && entry_hit(actions[i], mouse_x, mouse_y),
-                        disabled, font);
+                        disabled, font, tones[i]);
     }
   }
 
   // Right side: seed controls and actions.
   const float controls_x = panel.x + 560.0f;
   (void)r2d::draw_text(controls_x, panel.y + 94.0f,
-                       "WORLD SEED", font, r2d::rgba(181, 194, 178));
+                       "WORLD SEED", font, theme::text_secondary());
   char seed_text[48]{};
   std::snprintf(seed_text, sizeof(seed_text), "%u", model.seed);
+  r2d::draw_rounded_quad(controls_x + 118.0f, panel.y + 86.0f, 132.0f,
+                         30.0f, 5.0f, theme::panel_inset());
   (void)r2d::draw_text(controls_x + 130.0f, panel.y + 94.0f,
-                       seed_text, font, r2d::rgba(220, 226, 210));
+                       seed_text, font, theme::text_primary());
   if (model.combined_rgb) {
     (void)r2d::draw_text(controls_x, panel.y + 190.0f,
                          "RGB uses source R, G and B bytes directly.", font,
@@ -339,8 +369,10 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
   }
   const auto controls = entry_seed_controls(frame_width, frame_height);
   for (const auto& control : controls) {
-    r2d::draw_rounded_quad(control.x, control.y, control.w, control.h,
-                           6.0f, r2d::rgba(54, 63, 59, 255));
+    const bool hovered = entry_hit(control, mouse_x, mouse_y);
+    r2d::draw_rounded_quad(control.x, control.y, control.w, control.h, 6.0f,
+                           theme::button_fill(theme::ButtonTone::quiet,
+                                              hovered, model.catalog_busy));
   }
   (void)r2d::draw_text(controls[0].x + 17.0f, controls[0].y + 9.0f,
                        "-", font, r2d::rgba(245, 245, 235));
@@ -351,8 +383,11 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
 
   const auto buttons = entry_buttons(frame_width, frame_height);
   const char* labels[4] = {
-      model.generating ? "GENERATING..." : "GENERATE OPTIONAL PNG PREVIEW",
-      "LOAD SAVED PNG  /  PREVIEW", "PLAY WORLD", "QUIT GAME"};
+      model.generating ? "GENERATING..." : "GENERATE PREVIEW MAP",
+      "OPEN SAVED MAP PREVIEW", "PLAY WORLD", "QUIT GAME"};
+  constexpr theme::ButtonTone tones[4] = {
+      theme::ButtonTone::secondary, theme::ButtonTone::quiet,
+      theme::ButtonTone::primary, theme::ButtonTone::danger};
   for (std::size_t i = 0; i < buttons.size(); ++i) {
     const bool disabled = (model.generating && i != 0u) ||
                           (i == 1u && !model.saved_available) ||
@@ -361,12 +396,16 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
                           (i == 3u && model.catalog_busy);
     const bool hovered =
         !disabled && entry_hit(buttons[i], mouse_x, mouse_y);
-    draw_entry_button(buttons[i], labels[i], hovered, disabled, font);
+    draw_entry_button(buttons[i], labels[i], hovered, disabled, font,
+                      tones[i]);
   }
   if (model.status != nullptr && !model.status->empty()) {
-    (void)r2d::draw_text(controls_x, panel.y + 500.0f,
+    r2d::draw_rounded_quad(controls_x, panel.y + 494.0f,
+                           std::max(0.0f, panel.w - 584.0f), 36.0f, 5.0f,
+                           theme::panel_inset());
+    (void)r2d::draw_text(controls_x + 8.0f, panel.y + 504.0f,
                          model.status->c_str(), font,
-                         r2d::rgba(194, 211, 179));
+                         theme::text_secondary());
   }
 }
 
@@ -379,37 +418,47 @@ void draw_pause(float frame_width, float frame_height, float mouse_x,
   }
   // The modal shade: the frame darkened under the menu, the classic
   // "game is paused" read, drawn over the world + HUD beneath.
-  r2d::draw_quad(0.0f, 0.0f, frame_width, frame_height,
-                 r2d::rgba(10, 12, 16, 160));
+  r2d::draw_quad(0.0f, 0.0f, frame_width, frame_height, theme::overlay());
 
-  // Measure the actual font run, then center it with the pure menu layout.
+  const auto buttons = menu::layout(frame_width, frame_height);
+  const float panel_x = buttons[0].x - 30.0f;
+  const float panel_y = buttons[0].y - 78.0f;
+  const float panel_w = buttons[0].w + 60.0f;
+  const float panel_h = (buttons[1].y + buttons[1].h) - panel_y + 30.0f;
+  r2d::draw_rounded_quad(panel_x, panel_y + 7.0f, panel_w, panel_h, 13.0f,
+                         theme::panel_shadow());
+  r2d::draw_rounded_quad(panel_x, panel_y, panel_w, panel_h, 13.0f,
+                         theme::panel());
+  r2d::draw_rounded_quad(panel_x + 2.0f, panel_y + 2.0f, panel_w - 4.0f,
+                         52.0f, 11.0f, theme::panel_header());
+  r2d::draw_quad(panel_x + 14.0f, panel_y + 53.0f, panel_w - 28.0f, 1.5f,
+                 theme::divider());
+
+  const char* pause_title = "PAUSED";
   const float title_width =
-      r2d::draw_text(-1000.0f, -1000.0f, "paused", font);
-  const auto title = menu::layout_title(frame_width, frame_height,
-                                        title_width);
-  (void)r2d::draw_text(title.x, title.y, "paused", font,
-                       r2d::rgba(235, 235, 240));
+      r2d::draw_text(-1000.0f, -1000.0f, pause_title, font);
+  (void)r2d::draw_text(panel_x + (panel_w - title_width) * 0.5f,
+                       panel_y + 18.0f, pause_title, font,
+                       theme::text_primary());
 
   // The buttons: the hovered one brightens (the live mouse position
   // is the OS cursor's own - the pointer is free while the menu is
   // up), the rest sit at rest.
-  const auto buttons = menu::layout(frame_width, frame_height);
   static constexpr const char* kLabels[menu::kButtonCount] = {
-      "resume (esc)", "quit game"};
+      "RESUME  /  ESC", "QUIT GAME"};
   for (int i = 0; i < menu::kButtonCount; ++i) {
     const menu::Button& b = buttons[static_cast<std::size_t>(i)];
     const bool hovered = menu::hit(b, mouse_x, mouse_y);
-    r2d::draw_quad(b.x, b.y, b.w, b.h,
-                   hovered ? r2d::rgba(58, 62, 72, 230)
-                           : r2d::rgba(38, 42, 50, 230));
-    // Centered label: draw_text returns the drawn width, so draw
-    // once off-screen to measure, then draw at the centered origin
-    // (the Font's own measure member needs the source-side header).
+    const auto tone = i == 0 ? theme::ButtonTone::primary
+                             : theme::ButtonTone::danger;
+    r2d::draw_rounded_quad(b.x, b.y + 1.0f, b.w, b.h, 7.0f,
+                           theme::panel_shadow());
+    r2d::draw_rounded_quad(b.x, b.y, b.w, b.h, 7.0f,
+                           theme::button_fill(tone, hovered, false));
     const float tw = r2d::draw_text(-1000.0f, -1000.0f, kLabels[i], font);
     (void)r2d::draw_text(b.x + (b.w - tw) * 0.5f,
                          b.y + b.h * 0.5f - 8.0f, kLabels[i], font,
-                         hovered ? r2d::rgba(255, 255, 255)
-                                 : r2d::rgba(190, 194, 204));
+                         theme::text_primary());
   }
 }
 
@@ -432,19 +481,20 @@ void draw_settings(const SettingsValues& values, float frame_width,
       (frame_width - settings_menu::kPanelWidth) * 0.5f;
   const float y =
       (frame_height - settings_menu::kPanelHeight) * 0.5f;
-  r2d::draw_quad(0, 0, frame_width, frame_height, r2d::rgba(7, 10, 15, 155));
-  r2d::draw_rounded_quad(x, y + 5, settings_menu::kPanelWidth,
+  r2d::draw_quad(0, 0, frame_width, frame_height, theme::overlay());
+  r2d::draw_rounded_quad(x, y + 6, settings_menu::kPanelWidth,
                          settings_menu::kPanelHeight, 12,
-                         r2d::rgba(0, 0, 0, 110));
+                         theme::panel_shadow());
   r2d::draw_rounded_quad(x, y, settings_menu::kPanelWidth,
-                         settings_menu::kPanelHeight, 12,
-                         r2d::rgba(25, 29, 35, 250));
+                         settings_menu::kPanelHeight, 12, theme::panel());
   r2d::draw_rounded_quad(x + 2, y + 2, settings_menu::kPanelWidth - 4,
-                         48, 10, r2d::rgba(42, 49, 57, 255));
+                         48, 10, theme::panel_header());
+  r2d::draw_quad(x + 16, y + 50, settings_menu::kPanelWidth - 32, 1.5f,
+                 theme::divider());
   (void)r2d::draw_text(x + 22, y + 15, "SETTINGS", font,
-                       r2d::rgba(247, 244, 232));
+                       theme::text_primary());
   (void)r2d::draw_text(x + 365, y + 17, "P / ESC  CLOSE", font,
-                       r2d::rgba(177, 187, 174));
+                       theme::text_secondary());
   const auto sliders = settings_menu::layout(frame_width, frame_height);
   const float slider_values[settings_menu::kSliderCount] = {
       values.mouse_sensitivity, values.fov_degrees,
@@ -464,23 +514,23 @@ void draw_settings(const SettingsValues& values, float frame_width,
                     (slider.maximum - slider.minimum);
     const float knob_x = slider.bounds.x + t * slider.bounds.w;
     (void)r2d::draw_text(slider.bounds.x, slider.bounds.y - 30.0f,
-                         labels[i], font, r2d::rgba(232, 235, 225));
+                         labels[i], font, theme::text_primary());
     (void)r2d::draw_text(slider.bounds.x + slider.bounds.w - 90.0f,
                          slider.bounds.y - 30.0f, formatted[i], font,
-                         r2d::rgba(177, 211, 151));
+                         theme::accent_bright());
     r2d::draw_rounded_quad(slider.bounds.x, slider.bounds.y,
                            slider.bounds.w, slider.bounds.h, 6,
-                           r2d::rgba(62, 70, 72, 255));
+                           theme::panel_inset());
     r2d::draw_rounded_quad(slider.bounds.x, slider.bounds.y,
                            slider.bounds.w * t, slider.bounds.h, 6,
-                           r2d::rgba(112, 151, 83, 255));
+                           theme::accent());
     r2d::draw_rounded_quad(knob_x - 7.0f, slider.bounds.y - 5.0f, 14.0f,
                            slider.bounds.h + 10.0f, 6,
-                           r2d::rgba(226, 235, 211, 255));
+                           theme::text_primary());
   }
   (void)r2d::draw_text(x + 32, y + 272,
                        "Click a track to adjust  |  Changes apply immediately",
-                       font, r2d::rgba(164, 174, 164));
+                       font, theme::text_muted());
 }
 
 // --- the inventory + crafting panels ---------------------------------------------
@@ -532,24 +582,22 @@ void draw_inventory(const Inventory& inventory, int hotbar,
   const float y = (frame_height - panel_h) * 0.5f;
 
   // Soft dimmer + layered panel, matching the game's earthy palette.
-  r2d::draw_quad(0, 0, frame_width, frame_height, r2d::rgba(7, 10, 15, 150));
-  r2d::draw_rounded_quad(x, y + 5, panel_w, panel_h, 12,
-                         r2d::rgba(0, 0, 0, 105));
-  r2d::draw_rounded_quad(x, y, panel_w, panel_h, 12,
-                         r2d::rgba(25, 29, 35, 248));
+  r2d::draw_quad(0, 0, frame_width, frame_height, theme::overlay());
+  r2d::draw_rounded_quad(x, y + 6, panel_w, panel_h, 12,
+                         theme::panel_shadow());
+  r2d::draw_rounded_quad(x, y, panel_w, panel_h, 12, theme::panel());
   r2d::draw_rounded_quad(x + 2, y + 2, panel_w - 4, 48, 10,
-                         r2d::rgba(42, 49, 57, 255));
-  r2d::draw_quad(x + 16, y + 49, panel_w - 32, 1,
-                 r2d::rgba(112, 139, 91, 210));
+                         theme::panel_header());
+  r2d::draw_quad(x + 16, y + 49, panel_w - 32, 1.5f, theme::divider());
 
   if (inventory_view) {
     (void)r2d::draw_text(x + 22, y + 15, "INVENTORY",
-                         font, r2d::rgba(247, 244, 232));
+                         font, theme::text_primary());
     (void)r2d::draw_text(x + panel_w - 178, y + 17,
-                         "E  CLOSE", font, r2d::rgba(177, 187, 174));
+                         "E  CLOSE", font, theme::text_secondary());
 
     (void)r2d::draw_text(x + 28, y + 72, "ITEMS",
-                         font, r2d::rgba(177, 187, 174));
+                         font, theme::text_secondary());
     const float gx = x + 28.0f, gy = y + 100.0f;
     for (int i = 0; i < static_cast<int>(kInventorySize); ++i) {
       const int col = i % 9, row = i / 9;
@@ -560,12 +608,12 @@ void draw_inventory(const Inventory& inventory, int hotbar,
                            mouse_y >= sy && mouse_y <= sy + 48.0f;
       const auto& stack = inventory.slot(static_cast<std::size_t>(i));
       r2d::draw_rounded_quad(sx, sy, 48, 48, 6,
-                             selected ? r2d::rgba(102, 132, 76, 255)
-                            : hovered ? r2d::rgba(83, 94, 82, 255)
-                                      : r2d::rgba(47, 54, 60, 255));
+                             selected ? theme::accent()
+                            : hovered ? r2d::rgba(66, 81, 67, 255)
+                                      : theme::surface());
       r2d::draw_rounded_quad(sx + 2, sy + 2, 44, 44, 5,
-                             selected ? r2d::rgba(31, 43, 34, 255)
-                                      : r2d::rgba(31, 36, 42, 255));
+                             selected ? r2d::rgba(24, 36, 27, 255)
+                                      : theme::panel_inset());
       if (!stack.empty()) {
         hud::draw_item_icon(stack.item, sx + 8, sy + 7, 31, font, tiles);
         char amount[8];
@@ -584,7 +632,7 @@ void draw_inventory(const Inventory& inventory, int hotbar,
     const float ix = x + 525.0f, iy = y + 76.0f;
     r2d::draw_rounded_quad(ix, iy, 150, 220, 8, r2d::rgba(35, 41, 46, 255));
     (void)r2d::draw_text(ix + 14, iy + 14, "SELECTED",
-                         font, r2d::rgba(177, 187, 174));
+                         font, theme::text_secondary());
     const auto& selected_stack =
         inventory.slot(static_cast<std::size_t>(hotbar));
     if (!selected_stack.empty()) {
@@ -605,22 +653,22 @@ void draw_inventory(const Inventory& inventory, int hotbar,
     (void)r2d::draw_text(
         x + 28, y + panel_h - 34,
         "Click a hotbar slot to select  |  Click another item to swap it into the hotbar",
-        font, r2d::rgba(164, 174, 164));
+        font, theme::text_muted());
   } else {
     (void)r2d::draw_text(x + 22, y + 15, "CRAFTING",
-                         font, r2d::rgba(247, 244, 232));
+                         font, theme::text_primary());
     (void)r2d::draw_text(x + panel_w - 172, y + 17,
-                         "C  CLOSE", font, r2d::rgba(177, 187, 174));
+                         "C  CLOSE", font, theme::text_secondary());
     (void)r2d::draw_text(x + 24, y + 72, "RECIPES",
-                         font, r2d::rgba(177, 187, 174));
+                         font, theme::text_secondary());
     for (std::size_t i = 0; i < kRecipes.size(); ++i) {
       const auto& recipe = kRecipes[i];
       const bool ready = recipe_ready(inventory, recipe);
       const float rx = x + CraftPanel::row_x(i);
       const float ry = y + CraftPanel::row_y(i);
       r2d::draw_rounded_quad(rx, ry, CraftPanel::kRowW, CraftPanel::kRowH, 6,
-                             ready ? r2d::rgba(48, 65, 48, 255)
-                                   : r2d::rgba(39, 44, 49, 255));
+                             ready ? r2d::rgba(44, 61, 43, 255)
+                                   : theme::panel_inset());
       hud::draw_item_icon(recipe.output, rx + 5, ry + 5, 24, font, tiles);
       char output[48];
       std::snprintf(output, sizeof(output), "%s x%u",
@@ -642,7 +690,7 @@ void draw_inventory(const Inventory& inventory, int hotbar,
     }
     (void)r2d::draw_text(x + 24, y + panel_h - 30,
                          "Click a recipe or F1-F12  |  C to close",
-                         font, r2d::rgba(164, 174, 164));
+                         font, theme::text_muted());
   }
 }
 
