@@ -574,7 +574,8 @@ InventoryAction inventory_click(bool inventory_view, float frame_width,
       const int col = i % 9, row = i / 9;
       const int slot_index = row < 2 ? 9 + row * 9 + col : col;
       const float sx = gx + static_cast<float>(col) * 54.0f;
-      const float sy = gy + static_cast<float>(row) * 56.0f;
+      const float sy = gy + static_cast<float>(row) * 56.0f +
+                       (row >= 2 ? 16.0f : 0.0f);
       if (mouse_x < sx || mouse_x > sx + 48.0f ||
           mouse_y < sy || mouse_y > sy + 48.0f) {
         continue;
@@ -623,15 +624,20 @@ void draw_inventory(const Inventory& inventory, int hotbar,
     (void)r2d::draw_text(x + panel_w - 178, y + 17,
                          "E  CLOSE", font, theme::text_secondary());
 
-    (void)r2d::draw_text(x + 28, y + 72, "ITEMS",
+    (void)r2d::draw_text(x + 28, y + 72, "INVENTORY",
                          font, theme::text_secondary());
     const float gx = x + 28.0f, gy = y + 100.0f;
+    r2d::draw_quad(x + 28.0f, y + 220.0f, 488.0f, 1.0f,
+                   theme::divider());
+    (void)r2d::draw_text(x + 28.0f, y + 207.0f, "HOTBAR",
+                         font, theme::text_secondary());
     for (int i = 0; i < static_cast<int>(kInventorySize); ++i) {
       const int col = i % 9, row = i / 9;
       // Storage first, hotbar last, without changing the backing slot indices.
       const int slot_index = row < 2 ? 9 + row * 9 + col : col;
       const float sx = gx + static_cast<float>(col) * 54.0f;
-      const float sy = gy + static_cast<float>(row) * 56.0f;
+      const float sy = gy + static_cast<float>(row) * 56.0f +
+                       (row >= 2 ? 16.0f : 0.0f);
       const bool selected = slot_index == hotbar;
       const bool hovered = mouse_x >= sx && mouse_x <= sx + 48.0f &&
                            mouse_y >= sy && mouse_y <= sy + 48.0f;
