@@ -9,7 +9,10 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-PLACEHOLDER = re.compile(r"%(?:\\d+\\$)?[-+#0 ]*(?:\\d+|\\*)?(?:\\.(?:\\d+|\\*))?(?:hh|h|ll|l|z|t|L)?([diuoxXfFeEgGaAcsp])")
+PLACEHOLDER = re.compile(
+    r"%(?:(?P<position>\d+)\$)?(?P<spec>[-+#0 ]*(?:\d+|\*)?"
+    r"(?:\.(?:\d+|\*))?(?:hh|h|ll|l|z|t|L)?[diuoxXfFeEgGaAcsp])"
+)
 
 
 def locale_name(directory: str) -> str:
@@ -37,8 +40,52 @@ def load_file(path: Path) -> dict[str, str]:
     return result
 
 
-def placeholders(value: str) -> list[str]:
-    return sorted(PLACEHOLDER.findall(value))
+def placeholders(value: str) -> list[tuple[int | None, str]]:
+    # Positional arguments may be reordered by a translation; their types and
+    # formatting may not change. Literal %% is deliberately not a placeholder.
+    result: list[tuple[int | None, str]] = []
+    cursor = 0
+    for match in PLACEHOLDER.finditer(value):
+        if "%" in value[cursor:match.start()].replace("%%", ""):
+            raise ValueError(f"unsupported printf placeholder in {value!r}")
+        spec = match.group("spec")
+        if "*" in spec:
+            raise ValueError("printf '*' width/precision is not supported")
+        position = match.group("position")
+        result.append((int(position) if position else None, spec))
+        cursor = match.end()
+    if "%" in value[cursor:].replace("%%", ""):
+        raise ValueError(f"unsupported printf placeholder in {value!r}")
+    return result
+
+
+def validate_placeholders(english: str, translated: str) -> None:
+    source = placeholders(english)
+    target = placeholders(translated)
+    source_positional = any(position is not None for position, _ in source)
+    target_positional = any(position is not None for position, _ in target)
+    if source_positional != target_positional:
+        raise ValueError("printf placeholders differ from English")
+    if not source_positional:
+        if source != target:
+            raise ValueError("printf placeholders differ from English")
+        return
+    if any(position is None for position, _ in source + target):
+        raise ValueError("positional and non-positional placeholders cannot mix")
+
+    def by_position(tokens: list[tuple[int | None, str]]) -> dict[int, str]:
+        mapped: dict[int, str] = {}
+        for position, spec in tokens:
+            assert position is not None
+            if position == 0 or position in mapped:
+                raise ValueError("printf positions must be unique and start at 1")
+            mapped[position] = spec
+        if sorted(mapped) != list(range(1, len(mapped) + 1)):
+            raise ValueError("printf positions must be contiguous from 1")
+        return mapped
+
+    if by_position(source) != by_position(target):
+        raise ValueError("printf placeholders differ from English")
 
 
 def cpp_literal(value: str) -> str:
@@ -75,8 +122,10 @@ def main() -> int:
         if unknown:
             raise ValueError(f"{locale}: strings not present in English: {unknown}")
         for key, translation in table.items():
-            if placeholders(translation) != placeholders(english[key]):
-                raise ValueError(f"{locale}:{key}: printf placeholders differ from English")
+            try:
+                validate_placeholders(english[key], translation)
+            except ValueError as exc:
+                raise ValueError(f"{locale}:{key}: {exc}") from exc
     args.output.parent.mkdir(parents=True, exist_ok=True)
 
     lines = [
@@ -88,6 +137,8 @@ def main() -> int:
         "",
         "namespace voxel::strings {",
         "enum class Locale : std::uint8_t { " + ", ".join(tables) + " };",
+        "inline constexpr std::array<Locale, " + str(len(tables)) + "> kLocales{{" +
+            ", ".join("Locale::" + locale for locale in tables) + "}};",
         "enum class Id : std::uint16_t {",
     ]
     for key in keys:
@@ -108,10 +159,10 @@ def main() -> int:
         "inline Locale active_locale = Locale::en;",
         "inline void set_locale(Locale locale) noexcept { active_locale = locale; }",
         "inline Locale get_locale() noexcept { return active_locale; }",
-        "inline const char* get(Id id) noexcept {",
+        "inline const char* get(Locale locale, Id id) noexcept {",
         "  const auto index = static_cast<std::size_t>(id);",
         "  if (index >= kCount) return \"\";",
-        "  switch (active_locale) {",
+        "  switch (locale) {",
     ]
     for locale in tables:
         symbol = "k_" + locale.replace("_", "")
@@ -120,10 +171,15 @@ def main() -> int:
         "  }",
         "  return k_en[index];",
         "}",
+        "inline const char* get(Id id) noexcept { return get(active_locale, id); }",
         "}  // namespace voxel::strings",
         "",
     ]
-    args.output.write_text("\n".join(lines), encoding="utf-8")
+    content = "\n".join(lines)
+    # Keep Ninja stable across no-op builds and force LF on every host.
+    if not args.output.exists() or args.output.read_text(encoding="utf-8") != content:
+        with args.output.open("w", encoding="utf-8", newline="\n") as output:
+            output.write(content)
     print(f"Generated {len(keys)} strings for {len(tables)} locale(s): {', '.join(tables)}")
     for locale, table in tables.items():
         missing = sorted(set(keys) - set(table))

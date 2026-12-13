@@ -65,7 +65,9 @@ using ws::physics3d::CharacterPose;
          settings.fov_degrees >= 30.0f && settings.fov_degrees <= 150.0f &&
          std::isfinite(settings.render_distance) &&
          settings.render_distance >= 16.0f &&
-         settings.render_distance <= 2048.0f;
+         settings.render_distance <= 2048.0f &&
+         (settings.language == Language::english ||
+          settings.language == Language::portuguese_brazil);
 }
 
 [[nodiscard]] bool valid_stack(const ItemStack& stack) noexcept {
@@ -115,6 +117,17 @@ using ws::physics3d::CharacterPose;
   settings.mouse_sensitivity = static_cast<float>(sensitivity);
   settings.fov_degrees = static_cast<float>(fov);
   settings.render_distance = static_cast<float>(distance);
+  if (const json::Value* language = object.find("language")) {
+    if (!language->is_text()) return invalid("settings.language must be text");
+    const std::string_view value = *language->as_text();
+    if (value == "en") {
+      settings.language = Language::english;
+    } else if (value == "pt_BR") {
+      settings.language = Language::portuguese_brazil;
+    } else {
+      return invalid("settings.language is not supported");
+    }
+  }
   if (!valid_settings(settings)) return invalid("settings are out of range");
   return settings;
 }
@@ -156,6 +169,7 @@ void set_vec(json::Object& object, const ws::math::Vec3& value) {
              json::Value::real(settings.mouse_sensitivity));
   object.set("fov_degrees", json::Value::real(settings.fov_degrees));
   object.set("render_distance", json::Value::real(settings.render_distance));
+  object.set("language", json::Value::text("en"));
   return object;
 }
 
@@ -316,6 +330,9 @@ Result<std::string> encode_session(const SessionSnapshot& snapshot) {
   settings.set("fov_degrees", json::Value::real(snapshot.settings.fov_degrees));
   settings.set("render_distance",
                json::Value::real(snapshot.settings.render_distance));
+  settings.set("language", json::Value::text(
+      snapshot.settings.language == Language::portuguese_brazil
+          ? "pt_BR" : "en"));
   root.set("settings", json::Value::object(std::move(settings)));
 
   json::Array inventory(kInventorySize);

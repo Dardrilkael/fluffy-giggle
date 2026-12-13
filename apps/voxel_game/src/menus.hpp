@@ -15,6 +15,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -82,6 +83,41 @@ struct EntryAction {
   std::uint64_t id = 0;
 };
 
+inline constexpr std::size_t kEntryWorldRows = 5;
+
+// The title screen's complete geometry. Painting and click resolution both
+// read this one struct, so a button can never be drawn somewhere other than
+// where it is hit-tested. Computed from the frame size alone.
+struct EntryLayout {
+  UiRect panel{};
+  UiRect logo{};            // band above the panel; h == 0 when hidden
+  float logo_cell = 0.0f;   // block size of the VOXEL logo; 0 = no logo
+  float left_x = 0.0f;      // world column
+  float left_w = 0.0f;
+  float right_x = 0.0f;     // seed + actions column
+  float right_w = 0.0f;
+  std::array<UiRect, kEntryWorldRows> world_rows{};
+  UiRect page_previous{};
+  UiRect page_next{};
+  UiRect page_label{};
+  UiRect name_field{};
+  // create, import, rename, delete
+  std::array<UiRect, 4> world_actions{};
+  // preview mode (replaces the world list)
+  UiRect tab_raw{};
+  UiRect tab_rgb{};
+  UiRect close_preview{};
+  UiRect preview{};
+  // seed row: decrement, increment, randomize (+ the read-only value well)
+  std::array<UiRect, 3> seed_controls{};
+  UiRect seed_field{};
+  UiRect legend{};
+  // generate, load saved, play, quit
+  std::array<UiRect, 4> buttons{};
+  UiRect status{};
+};
+[[nodiscard]] EntryLayout entry_layout(float frame_width, float frame_height);
+
 [[nodiscard]] EntryAction entry_click(const EntryModel& model,
                                       float frame_width,
                                       float frame_height, float mouse_x,
@@ -108,6 +144,7 @@ struct SettingsValues {
   float mouse_sensitivity = 0.0025f;
   float fov_degrees = 70.0f;
   float render_distance = 260.0f;
+  Language language = Language::english;
 };
 
 // One click's resolved slider (index 0 = sensitivity, 1 = FOV,
@@ -115,32 +152,79 @@ struct SettingsValues {
 struct SettingsClick {
   int index = -1;
   float value = 0.0f;
+  bool cycle_language = false;
 };
 [[nodiscard]] SettingsClick settings_click(float frame_width,
                                            float frame_height,
                                            float mouse_x, float mouse_y);
 
 void draw_settings(const SettingsValues& values, float frame_width,
-                   float frame_height, const r2d::Font& font);
+                   float frame_height, const r2d::Font& font,
+                   float mouse_x = -1.0f, float mouse_y = -1.0f);
 
 // --- the inventory + crafting panels ----------------------------------------
 
 // Crafting panel geometry shared by draw + hit-test so they can never
-// drift. 15 recipes in two columns of 8 rows; F-key shortcuts only for
-// the first 12.
+// drift. 15 recipes in two columns of 8 rows; F1/F2/F4-F12 cover the
+// first eleven, leaving F3 exclusively for diagnostics.
 struct CraftPanel {
-  static constexpr float kWidth = 560.0f;
-  static constexpr float kHeight = 440.0f;
+  static constexpr float kWidth = 708.0f;
+  static constexpr float kHeight = 500.0f;
   static constexpr int kRows = 8;
-  static constexpr int kMaxShortcuts = 12;
+  static constexpr int kMaxShortcuts = 11;
+  static constexpr float kRowW = 324.0f;
+  static constexpr float kRowH = 42.0f;
   [[nodiscard]] static float row_x(std::size_t index) {
-    return 20.0f + static_cast<float>(index / kRows) * 268.0f;
+    return 24.0f + static_cast<float>(index / kRows) * 336.0f;
   }
   [[nodiscard]] static float row_y(std::size_t index) {
-    return 100.0f + static_cast<float>(index % kRows) * 38.0f;
+    return 82.0f + static_cast<float>(index % kRows) * 46.0f;
   }
-  static constexpr float kRowW = 258.0f;
-  static constexpr float kRowH = 34.0f;
+};
+
+// Inventory panel geometry, shared by draw + hit-test. Slots are addressed
+// by VISUAL index (0..26, row-major: two storage rows, then the hotbar row);
+// backing_index() maps that to the inventory's own slot number (hotbar =
+// 0..8, storage = 9..26) so the panel can show storage above the hotbar
+// without disturbing the backing order.
+struct InventoryPanel {
+  static constexpr float kWidth = 716.0f;
+  static constexpr float kHeight = 340.0f;
+  static constexpr float kSlot = 48.0f;
+  static constexpr float kStep = 54.0f;
+  static constexpr float kGridX = 28.0f;
+  static constexpr float kStorageY = 82.0f;
+  static constexpr float kStorageRowStep = 54.0f;
+  static constexpr float kHotbarY = 226.0f;
+  static constexpr int kColumns = 9;
+
+  [[nodiscard]] static UiRect panel(float frame_width, float frame_height) {
+    return {(frame_width - kWidth) * 0.5f, (frame_height - kHeight) * 0.5f,
+            kWidth, kHeight};
+  }
+  [[nodiscard]] static int backing_index(int visual) {
+    const int col = visual % kColumns;
+    const int row = visual / kColumns;
+    return row < 2 ? 9 + row * kColumns + col : col;
+  }
+  [[nodiscard]] static UiRect slot_rect(float frame_width, float frame_height,
+                                        int visual) {
+    const UiRect p = panel(frame_width, frame_height);
+    const int col = visual % kColumns;
+    const int row = visual / kColumns;
+    const float y = row < 2 ? kStorageY + static_cast<float>(row) *
+                                              kStorageRowStep
+                            : kHotbarY;
+    return {p.x + kGridX + static_cast<float>(col) * kStep, p.y + y, kSlot,
+            kSlot};
+  }
+  // The "selected item" card at the right of the grid.
+  [[nodiscard]] static UiRect inspector(float frame_width,
+                                        float frame_height) {
+    const UiRect p = panel(frame_width, frame_height);
+    return {p.x + 524.0f, p.y + 58.0f, kWidth - 524.0f - 28.0f,
+            kHotbarY + kSlot - 58.0f};
+  }
 };
 
 // What one click on the panels asked for (engine-free resolution).

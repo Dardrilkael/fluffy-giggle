@@ -49,6 +49,7 @@
 #include "gameplay_session.hpp"
 #include "hud.hpp"
 #include "input_mapper.hpp"
+#include "localization.hpp"
 #include "perf.hpp"
 #include "persistence/chunk_saver.hpp"
 #include "persistence/saved_chunk_source.hpp"
@@ -115,6 +116,10 @@ void erase_last_codepoint(std::string& text) {
     text.pop_back();
     if ((static_cast<unsigned char>(last) & 0xc0u) != 0x80u) break;
   }
+}
+
+void configure_startup_locale() {
+  voxel::text::use_locale(std::getenv("WS_VOXEL_LOCALE"));
 }
 }  // namespace
 
@@ -355,13 +360,14 @@ class VoxelApp final : public ws::ui::App {
         const auto neighborhood = voxel::production_spawn_neighborhood(
             session_.world(), production_spawn_);
         const auto streaming = streamer_.stats();
-        loader_.set_status(
-            std::string(pending_saved_pose_ ? "Streaming saved position: "
-                                            : "Streaming spawn collision area: ") +
-            std::to_string(neighborhood.resident) + "/" +
-            std::to_string(neighborhood.required) + " resident, " +
-            std::to_string(streaming.in_flight) + " in flight, " +
-            std::to_string(streaming.failures) + " failed.");
+        loader_.set_status(voxel::text::format(
+            pending_saved_pose_
+                ? voxel::strings::Id::session_streaming_saved_format
+                : voxel::strings::Id::session_streaming_spawn_format,
+            static_cast<unsigned>(neighborhood.resident),
+            static_cast<unsigned>(neighborhood.required),
+            static_cast<unsigned>(streaming.in_flight),
+            static_cast<unsigned>(streaming.failures)));
         if (neighborhood.ready()) {
           bool entered = false;
           if (pending_saved_pose_) {
@@ -372,8 +378,8 @@ class VoxelApp final : public ws::ui::App {
               // Never retarget a colliding saved pose. Keep the valid progress,
               // but permanently switch this entry to the sampler's safe spawn.
               production_spawn_ = loader_.production_spawn();
-              loader_.set_status(
-                  "Saved position is obstructed; streaming a safe spawn instead.");
+              loader_.set_status(voxel::text::get(
+                  voxel::strings::Id::session_spawn_obstructed));
               ws::core::warn(
                   "voxel: saved player position failed residency/collision validation; using safe spawn");
             }
@@ -383,7 +389,9 @@ class VoxelApp final : public ws::ui::App {
                                 production_spawn_.z);
               entered = true;
             } catch (const std::exception& exception) {
-              loader_.set_status(std::string("Could not spawn: ") + exception.what());
+              loader_.set_status(voxel::text::format(
+                  voxel::strings::Id::session_spawn_failed_format,
+                  exception.what()));
               streamer_enabled_ = false;
               awaiting_production_spawn_ = false;
             }
@@ -392,7 +400,8 @@ class VoxelApp final : public ws::ui::App {
             awaiting_production_spawn_ = false;
             session_save_ready_ = true;
             state_.enter_world();
-            loader_.set_status("Production world ready.");
+            loader_.set_status(
+                voxel::text::get(voxel::strings::Id::session_world_ready));
           }
         }
       }
@@ -471,9 +480,9 @@ class VoxelApp final : public ws::ui::App {
         ws::core::error("voxel: asynchronous save failed: {}", error->message);
       }
       if (const auto notice = chunk_saver_->take_recovery_notice()) {
-        recovery_notice_ =
-            "Recovered " + std::to_string(notice->recovered_chunks) +
-            " damaged chunk(s); original data quarantined.";
+        recovery_notice_ = voxel::text::format(
+            voxel::strings::Id::hud_recovery_format,
+            static_cast<unsigned>(notice->recovered_chunks));
         recovery_notice_seconds_ = 8.0f;
         ws::core::warn(
             "voxel: recovered {} damaged chunk(s); first at {},{}; "
@@ -516,8 +525,9 @@ class VoxelApp final : public ws::ui::App {
     if (!result) return;
     session_load_pending_ = false;
     if (!result->has_value()) {
-      loader_.set_status("Could not load session: " + result->error().message +
-                         ". The original file was left unchanged.");
+      loader_.set_status(voxel::text::format(
+          voxel::strings::Id::session_load_failed_format,
+          result->error().message.c_str()));
       ws::core::error("voxel: session load rejected: {}", result->error().message);
       return;
     }
@@ -528,6 +538,8 @@ class VoxelApp final : public ws::ui::App {
     if (loaded.found) {
       session_snapshot_ = std::move(loaded.snapshot);
       settings_ = session_snapshot_.settings;
+      voxel::text::use_language(settings_.language);
+      voxel::prepare_localized_font(font_);
       if (render_distance_override_) {
         settings_.render_distance = *render_distance_override_;
       }
@@ -541,7 +553,8 @@ class VoxelApp final : public ws::ui::App {
                                      session_snapshot_.game_time_seconds)) {
         // The worker already validated these fields; keep this guard at the
         // owner boundary and never autosave over a session that was not adopted.
-        loader_.set_status("Could not adopt the loaded session; no save was written.");
+        loader_.set_status(
+            voxel::text::get(voxel::strings::Id::session_adopt_failed));
         ws::core::error("voxel: validated session progress could not be adopted");
         return;
       }
@@ -587,9 +600,9 @@ class VoxelApp final : public ws::ui::App {
     world_loaded_ = true;
     streamer_enabled_ = true;
     awaiting_production_spawn_ = true;
-    loader_.set_status(pending_saved_pose_
-                           ? "Session loaded. Streaming saved position..."
-                           : "Session loaded. Streaming safe spawn...");
+    loader_.set_status(voxel::text::get(
+        pending_saved_pose_ ? voxel::strings::Id::session_loaded_saved
+                            : voxel::strings::Id::session_loaded_spawn));
   }
 
   void shutdown_persistence() {
@@ -617,7 +630,8 @@ class VoxelApp final : public ws::ui::App {
     shutdown_persistence();
     const auto sampler = loader_.sampler();
     if (!sampler || loader_.production_spawn().ground_y < 0) {
-      loader_.set_status("Production terrain has no initialized sampler and spawn.");
+      loader_.set_status(
+          voxel::text::get(voxel::strings::Id::session_no_sampler));
       return;
     }
     production_spawn_ = loader_.production_spawn();
@@ -638,7 +652,9 @@ class VoxelApp final : public ws::ui::App {
     chunk_saver_ = std::make_unique<voxel::persistence::ChunkSaveService>(
         persistence_files_, identity, std::move(save_config));
     session_snapshot_ = voxel::persistence::default_session_snapshot(identity);
-    session_snapshot_.world_name = managed_world ? active_world_.name : "World";
+    session_snapshot_.world_name = managed_world
+        ? active_world_.name
+        : voxel::text::get(voxel::strings::Id::session_default_world);
     session_snapshot_.created_unix_seconds = active_world_.created_unix_seconds;
     chunk_saver_->request_session_load();
     auto* const saver = chunk_saver_.get();
@@ -683,7 +699,7 @@ class VoxelApp final : public ws::ui::App {
     session_save_ready_ = false;
     session_load_pending_ = true;
     awaiting_production_spawn_ = false;
-    loader_.set_status("Loading world session...");
+    loader_.set_status(voxel::text::get(voxel::strings::Id::session_loading));
   }
 
   // --- the playing frame ----------------------------------------------------
@@ -845,7 +861,8 @@ class VoxelApp final : public ws::ui::App {
   std::unique_ptr<voxel::persistence::ChunkSaveService> chunk_saver_;
   voxel::persistence::WorldEntry active_world_{};
   voxel::persistence::SessionSnapshot session_snapshot_{};
-  std::string world_name_input_ = "New World";
+  std::string world_name_input_ =
+      voxel::text::get(voxel::strings::Id::entry_default_world_name);
   int world_page_ = 0;
   bool play_requested_ = false;
   std::optional<float> render_distance_override_{};
@@ -904,6 +921,7 @@ class VoxelApp final : public ws::ui::App {
 // so tap-to-break works; the drag-look and the HUD are the next
 // platform pass (the desktop look's seam does not exist yet).
 extern "C" void android_main(android_app* app) {
+  configure_startup_locale();
   chdir(app->activity->internalDataPath);
   ws::ui::AppConfig config;
   config.title = "ws voxel";
@@ -913,6 +931,7 @@ extern "C" void android_main(android_app* app) {
 }
 #else
 int main() {
+  configure_startup_locale();
   ws::ui::AppConfig config;
   config.title = "ws voxel";
   config.width = voxel::bench::bench_dimension_from_env(

@@ -3,6 +3,7 @@
 #include "renderer.hpp"
 
 #include "frustum.hpp"
+#include "localized_font.hpp"
 #include "texture_atlas.hpp"
 
 #include <algorithm>
@@ -33,11 +34,6 @@ load_tile_textures() {
     out[i] = ws::ui::r2d::load_texture_from_memory(png, bytes);
   }
   return out;
-}
-
-ws::ui::r2d::Font load_hud_font() {
-  return ws::ui::r2d::load_default_font(
-      16.0f, ws::ui::r2d::FontBakeOptions::dark_chrome());
 }
 
 std::array<ws::ui::r2d::Texture, crack_atlas::kStageCount>

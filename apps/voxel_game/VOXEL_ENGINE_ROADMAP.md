@@ -282,6 +282,30 @@ interrupted-save, recovery-HUD and one-hour acceptance gates remain open.
 - [ ] Content registration only if modding is actually required; retain static
   dispatch in hot simulation paths.
 
+### 9 — localization and UI presentation (T8.5)
+
+- [x] Generate the app-private UTF-8 string table from English and PT-BR XML
+  resources, with English fallback and validated positional printf placeholders.
+- [x] Localize HUD, entry/pause/settings/inventory/crafting, world-management,
+  loader/session statuses and item names without composing translated clauses.
+- [x] Use bounded paint-buffer formatting that cannot end in a partial UTF-8
+  codepoint; keep occasional status/dialog formatting in owned strings.
+- [x] Persist the selected language in session JSON and apply changes immediately.
+- [x] Capture locale at world-browser submission, including localized failure
+  presentation, so worker results are stable across an owner-thread switch.
+- [x] Reuse r2d's font-face stack and lazy glyph baking for every shipped string;
+  accented headings fall back from the decorative ASCII pixel font to real glyphs.
+- [x] Bound localized panel labels/footers with UTF-8-aware ellipsizing and cover
+  settings geometry, footer fitting, font coverage and persistence headlessly.
+- [ ] Perform native visual review of English/PT-BR, immediate language switching,
+  accented rasterization and the Slate & Moss UI on the target platform.
+
+T8.5 also integrates the requested `voxel-gui-visual-pass.patch`: the Slate &
+Moss palette, text/panel/slot treatments, pixel-art item/tool icons and revised
+HUD/menu presentation remain, while localized text and F3 diagnostics behavior
+stay authoritative. F1/F2/F4–F12 address the first 11 recipes; later recipes
+are click-only. No image inspection or native visual acceptance is claimed.
+
 ## Performance acceptance metrics
 
 | Metric | Purpose |

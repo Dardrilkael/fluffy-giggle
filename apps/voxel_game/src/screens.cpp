@@ -10,6 +10,7 @@
 #include <ws/core/log.hpp>
 
 #include "audio_bridge.hpp"
+#include "localization.hpp"
 #include "terrain_world_io.hpp"
 #include "terrain_world_profile.hpp"
 
@@ -68,6 +69,7 @@ void request_selected_world(const Context& context) {
   // The app starts terrain preparation only after this serialized catalog write
   // completes. The later save worker therefore cannot race this manifest update.
   if (context.worlds->mark_played(selected->id)) {
+    context.loader->clear_status_active();
     *context.play_requested = true;
   }
   (void)context.input->take_click();
@@ -91,8 +93,8 @@ void execute_entry_action(const Context& context,
         try {
           refresh_preview_texture(context);
         } catch (const std::exception& exception) {
-          context.loader->set_status(std::string("Preview switch failed: ") +
-                                     exception.what());
+          context.loader->set_status(text::format(
+              strings::Id::entry_preview_switch_failed_format, exception.what()));
         }
       }
       break;
@@ -103,10 +105,10 @@ void execute_entry_action(const Context& context,
     case Kind::LoadSaved:
       try {
         load_saved_preview(
-            context, "Saved PNG preview loaded. Press PLAY WORLD to enter.");
+            context, text::get(strings::Id::entry_saved_preview_ready));
       } catch (const std::exception& exception) {
-        context.loader->set_status(std::string("Could not load saved map: ") +
-                                   exception.what());
+        context.loader->set_status(text::format(
+            strings::Id::entry_saved_preview_failed_format, exception.what()));
       }
       break;
     case Kind::Play: request_selected_world(context); break;
@@ -124,20 +126,24 @@ void execute_entry_action(const Context& context,
       break;
     case Kind::WorldNext: ++*context.world_page; break;
     case Kind::CreateWorld:
+      context.loader->clear_status_active();
       (void)context.worlds->create(*context.world_name,
                                    entry_identity(context));
       break;
     case Kind::ImportLegacy:
+      context.loader->clear_status_active();
       (void)context.worlds->import_legacy(*context.world_name,
                                           entry_identity(context));
       break;
     case Kind::RenameWorld:
       if (const auto* world = context.worlds->selected()) {
+        context.loader->clear_status_active();
         (void)context.worlds->rename(world->id, *context.world_name);
       }
       break;
     case Kind::DeleteWorld:
       if (const auto* world = context.worlds->selected()) {
+        context.loader->clear_status_active();
         (void)context.worlds->request_delete(world->id);
       }
       break;
@@ -179,16 +185,16 @@ void refresh_completed_preview(const Context& context) {
     refresh_preview_texture(context);
     *context.preview_loaded = true;
   } catch (const std::exception& exception) {
-    context.loader->set_status(std::string("Preview failed: ") +
-                               exception.what());
+    context.loader->set_status(text::format(
+        strings::Id::entry_preview_failed_format, exception.what()));
   }
 }
 
 void run_entry(const Context& context, float frame_width, float frame_height) {
   const auto& loader_status = context.loader->status();
   const auto& browser_status = context.worlds->status();
-  const std::string& status = *context.preview_loaded ? loader_status
-                                                      : browser_status;
+  const std::string& status = context.loader->status_active()
+                                  ? loader_status : browser_status;
   menu_ui::EntryModel model{
       context.loader->generating(), *context.preview_loaded,
       *context.combined_rgb, context.loader->saved_map_available(),
@@ -239,16 +245,23 @@ void run_settings(const Context& context, const hud::HudContext& hud,
       context.settings->fov_degrees = click.value;
     } else if (click.index == 2) {
       context.settings->render_distance = click.value;
+    } else if (click.cycle_language) {
+      context.settings->language =
+          context.settings->language == Language::portuguese_brazil
+              ? Language::english : Language::portuguese_brazil;
+      text::use_language(context.settings->language);
+      prepare_localized_font(*context.font);
     }
   }
   draw_world_behind_ui(context, frame_width, frame_height);
   draw_hud_layer(hud, *context.font, frame_width, frame_height);
   const menu_ui::SettingsValues values{
       context.settings->mouse_sensitivity, context.settings->fov_degrees,
-      context.settings->render_distance};
+      context.settings->render_distance, context.settings->language};
   r2d::begin();
   r2d::set_layer(10);
-  menu_ui::draw_settings(values, frame_width, frame_height, *context.font);
+  menu_ui::draw_settings(values, frame_width, frame_height, *context.font,
+                         context.input->mouse_x(), context.input->mouse_y());
   r2d::end();
 }
 
@@ -282,8 +295,7 @@ void run_inventory(const Context& context, const input::Intents& intents,
       context.state->current() == game::GameState::Inventory;
   if (context.state->current() == game::GameState::Crafting &&
       intents.craft_shortcut >= 0) {
-    // F-key shortcuts cover the first 12 recipes (F1-F12); the rest are
-    // click-only (the panel shows the hint only when one exists).
+    // F1/F2 and F4-F12 cover eleven recipes; F3 is diagnostics only.
     (void)context.session->craft(
         static_cast<std::size_t>(intents.craft_shortcut));
   }

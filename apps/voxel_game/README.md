@@ -39,7 +39,7 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
   `ws::physics3d::World3D` for ordinary dynamic objects.
 - **Block interaction**: hold left mouse to mine (progress bar under the crosshair, crack overlay on the target block); right mouse places the selected hotbar stack and consumes one item. The DDA raycast has a 7-block reach and placement cannot entomb the player. Mining speed depends on the held tool: pickaxes are fast on stone/ore, axes on wood, shovels on dirt/sand. Stone and ore require a pickaxe to drop anything; iron ore needs stone tier or better. Tools wear out (durability bar on the hotbar); the bare hand never breaks but is slow on hard blocks.
 - **Expanded blocks**: cobblestone, planks, bricks, glass, leaves, coal/iron ore, gravel, clay, snow, ice, sandstone, mud, mossy stone, red sand, basalt and peat. Each block has its own generated tile (see "Texture assets"). Leaves use a cut-out alpha pass; glass and ice are rendered in that same no-depth-write pass. Face culling preserves opaque neighbor faces behind cut-out materials.
-- **Inventory and crafting**: 27 stackable slots, a 9-slot hotbar, stack limit 64, item counts, and a 15-recipe book (6 material recipes + 9 tool recipes). Tools occupy individual slots and carry durability. E opens inventory, C opens crafting (two-column panel), F1-F12 craft the listed recipes when materials are available; all recipes are also clickable.
+- **Inventory and crafting**: 27 stackable slots, a 9-slot hotbar, stack limit 64, item counts, and a 15-recipe book (6 material recipes + 9 tool recipes). Tools occupy individual slots and carry durability. E opens inventory, C opens crafting (two-column panel), F1/F2/F4–F12 craft the first 11 listed recipes when materials are available; F3 is reserved for diagnostics and later recipes are click-only. All recipes are also clickable.
 - **Tools**: three tiers (wood/stone/iron) of pickaxes, axes and shovels. Each tier is faster and more durable than the last (speed 2/4/6, mining level 1/2/3, wear 60/132/251). Crafted from planks/cobblestone/iron ingots + sticks (shapeless).
 - **HUD**: crosshair with mining progress bar, a 9-slot item hotbar (keys 1–9) with durability bars on tools, selected item name, an FPS counter, position/grounded readout, and the controls line.
 - **Audio**: synthesized place/break "tock" one-shots (in-memory PCM
@@ -189,7 +189,8 @@ path is relative to the directory from which `voxel_game` is launched.
 | 1–9 | hotbar select |
 | E | inventory |
 | C | crafting |
-| F1–F6 | craft listed recipe |
+| F1/F2/F4–F12 | craft the first 11 listed recipes |
+| F3 | toggle diagnostics (never crafts) |
 | LMB | break block |
 | RMB | place block |
 | esc | pause menu |
@@ -300,6 +301,13 @@ libs/physics/...      backend-independent VoxelGrid3D: bounded occupancy
                       swept-AABB collision and penetration recovery.
 src/renderer.hpp/.cpp the game→render coordinate bridge: camera and light;
                       draws every chunk mesh.
+res/values*/strings.xml / src/localization.hpp
+                      generated English/PT-BR resources, English fallback,
+                      positional formatting and locale selection.
+src/localized_font.* / src/item_localization.hpp
+                      lazy OS-font face/glyph preparation and item presentation.
+src/ui_theme.hpp      Slate & Moss drawing theme, pixel-art headings/icons,
+                      real-font fallback and UTF-8-safe width fitting.
 src/main.cpp          the VoxelApp: title/pause menus, input mapping,
                       world generation/loading, block interaction, HUD and audio.
 src/terrain_world_io.* the app-owned RGBA v2 PNG writer and PNG-to-world importer.
@@ -419,7 +427,16 @@ production-plan task that changes ownership or behavior edits this list
 - Android: tap-to-break works (touch bridges to mouse button 0) but there
   is no drag-look, virtual joystick or on-screen buttons yet, and the
   HUD is desktop-sized.
-- UI strings are hard-coded English; there is no string table yet.
+- English and PT-BR player text lives in UTF-8 resources under
+  `res/values/strings.xml` and `res/values-pt-rBR/strings.xml`; Settings can
+  switch language immediately and the choice is saved in the world session.
+  The font stack lazily prepares both locales and accented headings use real
+  font glyphs when the decorative ASCII pixel font cannot represent them.
+  `WS_VOXEL_LOCALE=pt-BR` is a development override. Underlying filesystem and
+  parser diagnostics remain technical English detail inside localized error
+  sentences. Native visual review of both languages and runtime switching is
+  still open; headless tests prove resources, glyph coverage, persistence and
+  layout bounds, not rendered pixels.
 
 **Engineering**
 - The shell is decomposed (plan Phase 1): `main.cpp` composes the

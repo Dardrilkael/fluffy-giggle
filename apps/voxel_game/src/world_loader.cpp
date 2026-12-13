@@ -15,13 +15,13 @@
 #include <ws/rgba_terrain_core/voxel_file.hpp>
 #include <ws/rgba_terrain_core/voxel_validation.hpp>
 
+#include "localization.hpp"
 #include "terrain_import.hpp"
 
 namespace voxel::loader {
 
 WorldLoader::WorldLoader()
-    : generation_status_(
-          "Choose a seed and press PLAY WORLD, or generate an optional PNG preview.") {}
+    : generation_status_(text::get(strings::Id::loader_initial)) {}
 
 void WorldLoader::randomize_seed() {
   const auto ticks =
@@ -52,7 +52,7 @@ void WorldLoader::start_generation() {
   if (generation_in_progress_) return;
   const auto files = terrain_world_io::generated_map_files();
   const std::uint32_t seed = world_seed_;
-  generation_status_ = "Generating an optional 256 x 256 PNG preview...";
+  set_status(text::get(strings::Id::loader_generating));
   generation_in_progress_ = true;
   play_requested_ = false;
   try {
@@ -63,15 +63,15 @@ void WorldLoader::start_generation() {
     });
   } catch (const std::exception& exception) {
     generation_in_progress_ = false;
-    generation_status_ = std::string("Could not start generation: ") +
-                         exception.what();
+    set_status(text::format(strings::Id::loader_start_failed_format,
+                            exception.what()));
   }
 }
 
 void WorldLoader::start_play(int spawn_origin_x, int spawn_origin_z) {
   if (generation_in_progress_) return;
   const std::uint32_t seed = world_seed_;
-  generation_status_ = "Preparing production terrain (one-time hydrology pre-warm)...";
+  set_status(text::get(strings::Id::loader_preparing));
   generation_in_progress_ = true;
   play_requested_ = true;
   try {
@@ -100,8 +100,8 @@ void WorldLoader::start_play(int spawn_origin_x, int spawn_origin_z) {
   } catch (const std::exception& exception) {
     generation_in_progress_ = false;
     play_requested_ = false;
-    generation_status_ = std::string("Could not start world generation: ") +
-                         exception.what();
+    set_status(text::format(strings::Id::loader_play_start_failed_format,
+                            exception.what()));
   }
 }
 
@@ -121,16 +121,16 @@ WorldLoader::State WorldLoader::poll() {
     production_spawn_ = prepared.spawn;
     if (play_requested_) {
       play_requested_ = false;
-      generation_status_ = "Production terrain ready. Streaming spawn area...";
+      set_status(text::get(strings::Id::loader_production_ready));
       return State::ProductionReady;
     }
     build_previews();
-    generation_status_ = "Optional PNG preview ready. Play uses direct terrain generation.";
+    set_status(text::get(strings::Id::loader_preview_ready));
     return State::PreviewReady;
   } catch (const std::exception& exception) {
     play_requested_ = false;
-    generation_status_ = std::string("Generation/load failed: ") +
-                         exception.what();
+    set_status(text::format(strings::Id::loader_failed_format,
+                            exception.what()));
     ws::core::error("voxel: {}", generation_status_);
     return State::Failed;
   }

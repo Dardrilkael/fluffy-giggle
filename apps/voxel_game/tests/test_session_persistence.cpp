@@ -42,7 +42,8 @@ constexpr WorldIdentity kIdentity{42, 2, 1};
   snapshot.inventory[9] = ItemStack{Item::glass, 3, 0};
   snapshot.inventory[26] = ItemStack{Item::coal, 63, 0};
   snapshot.hotbar_slot = 8;
-  snapshot.settings = {0.00375f, 93.0f, 192.0f};
+  snapshot.settings = {0.00375f, 93.0f, 192.0f,
+                       voxel::Language::portuguese_brazil};
   return snapshot;
 }
 
@@ -94,6 +95,10 @@ TEST_CASE("session: every version-2 field round trips exactly") {
   CHECK(same_bits(actual->settings.fov_degrees, expected.settings.fov_degrees));
   CHECK(same_bits(actual->settings.render_distance,
                   expected.settings.render_distance));
+  CHECK(actual->settings.language == voxel::Language::portuguese_brazil);
+  const auto document = parse(*bytes);
+  CHECK(*document.as_object()->find("settings")->as_object()->find(
+            "language")->as_text() == "pt_BR");
 }
 
 TEST_CASE("session: identity-only version 1 migrates without a fabricated pose") {
@@ -236,6 +241,24 @@ TEST_CASE("session: malformed documents and noncanonical inventory fail closed")
       .as_object()
       ->set("count", json::Value::integer(65));
   CHECK_FALSE(decode_session(json::write(std::move(document)), kIdentity));
+}
+
+TEST_CASE("session: absent language keeps English and unsupported values fail") {
+  const auto bytes = encode_session(complete_snapshot());
+  REQUIRE(bytes.has_value());
+  auto document = parse(*bytes);
+  document.as_object()->find("settings")->as_object()->erase("language");
+  const auto legacy = decode_session(json::write(std::move(document)), kIdentity);
+  REQUIRE(legacy.has_value());
+  CHECK(legacy->settings.language == voxel::Language::english);
+
+  for (const json::Value& invalid : {json::Value::text("pt"),
+                                     json::Value::text("pt-PT"),
+                                     json::Value::integer(1)}) {
+    document = parse(*bytes);
+    document.as_object()->find("settings")->as_object()->set("language", invalid);
+    CHECK_FALSE(decode_session(json::write(std::move(document)), kIdentity));
+  }
 }
 
 TEST_CASE("session: unsafe poses fall back without discarding other progress") {

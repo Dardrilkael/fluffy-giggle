@@ -81,8 +81,11 @@ class FpsCounter {
 void draw(const HudContext& context, const ws::ui::r2d::Font& font,
           float frame_width, float frame_height);
 
-// One inventory icon: the item's own tile texture, or the tinted
-// fallback for crafted materials (sticks, ingots, tools).
+// The item's name in the active language. The string table owns the return.
+[[nodiscard]] const char* display_name(Item item) noexcept;
+
+// One inventory icon: the item's own tile texture, or hand-built pixel art
+// for crafted materials (sticks, ingots, tools by tier).
 void draw_item_icon(Item item, float x, float y, float size,
                      const ws::ui::r2d::Font& font,
                      const std::array<ws::ui::r2d::Texture,

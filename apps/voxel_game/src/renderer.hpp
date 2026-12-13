@@ -29,6 +29,7 @@
 #include "async_mesher.hpp"
 #include "crack_atlas.hpp"
 #include "frustum.hpp"
+#include "localized_font.hpp"
 #include "perf.hpp"
 #include "player.hpp"
 #include "texture_atlas.hpp"
@@ -66,9 +67,6 @@ void draw_target_outline(ws::ui::r3d::Mesh mesh,
 // (id 0 - that tile's draw then shades the flat tint alone).
 [[nodiscard]] std::array<ws::ui::r2d::Texture, atlas::kTileCount>
 load_tile_textures();
-
-// The HUD's baked font (the shell loads it once at setup).
-[[nodiscard]] ws::ui::r2d::Font load_hud_font();
 
 // The crack overlay's assets (crack_atlas.hpp's destroy-stage PNGs):
 // one texture per stage plus the slightly-oversized unit cube the

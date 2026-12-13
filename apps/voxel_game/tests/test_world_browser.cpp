@@ -6,8 +6,11 @@
 
 #include <cstdint>
 #include <map>
+#include <semaphore>
 #include <string>
 #include <string_view>
+
+#include "localization.hpp"
 
 namespace {
 
@@ -23,9 +26,13 @@ class FakeFileSystem final : public ws::settings::FileSystem {
   std::map<std::string, std::string, std::less<>> files;
   std::string fail_write_contains;
   int write_failures = 0;
+  std::binary_semaphore* read_entered = nullptr;
+  std::binary_semaphore* read_release = nullptr;
 
   [[nodiscard]] ws::core::Result<std::string> read(
       std::string_view path) const override {
+    if (read_entered != nullptr) read_entered->release();
+    if (read_release != nullptr) read_release->acquire();
     const auto found = files.find(path);
     if (found == files.end()) return ws::core::fail(1, "fake.fs", "missing");
     return found->second;
@@ -217,6 +224,66 @@ TEST_CASE("world browser: failures preserve the visible catalog and durable byte
   CHECK_FALSE(harness.browser.last_succeeded());
   CHECK(harness.browser.find(before.id)->name == before.name);
   CHECK(harness.files.files.at("saves/worlds.json") == "not json");
+}
+
+TEST_CASE("world browser: a submitted operation keeps its submission locale") {
+  struct LocaleGuard {
+    ~LocaleGuard() { voxel::text::use_language(voxel::Language::english); }
+  } locale_guard;
+  voxel::text::use_language(voxel::Language::portuguese_brazil);
+
+  Harness harness;
+  // Force the catalog through read(), rather than its missing-file fast path.
+  harness.files.files["saves/worlds.json"] = R"({"version":1,"worlds":[]})";
+  std::binary_semaphore read_entered{0};
+  std::binary_semaphore read_release{0};
+  struct ReleaseGuard {
+    std::binary_semaphore& gate;
+    bool armed = true;
+    ~ReleaseGuard() { release(); }
+    void release() {
+      if (!armed) return;
+      armed = false;
+      gate.release();
+    }
+  } release_guard{read_release};
+  harness.files.read_entered = &read_entered;
+  harness.files.read_release = &read_release;
+
+  REQUIRE(harness.browser.reload());
+  // Change the owner thread's language while the catalog read is definitely
+  // blocked. The worker must finish with the locale captured by submit().
+  voxel::text::use_language(voxel::Language::english);
+  read_entered.acquire();
+  release_guard.release();
+  harness.browser.wait_idle();
+
+  REQUIRE(harness.browser.last_succeeded());
+  CHECK(harness.browser.status() ==
+        voxel::text::get(voxel::strings::Locale::pt_BR,
+                         voxel::strings::Id::browser_loaded));
+  CHECK(harness.browser.status() != voxel::text::get(
+            voxel::strings::Id::browser_loaded));
+
+  // Failure presentation follows the same captured locale. The suffix remains
+  // the original technical detail for diagnostics; the sentence is localized.
+  harness.files.files["saves/worlds.json"] = "not json";
+  release_guard.armed = true;
+  voxel::text::use_language(voxel::Language::portuguese_brazil);
+  REQUIRE(harness.browser.reload());
+  voxel::text::use_language(voxel::Language::english);
+  read_entered.acquire();
+  release_guard.release();
+  harness.browser.wait_idle();
+
+  REQUIRE_FALSE(harness.browser.last_succeeded());
+  const std::string portuguese_prefix = voxel::text::format(
+      voxel::strings::Locale::pt_BR, voxel::strings::Id::browser_failed_format,
+      "");
+  const std::string english_prefix = voxel::text::format(
+      voxel::strings::Id::browser_failed_format, "");
+  CHECK(harness.browser.status().starts_with(portuguese_prefix));
+  CHECK_FALSE(harness.browser.status().starts_with(english_prefix));
 }
 
 }  // namespace

@@ -16,6 +16,7 @@
 #include <ws/platform/messagebox.hpp>
 
 #include "persistence/world_manifest.hpp"
+#include "voxel_strings.hpp"
 
 namespace voxel::persistence {
 
@@ -86,7 +87,8 @@ class WorldBrowser {
   };
 
   [[nodiscard]] ws::core::Status submit(Operation operation);
-  [[nodiscard]] ws::core::Result<Completion> run(Operation operation);
+  [[nodiscard]] ws::core::Result<Completion> run(
+      Operation operation, strings::Locale locale);
 
   ws::settings::FileSystem& files_;
   std::string save_root_;
@@ -97,7 +99,7 @@ class WorldBrowser {
 
   std::vector<WorldEntry> worlds_;
   WorldId selected_id_ = 0;
-  std::string status_ = "Loading worlds...";
+  std::string status_;
   std::uint64_t revision_ = 0;
   bool last_succeeded_ = false;
 };

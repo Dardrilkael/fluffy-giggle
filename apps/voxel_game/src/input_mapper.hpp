@@ -46,9 +46,24 @@ inline constexpr int kKeyP = 80;
 inline constexpr int kKeyEsc = 256;
 inline constexpr int kKeyF1 = 290;
 inline constexpr int kKeyF3 = kKeyF1 + 2;
-// F-key shortcuts cover the first 12 recipes (F1-F12); the rest are
-// click-only (CraftPanel::kMaxShortcuts is the panel's own half).
-inline constexpr int kCraftShortcuts = 12;
+// F1/F2 select recipes 0/1, F3 is diagnostics only, and F4-F12 select
+// recipes 2-10. Later recipes remain click-only.
+inline constexpr int kCraftShortcuts = 11;
+
+[[nodiscard]] constexpr int craft_recipe_for_function_key(int key) noexcept {
+  const int function_key = key - kKeyF1 + 1;
+  if (function_key == 1 || function_key == 2) return function_key - 1;
+  if (function_key >= 4 && function_key <= 12) return function_key - 2;
+  return -1;
+}
+
+// The inverse mapping shared by input dispatch and the recipe keycaps.
+[[nodiscard]] constexpr int craft_function_key_for_recipe(
+    std::size_t recipe) noexcept {
+  if (recipe >= static_cast<std::size_t>(kCraftShortcuts)) return 0;
+  return recipe < 2 ? static_cast<int>(recipe) + 1
+                    : static_cast<int>(recipe) + 2;
+}
 
 // One frame's semantic input: everything the gameplay session and the
 // shell's overlay keys asked for. The movement half IS the controller's
@@ -59,7 +74,7 @@ struct Intents {
   bool mine_held = false;   // LMB held (mining accrues while held)
   bool place = false;      // RMB pressed this frame
   int hotbar_select = -1;  // 0..8 (keys 1-9), or -1
-  int craft_shortcut = -1; // recipe index 0..11 (F1-F12), or -1
+  int craft_shortcut = -1; // recipe index 0..10 (F1/F2/F4-F12), or -1
   // The shell's overlay keys (the state machine applies these).
   bool toggle_pause = false;
   bool toggle_settings = false;
@@ -135,7 +150,11 @@ class Mapper {
     const int shortcuts =
         std::min(kCraftShortcuts, static_cast<int>(kRecipes.size()));
     for (int i = 0; i < shortcuts; ++i) {
-      if (input.key_pressed[kKeyF1 + i]) out.craft_shortcut = i;
+      const int function_key = craft_function_key_for_recipe(
+          static_cast<std::size_t>(i));
+      if (input.key_pressed[kKeyF1 + function_key - 1]) {
+        out.craft_shortcut = i;
+      }
     }
     out.toggle_pause = input.key_pressed[kKeyEsc];
     out.toggle_settings = input.key_pressed[kKeyP];

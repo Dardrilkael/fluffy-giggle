@@ -2,14 +2,139 @@
 #include "hud.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 #include "item_defs.hpp"
+#include "item_localization.hpp"
 #include "ui_theme.hpp"
 
 namespace voxel::hud {
 namespace r2d = ws::ui::r2d;
 namespace theme = voxel::ui_theme;
+
+namespace {
+
+using theme::Color;
+
+constexpr Color kWood = theme::rgb(132, 92, 54);
+constexpr Color kWoodLight = theme::rgb(186, 140, 86);
+
+struct Tier {
+  Color base;
+  Color light;
+  Color dark;
+};
+
+// Tool head colours by tier (1 wood, 2 stone, 3 iron). These are drawn
+// here rather than read from items::tint so the icons never depend on how
+// a tint constant was packed.
+[[nodiscard]] Tier tier_of(Item item) {
+  switch (capability_of(item).level) {
+    case 1:
+      return {theme::rgb(178, 130, 78), theme::rgb(220, 176, 114),
+              theme::rgb(116, 80, 44)};
+    case 2:
+      return {theme::rgb(150, 153, 162), theme::rgb(204, 206, 214),
+              theme::rgb(92, 95, 106)};
+    default:
+      return {theme::rgb(214, 220, 232), theme::rgb(250, 252, 255),
+              theme::rgb(134, 142, 162)};
+  }
+}
+
+// Pixel-art icons for items with no world texture, drawn on a 16x16 grid
+// scaled to `size` so they sit comfortably beside the block textures.
+void draw_crafted_icon(Item item, float x, float y, float size) {
+  const float u = size / 16.0f;
+  const auto px = [&](float ix, float iy, float iw, float ih, Color c) {
+    r2d::draw_quad(x + ix * u, y + iy * u, iw * u, ih * u, c);
+  };
+  // A diagonal 2-px stick rising to the upper right.
+  const auto handle = [&](int steps, int x0, int y0) {
+    for (int i = 0; i < steps; ++i) {
+      px(static_cast<float>(x0 + i), static_cast<float>(y0 - i), 2.0f, 2.0f,
+         kWood);
+      px(static_cast<float>(x0 + i), static_cast<float>(y0 - i), 1.0f, 1.0f,
+         kWoodLight);
+    }
+  };
+
+  if (item == Item::sticks) {
+    handle(8, 2, 12);
+    handle(8, 5, 14);
+    return;
+  }
+  if (item == Item::iron_ingot) {
+    const Color base = theme::rgb(206, 211, 223);
+    const Color light = theme::rgb(244, 247, 252);
+    const Color dark = theme::rgb(128, 135, 152);
+    px(2.0f, 7.0f, 12.0f, 6.0f, theme::kInk);
+    px(5.0f, 5.0f, 9.0f, 3.0f, theme::kInk);
+    px(5.0f, 6.0f, 8.0f, 2.0f, light);
+    px(3.0f, 8.0f, 10.0f, 4.0f, base);
+    px(3.0f, 8.0f, 10.0f, 1.0f, light);
+    px(3.0f, 11.0f, 10.0f, 1.0f, dark);
+    px(12.0f, 6.0f, 1.0f, 6.0f, dark);
+    return;
+  }
+  if (is_tool_item(item)) {
+    const Tier t = tier_of(item);
+    switch (tool_of(item)) {
+      case Tool::wooden_pickaxe:
+      case Tool::stone_pickaxe:
+      case Tool::iron_pickaxe:
+        handle(9, 2, 13);
+        px(5.0f, 2.0f, 9.0f, 2.0f, t.base);
+        px(4.0f, 3.0f, 2.0f, 3.0f, t.base);
+        px(13.0f, 3.0f, 2.0f, 3.0f, t.base);
+        px(5.0f, 2.0f, 9.0f, 1.0f, t.light);
+        px(4.0f, 5.0f, 2.0f, 1.0f, t.dark);
+        px(13.0f, 5.0f, 2.0f, 1.0f, t.dark);
+        return;
+      case Tool::wooden_axe:
+      case Tool::stone_axe:
+      case Tool::iron_axe:
+        handle(9, 2, 13);
+        px(9.0f, 2.0f, 4.0f, 2.0f, t.base);
+        px(8.0f, 4.0f, 6.0f, 3.0f, t.base);
+        px(9.0f, 2.0f, 4.0f, 1.0f, t.light);
+        px(13.0f, 3.0f, 1.0f, 4.0f, t.light);
+        px(8.0f, 6.0f, 6.0f, 1.0f, t.dark);
+        return;
+      case Tool::wooden_shovel:
+      case Tool::stone_shovel:
+      case Tool::iron_shovel:
+        handle(8, 2, 13);
+        px(10.0f, 1.0f, 3.0f, 1.0f, t.light);
+        px(9.0f, 2.0f, 5.0f, 3.0f, t.base);
+        px(10.0f, 5.0f, 3.0f, 1.0f, t.dark);
+        px(9.0f, 2.0f, 1.0f, 3.0f, t.light);
+        return;
+      default:
+        break;
+    }
+  }
+  // Unknown crafted item: a plain tinted chip so it is still visible.
+  px(2.0f, 2.0f, 12.0f, 12.0f, theme::kInk);
+  px(3.0f, 3.0f, 10.0f, 10.0f, items::tint(item));
+}
+
+void draw_stack_count(const r2d::Font& font, float sx, float sy, float size,
+                      unsigned count) {
+  char amount[12]{};
+  std::snprintf(amount, sizeof(amount), "%u", count);
+  const float w = font.measure_text(amount);
+  theme::draw_label(font, sx + size - 3.0f - w,
+                    sy + size - font.line_height() + 1.0f, amount,
+                    theme::kCream);
+}
+
+}  // namespace
+
+const char* display_name(Item item) noexcept {
+  return text::item_name(item);
+}
 
 void draw_item_icon(Item item, float x, float y, float size,
                     const r2d::Font& font,
@@ -20,22 +145,15 @@ void draw_item_icon(Item item, float x, float y, float size,
   if (tile >= 0 && tile < atlas::kTileCount) {
     r2d::draw_quad(x, y, size, size, r2d::rgba(255, 255, 255),
                    tiles[static_cast<std::size_t>(tile)]);
+    // A light top-left edge and a dark bottom-right edge turn the flat
+    // texture into a little cube face.
+    const float e = std::max(1.0f, std::floor(size / 16.0f));
+    theme::rect(x, y, size, e, theme::rgb(255, 255, 255, 56));
+    theme::rect(x, y, e, size, theme::rgb(255, 255, 255, 36));
+    theme::rect(x, y + size - e, size, e, theme::rgb(0, 0, 0, 84));
+    theme::rect(x + size - e, y, e, size, theme::rgb(0, 0, 0, 60));
   } else {
-    // Crafted items have no world tile; keep their fallback silhouettes
-    // square and pixel-like so they match the block textures around them.
-    r2d::draw_quad(x, y, size, size, items::tint(item));
-    if (item == Item::sticks) {
-      r2d::draw_line(x + size * 0.25f, y + size * 0.78f,
-                     x + size * 0.76f, y + size * 0.20f, 4.0f,
-                     r2d::rgba(226, 184, 119));
-      r2d::draw_line(x + size * 0.40f, y + size * 0.85f,
-                     x + size * 0.90f, y + size * 0.28f, 3.0f,
-                     r2d::rgba(150, 105, 62));
-    } else {
-      r2d::draw_quad(x + size * 0.12f, y + size * 0.34f,
-                     size * 0.76f, size * 0.34f,
-                     r2d::rgba(235, 239, 245));
-    }
+    draw_crafted_icon(item, x, y, size);
   }
 }
 
@@ -47,60 +165,81 @@ void draw(const HudContext& context, const r2d::Font& font,
   const auto& mining = *context.mining;
   const Player& player = *context.player;
   constexpr int kSlots = hotbar::kSlots;
+  const float lh = font.line_height();
 
-  // The familiar four-stroke crosshair, with a dark underlay for contrast
-  // against both the sky and bright terrain.
-  const float cx = frame_width * 0.5f;
-  const float cy = frame_height * 0.5f;
-  r2d::draw_line(cx - 7.0f, cy, cx + 7.0f, cy, 3.5f,
-                 r2d::rgba(0, 0, 0, 190));
-  r2d::draw_line(cx, cy - 7.0f, cx, cy + 7.0f, 3.5f,
-                 r2d::rgba(0, 0, 0, 190));
-  r2d::draw_line(cx - 7.0f, cy, cx + 7.0f, cy, 1.5f,
-                 r2d::rgba(255, 255, 255, 255));
-  r2d::draw_line(cx, cy - 7.0f, cx, cy + 7.0f, 1.5f,
-                 r2d::rgba(255, 255, 255, 255));
-
-  // Square, outlined mining progress bar, tucked just below the crosshair.
-  if (mining.active() && mining.progress() > 0.0f) {
-    constexpr float bar_w = 62.0f;
-    constexpr float bar_h = 6.0f;
-    const float bar_x = cx - bar_w * 0.5f;
-    const float bar_y = cy + 15.0f;
-    r2d::draw_quad(bar_x - 2.0f, bar_y - 2.0f, bar_w + 4.0f,
-                   bar_h + 4.0f, r2d::rgba(0, 0, 0, 220));
-    r2d::draw_quad(bar_x, bar_y, bar_w, bar_h,
-                   r2d::rgba(36, 36, 36, 240));
-    r2d::draw_quad(bar_x + 1.0f, bar_y + 1.0f,
-                   std::max(0.0f, (bar_w - 2.0f) * mining.progress()),
-                   bar_h - 2.0f, r2d::rgba(196, 177, 55, 255));
+  // Crosshair: a pixel-aligned plus with a centre gap, outlined so it reads
+  // over bright sky and dark caves alike.
+  const float cx = std::floor(frame_width * 0.5f);
+  const float cy = std::floor(frame_height * 0.5f);
+  {
+    struct Arm {
+      float x, y, w, h;
+    };
+    const Arm arms[4] = {{cx - 10.0f, cy - 1.0f, 7.0f, 2.0f},
+                         {cx + 3.0f, cy - 1.0f, 7.0f, 2.0f},
+                         {cx - 1.0f, cy - 10.0f, 2.0f, 7.0f},
+                         {cx - 1.0f, cy + 3.0f, 2.0f, 7.0f}};
+    for (const Arm& a : arms) {
+      theme::rect(a.x - 1.0f, a.y - 1.0f, a.w + 2.0f, a.h + 2.0f,
+                  theme::rgb(0, 0, 0, 150));
+    }
+    for (const Arm& a : arms) {
+      theme::rect(a.x, a.y, a.w, a.h, theme::rgb(255, 255, 255, 236));
+    }
   }
 
-  // The nine-slot hotbar uses the same geometry as mouse-wheel selection.
-  // Each slot is a hard-edged well; selection is the bright white frame
-  // familiar from Minecraft-style voxel HUDs.
+  // Mining progress: a framed bar under the crosshair that warms from
+  // amber to green as the block gives way.
+  if (mining.active() && mining.progress() > 0.0f) {
+    constexpr float bar_w = 72.0f;
+    constexpr float bar_h = 8.0f;
+    const float bar_x = cx - bar_w * 0.5f;
+    const float bar_y = cy + 18.0f;
+    const float t = std::min(1.0f, mining.progress());
+    theme::rect(bar_x - 2.0f, bar_y - 2.0f, bar_w + 4.0f, bar_h + 4.0f,
+                theme::rgb(0, 0, 0, 120));
+    theme::draw_progress(bar_x, bar_y, bar_w, bar_h, t,
+                         theme::mix(theme::rgb(232, 170, 48),
+                                    theme::rgb(122, 214, 92), t));
+  }
+
+  // The nine-slot hotbar. Geometry comes from the shared layout, the same
+  // rects the mouse wheel / click selection uses.
   const auto slots = hotbar::layout(frame_width, frame_height);
   const float bx = slots.front().bounds.x;
   const float by = slots.front().bounds.y;
-  const float bar_w = hotbar::kSlotStep * kSlots;
-  r2d::draw_quad(bx - 7.0f, by - 7.0f, bar_w + 14.0f,
-                 hotbar::kSlotSize + 14.0f,
-                 r2d::rgba(0, 0, 0, 154));
-  r2d::draw_quad(bx - 7.0f, by - 7.0f, bar_w + 14.0f, 2.0f,
-                 r2d::rgba(180, 180, 180, 165));
-  r2d::draw_quad(bx - 7.0f, by + hotbar::kSlotSize + 5.0f,
-                 bar_w + 14.0f, 2.0f, r2d::rgba(0, 0, 0, 210));
+  const float slot_size = hotbar::kSlotSize;
+  const float content_w =
+      hotbar::kSlotStep * static_cast<float>(kSlots - 1) + slot_size;
+  const float plate_x = bx - 8.0f;
+  const float plate_y = by - 8.0f;
+  const float plate_w = content_w + 16.0f;
+  const float plate_h = slot_size + 16.0f;
+  theme::rect(plate_x + 2.0f, plate_y + 4.0f, plate_w, plate_h,
+              theme::rgb(0, 0, 0, 56));
+  theme::notched(plate_x, plate_y, plate_w, plate_h, 2.0f,
+                 theme::rgb(0, 0, 0, 176));
+  theme::notched(plate_x + 1.0f, plate_y + 1.0f, plate_w - 2.0f,
+                 plate_h - 2.0f, 1.0f, theme::rgb(30, 33, 44, 184));
+  theme::rect(plate_x + 2.0f, plate_y + 1.0f, plate_w - 4.0f, 1.0f,
+              theme::with_alpha(theme::kStoneLight, 120));
+  theme::rect(plate_x + 2.0f, plate_y + plate_h - 2.0f, plate_w - 4.0f, 1.0f,
+              theme::rgb(0, 0, 0, 130));
 
-  for (int i = 0; i < kSlots; ++i) {
-    const auto& slot = slots[static_cast<std::size_t>(i)];
-    const float sx = slot.bounds.x;
-    const float sy = slot.bounds.y;
-    const float slot_size = slot.bounds.w;
-    const bool selected = slot.index == context.hotbar;
-    const auto& stack = inventory.slot(static_cast<std::size_t>(i));
+  // Unselected slots first, the selected one last so its frame and glow
+  // sit on top of its neighbours.
+  for (int pass = 0; pass < 2; ++pass) {
+    for (int i = 0; i < kSlots; ++i) {
+      const auto& slot = slots[static_cast<std::size_t>(i)];
+      const bool selected = slot.index == context.hotbar;
+      if ((pass == 1) != selected) continue;
+      const float sx = slot.bounds.x;
+      const float sy = slot.bounds.y;
+      const float size = slot.bounds.w;
+      const auto& stack = inventory.slot(static_cast<std::size_t>(i));
 
-    theme::draw_hotbar_slot(sx, sy, slot_size, selected);
-    if (!stack.empty() && context.tiles != nullptr) {
+      theme::draw_hotbar_slot(sx, sy, size, selected);
+      if (stack.empty() || context.tiles == nullptr) continue;
       draw_item_icon(stack.item, sx + 9.0f, sy + 8.0f, 32.0f, font,
                      *context.tiles);
       if (is_tool_item(stack.item)) {
@@ -109,98 +248,148 @@ void draw(const HudContext& context, const r2d::Font& font,
           const auto remaining = remaining_durability(stack, max_wear);
           const float fraction = static_cast<float>(remaining) /
                                  static_cast<float>(max_wear);
-          const float dur_x = sx + 6.0f;
-          const float dur_y = sy + slot_size - 8.0f;
-          const float dur_w = slot_size - 12.0f;
-          r2d::draw_quad(dur_x, dur_y, dur_w, 3.0f,
-                         r2d::rgba(0, 0, 0, 235));
-          const auto durability_color =
-              fraction > 0.5f
-                  ? r2d::rgba(91, 190, 72, 255)
-                  : fraction > 0.25f
-                        ? r2d::rgba(211, 179, 54, 255)
-                        : r2d::rgba(190, 55, 48, 255);
-          r2d::draw_quad(dur_x, dur_y, dur_w * fraction, 3.0f,
-                         durability_color);
+          theme::draw_progress(sx + 6.0f, sy + size - 9.0f, size - 12.0f,
+                               5.0f, fraction,
+                               theme::durability_color(fraction));
         }
-      } else {
-        char amount[8]{};
-        std::snprintf(amount, sizeof(amount), "%u", stack.count);
-        // Black offset first, then the white number, as in classic item UI.
-        (void)r2d::draw_text(sx + 35.0f, sy + 35.0f, amount, font,
-                            r2d::rgba(0, 0, 0, 230));
-        (void)r2d::draw_text(sx + 34.0f, sy + 34.0f, amount, font,
-                            r2d::rgba(255, 255, 255, 255));
+      } else if (stack.count > 1) {
+        draw_stack_count(font, sx, sy, size, stack.count);
       }
     }
   }
 
-  // Brief held-item name above the hotbar, on a translucent black plate.
+  // Held-item name tag above the hotbar; tools add a durability line.
   const auto& held =
       inventory.slot(static_cast<std::size_t>(context.hotbar));
   if (!held.empty()) {
-    const char* name = items::name(held.item);
-    const float name_width = r2d::draw_text(-1000.0f, -1000.0f, name, font);
-    const float tag_width = name_width + 20.0f;
-    const float tag_x = cx - tag_width * 0.5f;
-    r2d::draw_quad(tag_x, by - 29.0f, tag_width, 22.0f,
-                   r2d::rgba(0, 0, 0, 172));
-    (void)r2d::draw_text(tag_x + 10.0f, by - 24.0f, name, font,
-                         r2d::rgba(255, 255, 255, 255));
+    const char* name = display_name(held.item);
+    char detail[48]{};
+    bool has_detail = false;
+    float detail_fraction = 1.0f;
+    if (is_tool_item(held.item) && max_wear_of(held.item) > 0) {
+      const auto max_wear = max_wear_of(held.item);
+      const auto remaining = remaining_durability(held, max_wear);
+      detail_fraction =
+          static_cast<float>(remaining) / static_cast<float>(max_wear);
+      text::format_to(detail, strings::Id::inventory_durability_format,
+                      static_cast<unsigned>(remaining),
+                      static_cast<unsigned>(max_wear));
+      has_detail = true;
+    }
+    const float tag_w =
+        std::max(font.measure_text(name),
+                 has_detail ? font.measure_text(detail) : 0.0f) +
+        30.0f;
+    const float tag_h = (has_detail ? lh * 2.0f : lh) + 12.0f;
+    const float tag_x = std::floor(cx - tag_w * 0.5f);
+    const float tag_y = plate_y - 10.0f - tag_h;
+    theme::rect(tag_x + 2.0f, tag_y + 3.0f, tag_w, tag_h,
+                theme::rgb(0, 0, 0, 46));
+    theme::notched(tag_x, tag_y, tag_w, tag_h, 2.0f,
+                   theme::rgb(0, 0, 0, 160));
+    theme::notched(tag_x + 1.0f, tag_y + 1.0f, tag_w - 2.0f, tag_h - 2.0f,
+                   1.0f, theme::rgb(22, 24, 33, 176));
+    theme::rect(tag_x + 8.0f, tag_y + 1.0f, tag_w - 16.0f, 1.0f,
+                theme::with_alpha(theme::kGold, 170));
+    theme::draw_label_centered(font, tag_x, tag_w, tag_y + 6.0f, name,
+                               theme::kCream);
+    if (has_detail) {
+      theme::draw_label_centered(font, tag_x, tag_w, tag_y + 6.0f + lh,
+                                 detail,
+                                 theme::durability_color(detail_fraction));
+    }
   }
 
+  // F3 diagnostics. Each line is drawn on its own: draw_text has no line
+  // breaks, so a single multi-line string would collapse onto one line.
+  float notice_y = 10.0f;
   if (context.debug_overlay_visible) {
-    // F3 exposes diagnostics; none of the performance data is permanently
-    // stamped over the normal play view.
     char gpu_stats[64]{};
     if (!context.gpu_timing_supported) {
-      std::snprintf(gpu_stats, sizeof(gpu_stats), "GPU n/a");
+      text::format_to(gpu_stats, strings::Id::hud_gpu_na);
     } else if (!context.gpu_frame_valid) {
-      std::snprintf(gpu_stats, sizeof(gpu_stats), "GPU pending");
+      text::format_to(gpu_stats, strings::Id::hud_gpu_pending);
     } else {
-      std::snprintf(gpu_stats, sizeof(gpu_stats), "GPU %.2f ms  P95 %.2f ms",
-                    context.gpu_frame_ms, context.gpu_percentiles->p95_ms);
+      text::format_to(gpu_stats, strings::Id::hud_gpu_format,
+                      static_cast<double>(context.gpu_frame_ms),
+                      static_cast<double>(context.gpu_percentiles->p95_ms));
     }
 
-    char stats[512]{};
+    char lines[4][176]{};
     const auto p = player.position();
-    std::snprintf(
-        stats, sizeof(stats),
-        "FPS %u   |   POS %.1f %.1f %.1f   |   %s\n"
-        "CPU %.2f ms  |  PHYS %.2f  MESH %.2f  UPLOAD %.2f  DRAW %.2f\n"
-        "%s  |  CPU P50/P95/P99 %.1f/%.1f/%.1f ms\n"
-        "UPLOAD %.1f KB  |  JOBS %u  |  DRAWS %u  |  TRIS %u",
-        context.fps, p.x, p.y, p.z, player.grounded() ? "GROUND" : "AIR",
-        context.timings->total_ms, context.timings->physics_ms,
-        context.timings->cpu_mesh_ms, context.timings->upload_ms,
-        context.timings->draw_ms, gpu_stats,
-        context.frame_percentiles->p50_ms,
-        context.frame_percentiles->p95_ms, context.frame_percentiles->p99_ms,
-        static_cast<double>(context.timings->upload_bytes) / 1024.0,
-        context.timings->mesh_jobs, context.counters->draw_calls,
-        context.counters->triangles);
-    const float stats_width =
-        std::min(900.0f, std::max(0.0f, frame_width - 24.0f));
-    r2d::draw_quad(10.0f, 10.0f, stats_width, 84.0f,
-                   r2d::rgba(0, 0, 0, 212));
-    r2d::draw_quad(10.0f, 10.0f, 3.0f, 84.0f, theme::accent());
-    (void)r2d::draw_text(22.0f, 16.0f, stats, font,
-                         r2d::rgba(255, 255, 255, 255));
-    (void)r2d::draw_text(22.0f, 76.0f, "F3  HIDE DIAGNOSTICS", font,
-                         r2d::rgba(208, 208, 208, 255));
+    text::format_to(lines[0], strings::Id::hud_debug_position_format,
+                    context.fps, static_cast<double>(p.x),
+                    static_cast<double>(p.y), static_cast<double>(p.z),
+                    player.grounded() ? text::get(strings::Id::hud_ground)
+                                      : text::get(strings::Id::hud_air));
+    text::format_to(lines[1], strings::Id::hud_debug_timings_format,
+                    static_cast<double>(context.timings->total_ms),
+                    static_cast<double>(context.timings->physics_ms),
+                    static_cast<double>(context.timings->cpu_mesh_ms),
+                    static_cast<double>(context.timings->upload_ms),
+                    static_cast<double>(context.timings->draw_ms));
+    text::format_to(lines[2], strings::Id::hud_debug_percentiles_format,
+                    gpu_stats,
+                    static_cast<double>(context.frame_percentiles->p50_ms),
+                    static_cast<double>(context.frame_percentiles->p95_ms),
+                    static_cast<double>(context.frame_percentiles->p99_ms));
+    text::format_to(lines[3], strings::Id::hud_debug_upload_format,
+                    static_cast<double>(context.timings->upload_bytes) / 1024.0,
+                    context.timings->mesh_jobs, context.counters->draw_calls,
+                    context.counters->triangles);
+
+    float widest = 0.0f;
+    for (const auto& line : lines) {
+      widest = std::max(widest, font.measure_text(line));
+    }
+    const float card_w =
+        std::min(std::max(0.0f, frame_width - 20.0f), widest + 44.0f);
+    const float card_h = lh * 6.0f + 26.0f;
+    theme::rect(12.0f, 14.0f, card_w, card_h, theme::rgb(0, 0, 0, 60));
+    theme::notched(10.0f, 10.0f, card_w, card_h, 2.0f,
+                   theme::rgb(0, 0, 0, 196));
+    theme::notched(11.0f, 11.0f, card_w - 2.0f, card_h - 2.0f, 1.0f,
+                   theme::rgb(20, 22, 30, 214));
+    theme::rect(11.0f, 13.0f, 4.0f, card_h - 6.0f, theme::kMoss);
+    theme::rect(11.0f, 13.0f, 2.0f, card_h - 6.0f, theme::kMossLight);
+    theme::draw_label(font, 26.0f, 18.0f,
+                      text::get(strings::Id::hud_diagnostics),
+                      theme::kMossLight);
+    theme::draw_label_right(font, 10.0f + card_w - 14.0f, 18.0f,
+                            text::get(strings::Id::hud_debug_hide),
+                            theme::kTextMuted);
+    theme::rect(26.0f, 18.0f + lh + 2.0f, card_w - 30.0f, 1.0f,
+                theme::rgb(255, 255, 255, 28));
+    for (int i = 0; i < 4; ++i) {
+      theme::draw_label(font, 26.0f,
+                        18.0f + lh + 8.0f + lh * static_cast<float>(i),
+                        lines[i], theme::kText);
+    }
+    notice_y = 10.0f + card_h + 8.0f;
   }
 
+  // A nonfatal persistence incident, shown as a toast with a warning chip.
   if (context.recovery_notice != nullptr &&
       !context.recovery_notice->empty()) {
-    constexpr float notice_height = 30.0f;
-    const float notice_width =
-        std::min(900.0f, std::max(0.0f, frame_width - 24.0f));
-    r2d::draw_quad(10.0f, 110.0f, notice_width, notice_height,
-                   r2d::rgba(37, 28, 19, 232));
-    r2d::draw_quad(10.0f, 110.0f, 3.0f, notice_height,
-                   r2d::rgba(194, 145, 75, 255));
-    (void)r2d::draw_text(20.0f, 117.0f, context.recovery_notice->c_str(),
-                         font, r2d::rgba(255, 224, 170, 255));
+    const std::string text = theme::ellipsize(
+        font, context.recovery_notice->c_str(),
+        std::max(80.0f, frame_width - 20.0f - 64.0f));
+    const float w = std::min(std::max(0.0f, frame_width - 20.0f),
+                             font.measure_text(text.c_str()) + 64.0f);
+    const float h = lh + 16.0f;
+    theme::rect(12.0f, notice_y + 4.0f, w, h, theme::rgb(0, 0, 0, 60));
+    theme::notched(10.0f, notice_y, w, h, 2.0f, theme::rgb(0, 0, 0, 200));
+    theme::notched(11.0f, notice_y + 1.0f, w - 2.0f, h - 2.0f, 1.0f,
+                   theme::rgb(40, 30, 18, 226));
+    theme::rect(18.0f, notice_y + (h - 20.0f) * 0.5f, 20.0f, 20.0f,
+                theme::kGold);
+    theme::rect(19.0f, notice_y + (h - 20.0f) * 0.5f + 1.0f, 18.0f, 2.0f,
+                theme::rgb(255, 240, 190));
+    theme::draw_label_centered(font, 18.0f, 20.0f,
+                               notice_y + (h - lh) * 0.5f, "!", theme::kInk,
+                               0);
+    theme::draw_label(font, 48.0f, notice_y + (h - lh) * 0.5f, text.c_str(),
+                      theme::rgb(255, 226, 176));
   }
 }
 

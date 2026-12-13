@@ -7,6 +7,7 @@
 
 #include <ws/settings/errors.hpp>
 
+#include "localization.hpp"
 #include "persistence/world_paths.hpp"
 
 namespace voxel::persistence {
@@ -33,7 +34,8 @@ WorldBrowser::WorldBrowser(ws::settings::FileSystem& files,
     : files_(files),
       save_root_(std::move(save_root)),
       message_boxes_(message_boxes),
-      config_(std::move(config)) {
+      config_(std::move(config)),
+      status_(text::get(strings::Id::browser_loading)) {
   if (!config_.ensure_directory) {
     config_.ensure_directory = [](std::string_view path) {
       return ws::platform::ensure_directory(path);
@@ -78,19 +80,28 @@ ws::core::Status WorldBrowser::select(WorldId id) {
 
 ws::core::Status WorldBrowser::submit(Operation operation) {
   if (busy()) return invalid("world browser: an operation is already active");
-  status_ = operation.kind == OperationKind::remove
-                ? "Waiting for delete confirmation..."
-                : "Updating world catalog...";
+  status_ = text::get(operation.kind == OperationKind::remove
+                          ? strings::Id::browser_waiting_delete
+                          : strings::Id::browser_updating);
   last_succeeded_ = false;
+  const strings::Locale locale = strings::get_locale();
   job_ = jobs_.submit<Completion>(
-      [this, operation = std::move(operation)](ws::jobs::JobContext&) {
-        return run(operation);
+      [this, operation = std::move(operation), locale](ws::jobs::JobContext&) {
+        auto completed = run(operation, locale);
+        if (!completed) {
+          const auto& error = completed.error();
+          return ws::core::Result<Completion>(ws::core::fail(
+              error.code, error.category,
+              text::format(locale, strings::Id::browser_failed_format,
+                           error.message.c_str())));
+        }
+        return completed;
       });
   return {};
 }
 
 ws::core::Result<WorldBrowser::Completion> WorldBrowser::run(
-    Operation operation) {
+    Operation operation, strings::Locale locale) {
   if (operation.kind == OperationKind::create ||
       operation.kind == OperationKind::import_legacy) {
     WS_TRY(config_.ensure_directory(save_root_));
@@ -103,7 +114,7 @@ ws::core::Result<WorldBrowser::Completion> WorldBrowser::run(
   completion.selected_id = previous_selection;
   switch (operation.kind) {
     case OperationKind::reload:
-      completion.status = "World catalog loaded.";
+      completion.status = text::get(locale, strings::Id::browser_loaded);
       break;
     case OperationKind::create:
     case OperationKind::import_legacy: {
@@ -123,36 +134,39 @@ ws::core::Result<WorldBrowser::Completion> WorldBrowser::run(
         return ws::core::unexpected<ws::core::Error>(created.error());
       }
       completion.selected_id = id;
-      completion.status = legacy ? "Legacy world imported without moving its files."
-                                 : "World created.";
+      completion.status = text::get(
+          locale, legacy ? strings::Id::browser_imported
+                         : strings::Id::browser_created);
       break;
     }
     case OperationKind::rename:
       WS_TRY(catalog.rename(operation.id, operation.name));
-      completion.status = "World renamed; its save directory did not change.";
+      completion.status = text::get(locale, strings::Id::browser_renamed);
       break;
     case OperationKind::remove: {
       const WorldEntry* entry = catalog.find(operation.id);
       if (entry == nullptr) return invalid("world delete: world ID is not listed");
       auto answer = message_boxes_.ask(ws::platform::MessageBoxRequest{
           ws::platform::MessageBoxKind::warning,
-          ws::platform::MessageBoxButtons::yes_no, "Delete world",
-          "Delete '" + entry->name +
-              "'? Only files recorded in the world manifest will be removed."});
+          ws::platform::MessageBoxButtons::yes_no,
+          text::get(locale, strings::Id::browser_delete_title),
+          text::format(locale, strings::Id::browser_delete_format,
+                       entry->name.c_str())});
       if (!answer) {
         return ws::core::unexpected<ws::core::Error>(answer.error());
       }
       if (*answer != ws::platform::MessageBoxChoice::yes) {
-        completion.status = "Delete cancelled; the world was not changed.";
+        completion.status =
+            text::get(locale, strings::Id::browser_delete_cancelled);
         break;
       }
       WS_TRY(catalog.remove(operation.id));
-      completion.status = "World deleted; unrecorded files were preserved.";
+      completion.status = text::get(locale, strings::Id::browser_deleted);
       break;
     }
     case OperationKind::mark_played:
       WS_TRY(catalog.mark_played(operation.id, config_.clock()));
-      completion.status = "World selected.";
+      completion.status = text::get(locale, strings::Id::browser_selected);
       break;
   }
   completion.worlds = catalog.worlds();

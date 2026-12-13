@@ -11,8 +11,11 @@
 #include <doctest/doctest.h>
 
 #include <cmath>
+#include <cstddef>
+#include <vector>
 
 #include "gameplay_session.hpp"
+#include "hud.hpp"
 #include "input_mapper.hpp"
 #include "menus.hpp"
 #include "world.hpp"
@@ -427,6 +430,46 @@ TEST_CASE("mapper: raw key state becomes one frame's intents") {
   CHECK_FALSE(mapper.mouse_button_pressed(true, false));
 }
 
+TEST_CASE("mapper: crafting shortcuts reserve F3 for diagnostics") {
+  using voxel::input::craft_function_key_for_recipe;
+  using voxel::input::craft_recipe_for_function_key;
+  using voxel::input::kKeyF1;
+  CHECK(craft_recipe_for_function_key(kKeyF1) == 0);
+  CHECK(craft_recipe_for_function_key(kKeyF1 + 1) == 1);
+  CHECK(craft_recipe_for_function_key(kKeyF1 + 2) == -1);
+  CHECK(craft_recipe_for_function_key(kKeyF1 + 3) == 2);
+  CHECK(craft_recipe_for_function_key(kKeyF1 + 11) == 10);
+  CHECK(craft_recipe_for_function_key(kKeyF1 + 12) == -1);
+  for (std::size_t recipe = 0; recipe < 11; ++recipe) {
+    CHECK(craft_recipe_for_function_key(
+              kKeyF1 + craft_function_key_for_recipe(recipe) - 1) ==
+          static_cast<int>(recipe));
+  }
+  CHECK(craft_function_key_for_recipe(2) == 4);
+  CHECK(craft_function_key_for_recipe(10) == 12);
+  CHECK(craft_function_key_for_recipe(11) == 0);
+}
+
+TEST_CASE("menus: language and slider hit areas stay distinct") {
+  constexpr float fw = 1280.0f, fh = 720.0f;
+  const auto language = voxel::settings_menu::language_control(fw, fh);
+  const auto cycle = voxel::menu_ui::settings_click(
+      fw, fh, language.x + language.w * 0.5f,
+      language.y + language.h * 0.5f);
+  CHECK(cycle.cycle_language);
+  CHECK(cycle.index == -1);
+  const auto outside = voxel::menu_ui::settings_click(fw, fh, 2.0f, 2.0f);
+  CHECK_FALSE(outside.cycle_language);
+  CHECK(outside.index == -1);
+  const auto sliders = voxel::settings_menu::layout(fw, fh);
+  const auto& last = sliders.back().bounds;
+  CHECK(language.y >= last.y + last.h + 12.0f);
+  const auto slider = voxel::menu_ui::settings_click(
+      fw, fh, last.x + last.w * 0.5f, last.y + last.h * 0.5f);
+  CHECK(slider.index == 2);
+  CHECK_FALSE(slider.cycle_language);
+}
+
 TEST_CASE("mapper: the scripted benchmark overrides movement only") {
   voxel::input::Mapper mapper;
   ws::input::InputFrame raw{};
@@ -443,77 +486,133 @@ TEST_CASE("mapper: the scripted benchmark overrides movement only") {
   CHECK_FALSE(intents.place);
 }
 
+namespace {
+
+using UiRect = voxel::menu_ui::UiRect;
+
+struct Pt {
+  float x;
+  float y;
+};
+
+[[nodiscard]] Pt center_of(const UiRect& r) {
+  return {r.x + r.w * 0.5f, r.y + r.h * 0.5f};
+}
+
+[[nodiscard]] bool rect_inside(const UiRect& outer, const UiRect& inner) {
+  return inner.x >= outer.x && inner.y >= outer.y &&
+         inner.x + inner.w <= outer.x + outer.w &&
+         inner.y + inner.h <= outer.y + outer.h;
+}
+
+[[nodiscard]] bool rects_overlap(const UiRect& a, const UiRect& b) {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h &&
+         b.y < a.y + a.h;
+}
+
+}  // namespace
+
 TEST_CASE("menus: the panels' clicks resolve engine-free") {
   using Kind = voxel::menu_ui::InventoryAction::Kind;
+  using Panel = voxel::menu_ui::InventoryPanel;
   constexpr float fw = 1280.0f, fh = 720.0f;
-  const float gx = fw * 0.5f - 350.0f + 28.0f;
-  const float gy = (fh - 370.0f) * 0.5f + 100.0f;
 
-  // Inventory view: storage occupies the first two rows; the hotbar is
-  // the bottom row, as in familiar survival-game inventories.
-  auto click = voxel::menu_ui::inventory_click(true, fw, fh, gx + 10.0f,
-                                               gy + 10.0f);
-  CHECK(click.kind == Kind::SwapSlot);
-  CHECK(click.index == 9);
-  click = voxel::menu_ui::inventory_click(true, fw, fh, gx + 10.0f,
-                                           gy + 56.0f + 10.0f);
-  CHECK(click.kind == Kind::SwapSlot);
-  CHECK(click.index == 18);
-  click = voxel::menu_ui::inventory_click(true, fw, fh, gx + 10.0f,
-                                           gy + 112.0f + 16.0f + 10.0f);
-  CHECK(click.kind == Kind::SelectHotbar);
-  CHECK(click.index == 0);
+  // Visual order is storage (two rows) above the hotbar; the backing slot
+  // numbers are unchanged: hotbar 0..8, storage 9..26.
+  CHECK(Panel::backing_index(0) == 9);
+  CHECK(Panel::backing_index(9) == 18);
+  CHECK(Panel::backing_index(18) == 0);
+  CHECK(Panel::backing_index(26) == 8);
+
+  // Every slot resolves to itself at its centre - the same rect the panel
+  // paints - and the whole grid sits inside the panel without overlaps.
+  const UiRect panel = Panel::panel(fw, fh);
+  for (int visual = 0; visual < 27; ++visual) {
+    const UiRect slot = Panel::slot_rect(fw, fh, visual);
+    CHECK(rect_inside(panel, slot));
+    const Pt c = center_of(slot);
+    const auto click = voxel::menu_ui::inventory_click(true, fw, fh, c.x, c.y);
+    const int backing = Panel::backing_index(visual);
+    CHECK(click.kind ==
+          (backing < 9 ? Kind::SelectHotbar : Kind::SwapSlot));
+    CHECK(click.index == backing);
+    for (int other = visual + 1; other < 27; ++other) {
+      CHECK_FALSE(rects_overlap(slot, Panel::slot_rect(fw, fh, other)));
+    }
+  }
+  // The gap between two slots is dead space, and so is the screen corner.
+  const UiRect first = Panel::slot_rect(fw, fh, 0);
+  auto click = voxel::menu_ui::inventory_click(
+      true, fw, fh, first.x + first.w + 3.0f, first.y + 10.0f);
+  CHECK(click.kind == Kind::None);
   click = voxel::menu_ui::inventory_click(true, fw, fh, 5.0f, 5.0f);
   CHECK(click.kind == Kind::None);
+  // The inspector card is inside the panel and clear of the slot grid.
+  const UiRect inspector = Panel::inspector(fw, fh);
+  CHECK(rect_inside(panel, inspector));
+  for (int visual = 0; visual < 27; ++visual) {
+    CHECK_FALSE(rects_overlap(inspector, Panel::slot_rect(fw, fh, visual)));
+  }
 
-  // Crafting view: a recipe row crafts.
-  const float rx = (fw - voxel::menu_ui::CraftPanel::kWidth) * 0.5f +
-                   voxel::menu_ui::CraftPanel::row_x(0);
-  const float ry = (fh - voxel::menu_ui::CraftPanel::kHeight) * 0.5f +
-                   voxel::menu_ui::CraftPanel::row_y(0);
-  click = voxel::menu_ui::inventory_click(false, fw, fh, rx + 5.0f,
-                                           ry + 5.0f);
-  CHECK(click.kind == Kind::Craft);
-  CHECK(click.index == 0);
+  // Crafting view: every recipe row crafts its own recipe, inside the panel.
+  const float cx0 = (fw - voxel::menu_ui::CraftPanel::kWidth) * 0.5f;
+  const float cy0 = (fh - voxel::menu_ui::CraftPanel::kHeight) * 0.5f;
+  const UiRect craft_panel{cx0, cy0, voxel::menu_ui::CraftPanel::kWidth,
+                           voxel::menu_ui::CraftPanel::kHeight};
+  for (std::size_t i = 0; i < voxel::kRecipes.size(); ++i) {
+    const UiRect row{cx0 + voxel::menu_ui::CraftPanel::row_x(i),
+                     cy0 + voxel::menu_ui::CraftPanel::row_y(i),
+                     voxel::menu_ui::CraftPanel::kRowW,
+                     voxel::menu_ui::CraftPanel::kRowH};
+    CHECK(rect_inside(craft_panel, row));
+    const Pt c = center_of(row);
+    click = voxel::menu_ui::inventory_click(false, fw, fh, c.x, c.y);
+    CHECK(click.kind == Kind::Craft);
+    CHECK(click.index == static_cast<int>(i));
+  }
 }
 
 TEST_CASE("menus: the entry screen's clicks resolve engine-free") {
   using Kind = voxel::menu_ui::EntryAction::Kind;
   using Model = voxel::menu_ui::EntryModel;
   constexpr float fw = 1280.0f, fh = 720.0f;
-  // The panel geometry (entry_panel at 1280x720): x=80, y=40,
-  // w=1120, h=640. A stable selected world, not a PNG, enables Play.
+  const voxel::menu_ui::EntryLayout L = voxel::menu_ui::entry_layout(fw, fh);
+  const auto click_at = [&](const Model& model, const UiRect& r) {
+    const Pt c = center_of(r);
+    return voxel::menu_ui::entry_click(model, fw, fh, c.x, c.y);
+  };
+
+  // A stable selected world, not a PNG, enables Play.
   Model ready{false, true, false, true, 42u, nullptr};
   ready.worlds = {{7, "Watershed", 42, 1000}};
   ready.selected_world = 7;
-  auto action =
-      voxel::menu_ui::entry_click(ready, fw, fh, 640.0f, 392.0f);
+  auto action = click_at(ready, L.buttons[2]);
   CHECK(action.kind == Kind::Play);
   Model no_preview = ready;
   no_preview.preview_loaded = false;
-  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 640.0f, 392.0f);
+  action = click_at(no_preview, L.buttons[2]);
   CHECK(action.kind == Kind::Play);
   Model unselected = no_preview;
   unselected.selected_world = 0;
-  action = voxel::menu_ui::entry_click(unselected, fw, fh, 640.0f, 392.0f);
+  action = click_at(unselected, L.buttons[2]);
   CHECK(action.kind == Kind::None);
 
   // World rows carry the manifest's stable ID; world management never depends
   // on the display name or the optional preview.
-  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 120.0f, 170.0f);
+  action = click_at(no_preview, L.world_rows[0]);
   CHECK(action.kind == Kind::SelectWorld);
   CHECK(action.id == 7);
-  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 150.0f, 550.0f);
+  action = click_at(no_preview, L.world_actions[0]);
   CHECK(action.kind == Kind::CreateWorld);
-  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 450.0f, 550.0f);
+  action = click_at(no_preview, L.world_actions[1]);
   CHECK(action.kind == Kind::ImportLegacy);
-  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 150.0f, 600.0f);
+  action = click_at(no_preview, L.world_actions[2]);
   CHECK(action.kind == Kind::RenameWorld);
-  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 450.0f, 600.0f);
+  action = click_at(no_preview, L.world_actions[3]);
   CHECK(action.kind == Kind::DeleteWorld);
-  action = voxel::menu_ui::entry_click(unselected, fw, fh, 150.0f, 600.0f);
+  action = click_at(unselected, L.world_actions[2]);
   CHECK(action.kind == Kind::None);
-  action = voxel::menu_ui::entry_click(unselected, fw, fh, 450.0f, 600.0f);
+  action = click_at(unselected, L.world_actions[3]);
   CHECK(action.kind == Kind::None);
 
   for (int i = 1; i < 6; ++i) {
@@ -521,43 +620,134 @@ TEST_CASE("menus: the entry screen's clicks resolve engine-free") {
         {static_cast<std::uint64_t>(7 + i), "Another",
          42u + static_cast<std::uint32_t>(i), 1000});
   }
-  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 520.0f, 450.0f);
+  action = click_at(no_preview, L.page_next);
   CHECK(action.kind == Kind::WorldNext);
   no_preview.world_page = 1;
-  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 130.0f, 450.0f);
+  action = click_at(no_preview, L.page_previous);
   CHECK(action.kind == Kind::WorldPrevious);
-  action = voxel::menu_ui::entry_click(no_preview, fw, fh, 120.0f, 170.0f);
+  action = click_at(no_preview, L.world_rows[0]);
   CHECK(action.kind == Kind::SelectWorld);
   CHECK(action.id == 12);
 
   // The preview is an overlay: it never turns its old world-list area into
   // management actions, and WORLD LIST returns to the catalog.
-  action = voxel::menu_ui::entry_click(ready, fw, fh, 550.0f, 130.0f);
+  action = click_at(ready, L.close_preview);
   CHECK(action.kind == Kind::ClosePreview);
-  action = voxel::menu_ui::entry_click(ready, fw, fh, 150.0f, 550.0f);
+  action = click_at(ready, L.tab_raw);
+  CHECK(action.kind == Kind::TabRaw);
+  action = click_at(ready, L.tab_rgb);
+  CHECK(action.kind == Kind::TabRgb);
+  action = click_at(ready, L.world_actions[0]);
   CHECK(action.kind == Kind::None);
 
-  // GENERATE and the seed controls retain their previous geometry.
-  action = voxel::menu_ui::entry_click(ready, fw, fh, 640.0f, 276.0f);
+  // GENERATE and the seed controls.
+  action = click_at(ready, L.buttons[0]);
   CHECK(action.kind == Kind::Generate);
-  action = voxel::menu_ui::entry_click(ready, fw, fh, 645.0f, 190.0f);
+  action = click_at(ready, L.seed_controls[0]);
   CHECK(action.kind == Kind::SeedDec);
-  action = voxel::menu_ui::entry_click(ready, fw, fh, 700.0f, 190.0f);
+  action = click_at(ready, L.seed_controls[1]);
   CHECK(action.kind == Kind::SeedInc);
+  action = click_at(ready, L.seed_controls[2]);
+  CHECK(action.kind == Kind::SeedRandom);
 
   Model busy = ready;
   busy.generating = true;
-  action = voxel::menu_ui::entry_click(busy, fw, fh, 640.0f, 392.0f);
+  action = click_at(busy, L.buttons[2]);
+  CHECK(action.kind == Kind::None);
+  action = click_at(busy, L.seed_controls[0]);
   CHECK(action.kind == Kind::None);
   Model catalog_busy = no_preview;
   catalog_busy.catalog_busy = true;
-  for (const auto& point : {std::pair{640.0f, 392.0f},
-                            std::pair{120.0f, 170.0f},
-                            std::pair{150.0f, 550.0f}}) {
-    action = voxel::menu_ui::entry_click(catalog_busy, fw, fh, point.first,
-                                         point.second);
+  for (const UiRect* rect :
+       {&L.buttons[2], &L.world_rows[0], &L.world_actions[0]}) {
+    action = click_at(catalog_busy, *rect);
     CHECK(action.kind == Kind::None);
   }
+}
+
+TEST_CASE("menus: the entry layout is coherent at common window sizes") {
+  const float sizes[][2] = {
+      {1280.0f, 720.0f}, {1366.0f, 768.0f}, {1600.0f, 900.0f},
+      {1920.0f, 1080.0f}, {2560.0f, 1440.0f}};
+  for (const auto& size : sizes) {
+    const auto L = voxel::menu_ui::entry_layout(size[0], size[1]);
+    // The panel is centred and on screen.
+    CHECK(L.panel.x >= 0.0f);
+    CHECK(L.panel.y >= 0.0f);
+    CHECK(L.panel.x + L.panel.w <= size[0]);
+    CHECK(L.panel.y + L.panel.h <= size[1]);
+    // The logo band sits above the panel without touching it.
+    if (L.logo_cell > 0.0f) {
+      CHECK(L.logo.y + L.logo.h <= L.panel.y + 0.01f);
+    }
+    // Everything interactive is inside the panel.
+    std::vector<UiRect> rects;
+    for (const UiRect& r : L.world_rows) rects.push_back(r);
+    for (const UiRect& r : L.world_actions) rects.push_back(r);
+    for (const UiRect& r : L.seed_controls) rects.push_back(r);
+    for (const UiRect& r : L.buttons) rects.push_back(r);
+    rects.push_back(L.page_previous);
+    rects.push_back(L.page_next);
+    rects.push_back(L.name_field);
+    rects.push_back(L.seed_field);
+    rects.push_back(L.legend);
+    rects.push_back(L.status);
+    rects.push_back(L.tab_raw);
+    rects.push_back(L.tab_rgb);
+    rects.push_back(L.close_preview);
+    rects.push_back(L.preview);
+    for (const UiRect& r : rects) CHECK(rect_inside(L.panel, r));
+    // No two controls share a pixel, so a click can never be ambiguous.
+    // (Tabs and the preview replace the world list, so they are exempt
+    // from the list's own controls.)
+    std::vector<UiRect> live;
+    for (const UiRect& r : L.world_rows) live.push_back(r);
+    for (const UiRect& r : L.world_actions) live.push_back(r);
+    for (const UiRect& r : L.seed_controls) live.push_back(r);
+    for (const UiRect& r : L.buttons) live.push_back(r);
+    live.push_back(L.page_previous);
+    live.push_back(L.page_next);
+    live.push_back(L.name_field);
+    live.push_back(L.status);
+    for (std::size_t i = 0; i < live.size(); ++i) {
+      for (std::size_t j = i + 1; j < live.size(); ++j) {
+        CHECK_FALSE(rects_overlap(live[i], live[j]));
+      }
+    }
+    // The two columns never meet.
+    CHECK(L.left_x + L.left_w < L.right_x);
+  }
+}
+
+TEST_CASE("menus: the settings sliders sit on cards inside the panel") {
+  const float sizes[][2] = {{1280.0f, 720.0f}, {1920.0f, 1080.0f}};
+  for (const auto& size : sizes) {
+    const float px = (size[0] - voxel::settings_menu::kPanelWidth) * 0.5f;
+    const float py = (size[1] - voxel::settings_menu::kPanelHeight) * 0.5f;
+    const auto sliders = voxel::settings_menu::layout(size[0], size[1]);
+    for (const auto& slider : sliders) {
+      // The card spans slider.y - 44 .. slider.y + 22 and px + 24 .. -24.
+      CHECK(slider.bounds.x >= px + 24.0f);
+      CHECK(slider.bounds.x + slider.bounds.w <=
+            px + voxel::settings_menu::kPanelWidth - 24.0f);
+      CHECK(slider.bounds.y - 44.0f >= py + 50.0f);
+      CHECK(slider.bounds.y + 22.0f <=
+            py + voxel::settings_menu::kPanelHeight - 40.0f);
+    }
+    // Cards never touch: the step is larger than a card.
+    CHECK(voxel::settings_menu::kSliderStep > 66.0f);
+  }
+}
+
+TEST_CASE("hud: items have player-facing display names") {
+  CHECK(std::string(voxel::hud::display_name(Item::cobblestone)) ==
+        "cobblestone");
+  CHECK(std::string(voxel::hud::display_name(Item::iron_ingot)) ==
+        "iron ingot");
+  CHECK(std::string(voxel::hud::display_name(Item::iron_ore)) == "iron ore");
+  CHECK(std::string(voxel::hud::display_name(Item::stone_pickaxe)) ==
+        "stone pickaxe");
+  CHECK(std::string(voxel::hud::display_name(Item::grass)) == "grass");
 }
 
 TEST_CASE("session: state machine + session wiring is replay-safe") {

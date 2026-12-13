@@ -409,6 +409,16 @@ sibling and unrelated files are never recursively discovered or removed.
 Android's unavailable confirmation refuses deletion without changing the world.
 Native world-management interaction and the one-hour save capture remain open.
 
+T8.5 adds the app-private generated UTF-8 EN/PT-BR string table
+(`res/values*/strings.xml` + `tools/generate_voxel_strings.py`), safe positional
+formatting, session-persisted immediate language switching and submission-locale
+world-browser results. `localized_font.*` composes the existing r2d face with a
+platform UI face and prepares every resource through lazy glyph baking; accented
+headings bypass the decorative ASCII pixel font, and long labels/footers use
+UTF-8-aware fitting. The Slate & Moss visual-pass patch is integrated with those
+behaviors. F3 remains diagnostics-only; recipes use F1/F2/F4–F12, then clicks.
+Native rendered visual/language-switch acceptance remains open.
+
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the
 background, selects a deterministic safe spawn from final generated content

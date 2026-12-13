@@ -16,6 +16,9 @@ owning one seam:
 | `hud.hpp/.cpp` | crosshair, mining bar, hotbar and stats painting, plus the fps counter |
 | `menus.hpp/.cpp` | entry/pause/settings/inventory painting and the engine-free click resolution |
 | `screens.hpp/.cpp` | the per-state frame bodies over the module bundle |
+| `localization.hpp`, `item_localization.hpp`, `res/values*/strings.xml` | generated UTF-8 EN/PT-BR resources, English fallback, safe positional formatting and item-name presentation |
+| `localized_font.hpp/.cpp` | the existing r2d font plus an OS fallback face; eager preparation of the shipped string set through lazy glyph baking |
+| `ui_theme.hpp` | app-owned Slate & Moss paint helpers, ASCII pixel-art headings/icons, real-font heading fallback and UTF-8-safe ellipsizing |
 | `world_loader.hpp/.cpp` | the title screen's seed lifecycle: async production-sampler pre-warm and safe-spawn selection, optional PNG previews and the env-var terrain import |
 | `persistence/world_manifest.*` | stable world IDs, validated display names/relative paths, atomic JSON catalog and recorded-file-only deletion |
 | `persistence/world_browser.*` | serialized create/import/rename/delete/mark-played jobs, worker-side native confirmation and owned world-list snapshots for the owner thread |
@@ -497,6 +500,55 @@ cancellation, managed paths, write ordering, v1 session migration and quarantine
 inventory. Engine-free menu tests cover stable-ID selection, pagination and
 disabled/busy actions. Native visual/interactive world management and the
 one-hour save-session frame-spike capture remain open.
+
+## Localization and localized presentation (T8.5)
+
+`tools/generate_voxel_strings.py` compiles Android-style UTF-8 XML resources into
+the app-private generated `voxel_strings.hpp`. `res/values/strings.xml` is the
+complete English source and fallback; `res/values-pt-rBR/strings.xml` supplies
+PT-BR. A missing translation is emitted as its English source, unknown keys in a
+translation are rejected, and printf placeholder counts/types must match.
+Translations that reorder values use positional placeholders such as `%1$u` and
+`%2$s`; ambiguous mixes, duplicate/gapped positions, `*` width and unsupported
+formats fail generation. The CMake resource dependency regenerates the header
+without adding a runtime XML/parser dependency to the game.
+
+`localization.hpp` is the only general text-formatting facade. Occasional owned
+status/dialog strings use `text::format`; paint paths use fixed `std::array` or
+C-array buffers through `text::format_to`. Both bounded forms NUL-terminate and
+remove an incomplete final UTF-8 codepoint after truncation. Complete translated
+sentences receive values or a language-neutral ingredient list rather than
+concatenating translated clauses whose word order could differ. Gameplay retains
+numeric `Item` identity; `item_localization.hpp` resolves only its display name.
+Language is a persisted session setting and takes effect immediately from the
+settings panel. `WS_VOXEL_LOCALE` accepts explicit development aliases, while
+persisted values use the closed `Language` enum.
+
+`WorldBrowser::submit` captures the selected locale and passes it into worker
+status/dialog formatting. Neither success nor failure presentation consults the
+worker's mutable global locale, so an owner-thread language switch cannot
+rewrite an in-flight result. Internal filesystem/parser error messages remain
+technical detail, but their visible sentence is localized.
+
+`localized_font.cpp` owns the app's font-face composition: the existing 16 px r2d
+base face plus the first available platform UI face (Segoe UI/Arial on Windows,
+Roboto on Android, DejaVu/Liberation elsewhere). It requests every shipped string
+in both locales through `font_request_text` and drains `font_bake_pending`; a
+language switch repeats the idempotent preparation. No renderer, Vulkan device
+or third-party font header enters the app. `ui_theme.hpp` retains its decorative
+5×7 ASCII pixel headings and pixel-art item/tool icons. A heading containing a
+codepoint outside that set falls back to the real face stack instead of dropping
+accented bytes. Dynamic labels, button captions and footers use codepoint-aware
+ellipsizing and fixed panel-width bounds. Numeric counts, keycaps and the
+`VOXEL` product mark are
+language-neutral, not translation keys.
+
+The focused tests validate all generated UTF-8, fallback/placeholder behavior,
+bounded formatting, settings hit-test/layout geometry, session persistence,
+worker-locale stability and real OS-face glyph availability for every shipped
+codepoint. They also measure fitted footers and exercise repeated glyph
+preparation. These are headless metrics and policy checks: native rendered
+language switching, font rasterization and visual menu review remain open.
 
 ## Corruption quarantine and durable recovery (T3.5)
 

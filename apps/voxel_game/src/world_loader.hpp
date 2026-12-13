@@ -47,7 +47,12 @@ class WorldLoader {
   [[nodiscard]] const std::string& status() const noexcept {
     return generation_status_;
   }
-  void set_status(std::string status) { generation_status_ = std::move(status); }
+  [[nodiscard]] bool status_active() const noexcept { return status_active_; }
+  void clear_status_active() noexcept { status_active_ = false; }
+  void set_status(std::string status) {
+    generation_status_ = std::move(status);
+    status_active_ = true;
+  }
 
   // Does a saved map (PNG + metadata) exist at the generated-map path?
   [[nodiscard]] bool saved_map_available() const;
@@ -107,6 +112,7 @@ class WorldLoader {
   ProductionSpawn production_spawn_{};
   bool play_requested_ = false;
   std::string generation_status_;
+  bool status_active_ = false;
 };
 
 }  // namespace voxel::loader

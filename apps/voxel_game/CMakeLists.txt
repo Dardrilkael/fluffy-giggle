@@ -4,19 +4,54 @@
 # supplies the generic RGBA voxel format. The app-owned terrain adapter
 # translates generic voxel IDs into this game's block and biome vocabulary.
 find_package(Threads REQUIRED)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+file(GLOB VOXEL_STRING_RESOURCES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/res/values*/strings.xml")
+set(VOXEL_STRING_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/voxel_strings.hpp")
+add_custom_command(
+  OUTPUT "${VOXEL_STRING_HEADER}"
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/generate_voxel_strings.py"
+          --resources "${CMAKE_CURRENT_SOURCE_DIR}/res"
+          --output "${VOXEL_STRING_HEADER}"
+  DEPENDS "${CMAKE_SOURCE_DIR}/tools/generate_voxel_strings.py"
+          ${VOXEL_STRING_RESOURCES}
+  COMMENT "Generating voxel UI strings"
+  VERBATIM)
+add_custom_target(voxel_strings DEPENDS "${VOXEL_STRING_HEADER}")
+add_test(NAME voxel_string_resources
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/test_generate_voxel_strings.py")
+function(voxel_use_strings target)
+  add_dependencies(${target} voxel_strings)
+  target_include_directories(${target} PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+endfunction()
+
 ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::world ws::jobs ws::settings ws::platform ws::rgba_terrain_core ws::image)
 target_sources(voxel_game PRIVATE
   src/terrain_import.cpp src/terrain_world_io.cpp src/production_terrain.cpp
   src/production_spawn.cpp src/gameplay_session.cpp src/screens.cpp
   src/menus.cpp src/hud.cpp src/world_loader.cpp src/audio_bridge.cpp
+  src/localized_font.cpp
   src/persistence/chunk_codec.cpp src/persistence/region_store.cpp
   src/persistence/saved_chunk_source.cpp src/persistence/session_snapshot.cpp
   src/persistence/world_manifest.cpp src/persistence/world_browser.cpp
   src/persistence/chunk_saver.cpp)
 target_link_libraries(voxel_game PRIVATE Threads::Threads)
 target_include_directories(voxel_game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+voxel_use_strings(voxel_game)
 
 
+
+# T8.5: generated UTF-8 resources, runtime lookup/formatting and item names.
+ws_add_test(voxel_localization
+  SOURCES src/localized_font.cpp tests/test_localization.cpp
+  LINK ws::ui
+  DEPENDS ws::gameplay)
+if(TARGET test_voxel_localization)
+  target_include_directories(test_voxel_localization PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  voxel_use_strings(test_voxel_localization)
+endif()
 
 # The headless session suite (T1.3): the gameplay session driven by
 # scripted intents - walk, jump, mine, place, craft - with no window or
@@ -31,6 +66,7 @@ if(TARGET test_voxel_session)
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_SOURCE_DIR}/libs/physics/include")
   target_link_libraries(test_voxel_session PRIVATE Threads::Threads)
+  voxel_use_strings(test_voxel_session)
 endif()
 
 # The headless logic suite: worldgen determinism, independent frustum
@@ -256,6 +292,7 @@ if(TARGET test_voxel_world_browser)
   target_include_directories(test_voxel_world_browser PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_link_libraries(test_voxel_world_browser PRIVATE Threads::Threads)
+  voxel_use_strings(test_voxel_world_browser)
 endif()
 
 # Opt-in Release benchmarks; deliberately not CTest tests. The layout bench
@@ -298,7 +335,7 @@ if(WS_VOXEL_GPU_TESTS)
   # DEPENDS carries gfx/physics the same way the logic suite carries
   # its extras.
   ws_add_test(voxel_frame_gpu
-    SOURCES src/renderer.cpp src/world.cpp
+    SOURCES src/renderer.cpp src/localized_font.cpp src/world.cpp
             tests/test_voxel_frame_gpu.cpp
     LINK ws::ui
     DEPENDS ws::gfx ws::physics ws::gameplay ws::world ws::jobs)
@@ -308,5 +345,6 @@ if(WS_VOXEL_GPU_TESTS)
       "${CMAKE_SOURCE_DIR}/libs/physics/include"
       "${CMAKE_SOURCE_DIR}/libs/ui/src")
     target_link_libraries(test_voxel_frame_gpu PRIVATE volk stb Threads::Threads)
+    voxel_use_strings(test_voxel_frame_gpu)
   endif()
 endif()

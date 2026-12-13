@@ -12,12 +12,14 @@
 namespace voxel::settings_menu {
 
 inline constexpr int kSliderCount = 3;
-inline constexpr float kPanelWidth = 520.0f;
-inline constexpr float kPanelHeight = 300.0f;
-inline constexpr float kSliderWidth = 340.0f;
-inline constexpr float kSliderHeight = 12.0f;
-inline constexpr float kSliderTop = 112.0f;
-inline constexpr float kSliderStep = 62.0f;
+inline constexpr float kPanelWidth = 560.0f;
+inline constexpr float kPanelHeight = 390.0f;
+inline constexpr float kSliderWidth = 456.0f;
+inline constexpr float kSliderHeight = 14.0f;
+inline constexpr float kSliderTop = 110.0f;
+inline constexpr float kSliderStep = 72.0f;
+inline constexpr float kLanguageTop = 306.0f;
+inline constexpr float kLanguageHeight = 36.0f;
 
 using voxel::Settings;
 
@@ -42,6 +44,13 @@ struct Slider {
     out[index] = {geometry[index].bounds, min_values[i], max_values[i], i};
   }
   return out;
+}
+
+[[nodiscard]] constexpr ws::ui::layout::Rect language_control(
+    float frame_w, float frame_h) noexcept {
+  return {(frame_w - kPanelWidth) * 0.5f + 52.0f,
+          (frame_h - kPanelHeight) * 0.5f + kLanguageTop,
+          kSliderWidth, kLanguageHeight};
 }
 
 [[nodiscard]] constexpr int selected(
