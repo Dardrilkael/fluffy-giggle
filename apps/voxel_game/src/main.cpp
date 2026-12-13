@@ -42,8 +42,10 @@
 #include <ws/ui/renderer2d.hpp>
 #include <ws/ui/renderer3d.hpp>
 
+#include "accessibility.hpp"
 #include "audio_bridge.hpp"
 #include "bench.hpp"
+#include "captions.hpp"
 #include "chunk_streamer.hpp"
 #include "game_state.hpp"
 #include "gameplay_session.hpp"
@@ -266,6 +268,8 @@ class VoxelApp final : public ws::ui::App {
     }
     voxel_renderer_.load_crack_overlay();
     font_ = voxel::load_hud_font();
+    voxel::ui_theme::apply_palette(settings_.color_palette);
+    captions_.set_enabled(settings_.captions);
     tile_textures_ = voxel::load_tile_textures();
     for (int i = 0; i < voxel::atlas::kTileCount; ++i) {
       if (tile_textures_[i].id == 0) {
@@ -342,6 +346,8 @@ class VoxelApp final : public ws::ui::App {
             : 0.0f;
     last_time_ = now;
     const float frame_dt = std::clamp(dt, 0.0f, 0.05f);
+    captions_.set_enabled(settings_.captions);
+    captions_.tick(frame_dt);
     const auto frame_t0 = std::chrono::steady_clock::now();
 
     voxel::perf::FrameTimings timings{};
@@ -425,7 +431,8 @@ class VoxelApp final : public ws::ui::App {
       walk_move = walk_.input();
       scripted = &walk_move;
     }
-    auto intents = input_.consume(ws::input::frame_input(), scripted);
+    auto intents = input_.consume(ws::input::frame_input(), scripted,
+                                  settings_, state_.gameplay_input());
     if (intents.toggle_debug_overlay) {
       debug_overlay_visible_ = !debug_overlay_visible_;
     }
@@ -450,7 +457,7 @@ class VoxelApp final : public ws::ui::App {
         voxel::screens::run_entry(context(), fw, fh);
         break;
       case voxel::game::GameState::Settings:
-        voxel::screens::run_settings(context(), hud_context(), fw, fh);
+        voxel::screens::run_settings(context(), intents, hud_context(), fw, fh);
         break;
       case voxel::game::GameState::Paused:
         voxel::screens::run_paused(context(), hud_context(), fw, fh);
@@ -540,6 +547,8 @@ class VoxelApp final : public ws::ui::App {
       settings_ = session_snapshot_.settings;
       voxel::text::use_language(settings_.language);
       voxel::prepare_localized_font(font_);
+      voxel::ui_theme::apply_palette(settings_.color_palette);
+      captions_.set_enabled(settings_.captions);
       if (render_distance_override_) {
         settings_.render_distance = *render_distance_override_;
       }
@@ -717,6 +726,8 @@ class VoxelApp final : public ws::ui::App {
                                             edit.chunk_y, edit.chunk_z);
     }
     for (const auto& sound : session_.take_sounds()) {
+      captions_.push(sound, session_.player().eye_position(),
+                     session_.player().look_direction());
       audio_.play(sound, session_.world(),
                   session_.player().eye_position());
     }
@@ -727,10 +738,11 @@ class VoxelApp final : public ws::ui::App {
     // queries; neither allocates rigid bodies.
     last_counters_.bodies = 0;
 
-    r2d::begin();
+    const auto view = voxel::accessibility::ui_view(fw, fh, settings_.ui_scale);
+    r2d::begin(view.camera());
     r2d::set_layer(10);
     const auto hud = hud_context();
-    voxel::hud::draw(hud, font_, fw, fh);
+    voxel::hud::draw(hud, font_, view.width, view.height);
     r2d::end();
     close_frame(timings, frame_t0, frame_dt);
   }
@@ -742,6 +754,7 @@ class VoxelApp final : public ws::ui::App {
             &input_,
             &loader_,
             &settings_,
+            &settings_navigation_,
             &state_,
             &benchmark_shadow_flags_,
             &tile_textures_,
@@ -767,7 +780,7 @@ class VoxelApp final : public ws::ui::App {
         &gpu_frame_percentiles_, fps_.fps(), gpu_timing_supported_,
         gpu_frame_valid_,      last_gpu_frame_ms_,
         recovery_notice_.empty() ? nullptr : &recovery_notice_,
-        debug_overlay_visible_};
+        &captions_, settings_.reduced_motion, debug_overlay_visible_};
     return hud;
   }
 
@@ -867,10 +880,12 @@ class VoxelApp final : public ws::ui::App {
   bool play_requested_ = false;
   std::optional<float> render_distance_override_{};
   voxel::settings_menu::Settings settings_{};
+  voxel::settings_menu::Navigation settings_navigation_{};
   voxel::game::StateMachine state_{};
   voxel::input::Mapper input_{};
   voxel::loader::WorldLoader loader_{};
   voxel::audio_bridge::Bridge audio_{};
+  voxel::captions::Queue captions_{};
   voxel::hud::FpsCounter fps_{};
   std::string recovery_notice_;
   bool debug_overlay_visible_ = false;

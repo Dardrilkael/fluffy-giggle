@@ -7,6 +7,7 @@
 
 #include "item_defs.hpp"
 #include "item_localization.hpp"
+#include "captions.hpp"
 #include "ui_theme.hpp"
 
 namespace voxel::hud {
@@ -198,9 +199,13 @@ void draw(const HudContext& context, const r2d::Font& font,
     const float t = std::min(1.0f, mining.progress());
     theme::rect(bar_x - 2.0f, bar_y - 2.0f, bar_w + 4.0f, bar_h + 4.0f,
                 theme::rgb(0, 0, 0, 120));
-    theme::draw_progress(bar_x, bar_y, bar_w, bar_h, t,
-                         theme::mix(theme::rgb(232, 170, 48),
-                                    theme::rgb(122, 214, 92), t));
+    const auto palette = theme::palette_for(theme::active_palette);
+    const Color fill = context.reduced_motion
+        ? palette.mining_progress
+        : theme::mix(palette.mining_progress,
+                     theme::active_palette == ColorPalette::colorblind_safe
+                         ? palette.gold : theme::rgb(122, 214, 92), t);
+    theme::draw_progress(bar_x, bar_y, bar_w, bar_h, t, fill);
   }
 
   // The nine-slot hotbar. Geometry comes from the shared layout, the same
@@ -366,6 +371,30 @@ void draw(const HudContext& context, const r2d::Font& font,
                         lines[i], theme::kText);
     }
     notice_y = 10.0f + card_h + 8.0f;
+  }
+
+  // Positional sound captions mirror session events even when no audio
+  // device is available. The queue owns the lifetime/coalescing policy.
+  if (context.caption_queue != nullptr && context.caption_queue->size() > 0) {
+    const float row_h = lh + 10.0f;
+    const auto& queue = *context.caption_queue;
+    const float total_h = static_cast<float>(queue.size()) * (row_h + 4.0f);
+    const float start_y = std::max(10.0f, std::min(
+        cy + 48.0f, frame_height - total_h - 126.0f));
+    for (std::size_t i = 0; i < queue.size(); ++i) {
+      char message[96]{};
+      text::format_to(message, captions::format_id(queue[i]),
+                      static_cast<double>(queue[i].distance));
+      const std::string fitted = theme::ellipsize(
+          font, message, std::max(80.0f, frame_width - 44.0f));
+      const float w = std::min(frame_width - 20.0f,
+                               font.measure_text(fitted.c_str()) + 24.0f);
+      const float x = std::floor((frame_width - w) * 0.5f);
+      const float y = start_y + static_cast<float>(i) * (row_h + 4.0f);
+      theme::notched(x, y, w, row_h, 2.0f, theme::rgb(9, 10, 14, 210));
+      theme::draw_label_centered(font, x, w, y + 5.0f, fitted.c_str(),
+                                 theme::kText);
+    }
   }
 
   // A nonfatal persistence incident, shown as a toast with a warning chip.

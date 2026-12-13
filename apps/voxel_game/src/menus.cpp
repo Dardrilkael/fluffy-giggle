@@ -709,97 +709,175 @@ void draw_pause(float frame_width, float frame_height, float mouse_x,
 // --- the settings panel ---------------------------------------------------------------
 
 SettingsClick settings_click(float frame_width, float frame_height,
-                             float mouse_x, float mouse_y) {
+                             float mouse_x, float mouse_y, int scroll) {
   if (ws::ui::layout::hit(
-          settings_menu::language_control(frame_width, frame_height),
+          settings_menu::scroll_up_control(frame_width, frame_height),
           mouse_x, mouse_y)) {
-    return {-1, 0.0f, true};
+    return {-1, 0.0f, false, -1, -1, false};
   }
-  const int index = settings_menu::selected(frame_width, frame_height,
-                                           mouse_x, mouse_y);
-  if (index < 0) return {};
-  const auto sliders = settings_menu::layout(frame_width, frame_height);
-  return {index, settings_menu::value_from_x(
-                     sliders[static_cast<std::size_t>(index)], mouse_x), false};
+  if (ws::ui::layout::hit(
+          settings_menu::scroll_down_control(frame_width, frame_height),
+          mouse_x, mouse_y)) {
+    return {-1, 0.0f, false, -1, 1, false};
+  }
+  const int control = settings_menu::selected_control(
+      frame_width, frame_height, mouse_x, mouse_y, scroll);
+  if (control < 0) return {};
+  if (control < settings_menu::kSliderCount) {
+    settings_menu::Slider slider{settings_menu::control_bounds(
+        frame_width, frame_height, control, scroll)};
+    constexpr float min_values[] = {0.0005f, 60.0f, 32.0f};
+    constexpr float max_values[] = {0.0060f, 110.0f, 256.0f};
+    slider.minimum = min_values[control];
+    slider.maximum = max_values[control];
+    slider.index = control;
+    return {control, settings_menu::value_from_x(slider, mouse_x), false,
+            control, 0, false};
+  }
+  return {-1, 0.0f, control == settings_menu::language, control, 0, true};
 }
+
+namespace {
+
+void draw_focus(const UiRect& bounds) {
+  theme::rect(bounds.x - 2.0f, bounds.y - 2.0f, bounds.w + 4.0f, 2.0f,
+              theme::kGold);
+  theme::rect(bounds.x - 2.0f, bounds.y + bounds.h, bounds.w + 4.0f, 2.0f,
+              theme::kGold);
+  theme::rect(bounds.x - 2.0f, bounds.y, 2.0f, bounds.h, theme::kGold);
+  theme::rect(bounds.x + bounds.w, bounds.y, 2.0f, bounds.h, theme::kGold);
+}
+
+[[nodiscard]] const char* setting_label(int control) {
+  using namespace settings_menu;
+  switch (control) {
+    case mouse_sensitivity: return text::get(Id::settings_mouse_sensitivity);
+    case field_of_view: return text::get(Id::settings_field_of_view);
+    case render_distance: return text::get(Id::settings_render_distance);
+    case language: return text::get(Id::settings_language);
+    case ui_scale: return text::get(Id::settings_ui_scale);
+    case color_palette: return text::get(Id::settings_color_palette);
+    case settings_menu::captions: return text::get(Id::settings_captions);
+    case reduced_motion: return text::get(Id::settings_reduced_motion);
+    case toggle_mining: return text::get(Id::settings_toggle_mining);
+    case toggle_sprint: return text::get(Id::settings_toggle_sprint);
+    default: return "";
+  }
+}
+
+template <std::size_t N>
+void format_setting_value(int control, const SettingsValues& values,
+                          char (&output)[N]) {
+  using namespace settings_menu;
+  const auto boolean = [&](bool value) {
+    std::snprintf(output, N, "%s",
+                  text::get(value ? Id::common_on : Id::common_off));
+  };
+  switch (control) {
+    case mouse_sensitivity:
+      std::snprintf(output, N, "%.4f",
+                    static_cast<double>(values.mouse_sensitivity));
+      break;
+    case field_of_view:
+      text::format_to(output, Id::settings_degrees_format,
+                      static_cast<double>(values.fov_degrees));
+      break;
+    case render_distance:
+      text::format_to(output, Id::settings_blocks_format,
+                      static_cast<double>(values.render_distance));
+      break;
+    case language:
+      std::snprintf(output, N, "%s", text::get(
+          values.language == Language::portuguese_brazil
+              ? Id::language_portuguese_brazil : Id::language_english));
+      break;
+    case ui_scale:
+      std::snprintf(output, N, "%.0f %%",
+                    static_cast<double>(values.ui_scale * 100.0f));
+      break;
+    case color_palette:
+      std::snprintf(output, N, "%s", text::get(
+          values.color_palette == ColorPalette::colorblind_safe
+              ? Id::palette_colorblind_safe : Id::palette_standard));
+      break;
+    case settings_menu::captions: boolean(values.captions); break;
+    case reduced_motion: boolean(values.reduced_motion); break;
+    case toggle_mining: boolean(values.toggle_mining); break;
+    case toggle_sprint: boolean(values.toggle_sprint); break;
+    default:
+      output[0] = '\0';
+      break;
+  }
+}
+
+}  // namespace
 
 void draw_settings(const SettingsValues& values, float frame_width,
                    float frame_height, const r2d::Font& font, float mouse_x,
-                   float mouse_y) {
+                   float mouse_y, int scroll, int focus) {
   if (font.empty()) return;
   const float lh = font.line_height();
-  const float x = std::floor((frame_width - settings_menu::kPanelWidth) * 0.5f);
-  const float y =
-      std::floor((frame_height - settings_menu::kPanelHeight) * 0.5f);
+  const UiRect panel = settings_menu::panel(frame_width, frame_height);
+  scroll = std::clamp(scroll, 0, settings_menu::max_scroll(frame_height));
   theme::draw_scrim(frame_width, frame_height);
-  theme::draw_frame(x, y, settings_menu::kPanelWidth,
-                    settings_menu::kPanelHeight);
-  theme::draw_panel_header(font, x, y, settings_menu::kPanelWidth,
+  theme::draw_frame(panel.x, panel.y, panel.w, panel.h);
+  theme::draw_panel_header(font, panel.x, panel.y, panel.w,
                            text::get(Id::settings_title));
   theme::draw_hint(
-      font, x + settings_menu::kPanelWidth - 24.0f -
+      font, panel.x + panel.w - 24.0f -
                 theme::hint_width(font, "ESC", text::get(Id::common_close)),
-      y + 17.0f, "ESC", text::get(Id::common_close));
+      panel.y + 17.0f, "ESC", text::get(Id::common_close));
 
-  const auto sliders = settings_menu::layout(frame_width, frame_height);
-  const float slider_values[settings_menu::kSliderCount] = {
-      values.mouse_sensitivity, values.fov_degrees, values.render_distance};
-  const char* labels[settings_menu::kSliderCount] = {
-      text::get(Id::settings_mouse_sensitivity),
-      text::get(Id::settings_field_of_view),
-      text::get(Id::settings_render_distance)};
-  char formatted[settings_menu::kSliderCount][32]{};
-  std::snprintf(formatted[0], sizeof(formatted[0]), "%.4f",
-                static_cast<double>(slider_values[0]));
-  text::format_to(formatted[1], Id::settings_degrees_format,
-                  static_cast<double>(slider_values[1]));
-  text::format_to(formatted[2], Id::settings_blocks_format,
-                  static_cast<double>(slider_values[2]));
-  const int hovered_slider =
-      settings_menu::selected(frame_width, frame_height, mouse_x, mouse_y);
-
-  for (int i = 0; i < settings_menu::kSliderCount; ++i) {
-    const auto& slider = sliders[static_cast<std::size_t>(i)];
-    const bool hovered = hovered_slider == i;
-    const float t = std::clamp((slider_values[i] - slider.minimum) /
-                                   (slider.maximum - slider.minimum),
-                               0.0f, 1.0f);
-    // Each setting sits on its own card.
-    theme::draw_inset(x + 24.0f, slider.bounds.y - 44.0f,
-                      settings_menu::kPanelWidth - 48.0f, 66.0f,
-                      hovered ? theme::rgb(30, 34, 45) : theme::kSlate900);
-    theme::draw_label(font, slider.bounds.x, slider.bounds.y - 38.0f,
-                      labels[i], hovered ? theme::kCream : theme::kText);
-    theme::draw_label_right(font, slider.bounds.x + slider.bounds.w,
-                            slider.bounds.y - 38.0f, formatted[i],
-                            hovered ? theme::kCream : theme::kGold);
-    theme::draw_slider(slider.bounds.x, slider.bounds.y, slider.bounds.w,
-                       slider.bounds.h, t, hovered);
+  const float slider_values[] = {values.mouse_sensitivity, values.fov_degrees,
+                                 values.render_distance};
+  constexpr float min_values[] = {0.0005f, 60.0f, 32.0f};
+  constexpr float max_values[] = {0.0060f, 110.0f, 256.0f};
+  const int hovered = settings_menu::selected_control(
+      frame_width, frame_height, mouse_x, mouse_y, scroll);
+  for (int i = 0; i < settings_menu::kControlCount; ++i) {
+    if (!settings_menu::control_visible(frame_height, i, scroll)) continue;
+    const UiRect bounds = settings_menu::control_bounds(
+        frame_width, frame_height, i, scroll);
+    const bool active = hovered == i;
+    char formatted[64]{};
+    format_setting_value(i, values, formatted);
+    if (i < settings_menu::kSliderCount) {
+      const UiRect card{panel.x + 24.0f, bounds.y - 44.0f, panel.w - 48.0f,
+                        66.0f};
+      theme::draw_inset(card.x, card.y, card.w, card.h,
+                        active ? theme::rgb(30, 34, 45) : theme::kSlate900);
+      theme::draw_label(font, bounds.x, bounds.y - 38.0f, setting_label(i),
+                        active ? theme::kCream : theme::kText);
+      theme::draw_label_right(font, bounds.x + bounds.w, bounds.y - 38.0f,
+                              formatted, active ? theme::kCream : theme::kGold);
+      const float t = std::clamp((slider_values[i] - min_values[i]) /
+                                     (max_values[i] - min_values[i]),
+                                 0.0f, 1.0f);
+      theme::draw_slider(bounds.x, bounds.y, bounds.w, bounds.h, t, active);
+      if (focus == i) draw_focus(card);
+    } else {
+      theme::draw_inset(bounds.x, bounds.y, bounds.w, bounds.h,
+                        active ? theme::rgb(30, 34, 45) : theme::kSlate900);
+      const float text_y = theme::centered_text_y(font, bounds.y, bounds.h);
+      theme::draw_label(font, bounds.x + 12.0f, text_y, setting_label(i),
+                        active ? theme::kCream : theme::kText);
+      theme::draw_label_right(font, bounds.x + bounds.w - 12.0f, text_y,
+                              formatted, theme::kGold);
+      if (focus == i) draw_focus(bounds);
+    }
   }
+  const auto up = settings_menu::scroll_up_control(frame_width, frame_height);
+  const auto down = settings_menu::scroll_down_control(frame_width, frame_height);
+  theme::draw_button(font, up.x, up.y, up.w, up.h, "^",
+                     theme::ButtonTone::quiet, false, scroll == 0);
+  theme::draw_button(font, down.x, down.y, down.w, down.h, "v",
+                     theme::ButtonTone::quiet, false,
+                     scroll == settings_menu::max_scroll(frame_height));
 
-  const auto language =
-      settings_menu::language_control(frame_width, frame_height);
-  const bool language_hovered =
-      entry_hit(language, mouse_x, mouse_y);
-  theme::draw_inset(language.x, language.y, language.w, language.h,
-                    language_hovered ? theme::rgb(30, 34, 45)
-                                     : theme::kSlate900);
-  theme::draw_label(font, language.x + 12.0f,
-                    theme::centered_text_y(font, language.y, language.h),
-                    text::get(Id::settings_language),
-                    language_hovered ? theme::kCream : theme::kText);
-  theme::draw_label_right(
-      font, language.x + language.w - 12.0f,
-      theme::centered_text_y(font, language.y, language.h),
-      text::get(values.language == Language::portuguese_brazil
-                    ? Id::language_portuguese_brazil : Id::language_english),
-      theme::kGold);
-
-  const float foot_y = y + settings_menu::kPanelHeight - 14.0f - lh;
+  const float foot_y = panel.y + panel.h - 14.0f - lh;
   const std::string footer = theme::ellipsize(
-      font, text::get(Id::settings_slider_hint),
-      settings_menu::kPanelWidth - 56.0f);
-  theme::draw_label(font, x + 28.0f, foot_y, footer.c_str(),
+      font, text::get(Id::settings_slider_hint), panel.w - 56.0f);
+  theme::draw_label(font, panel.x + 28.0f, foot_y, footer.c_str(),
                     theme::kTextMuted);
 }
 

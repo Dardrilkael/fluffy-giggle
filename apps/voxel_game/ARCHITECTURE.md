@@ -16,6 +16,8 @@ owning one seam:
 | `hud.hpp/.cpp` | crosshair, mining bar, hotbar and stats painting, plus the fps counter |
 | `menus.hpp/.cpp` | entry/pause/settings/inventory painting and the engine-free click resolution |
 | `screens.hpp/.cpp` | the per-state frame bodies over the module bundle |
+| `accessibility.hpp`, `captions.hpp` | shared logical-UI transforms, reduced-motion presentation and the bounded positional-caption queue |
+| `settings_menu.hpp` | constrained settings mutation, visible-row scrolling and keyboard focus semantics |
 | `localization.hpp`, `item_localization.hpp`, `res/values*/strings.xml` | generated UTF-8 EN/PT-BR resources, English fallback, safe positional formatting and item-name presentation |
 | `localized_font.hpp/.cpp` | the existing r2d font plus an OS fallback face; eager preparation of the shipped string set through lazy glyph baking |
 | `ui_theme.hpp` | app-owned Slate & Moss paint helpers, ASCII pixel-art headings/icons, real-font heading fallback and UTF-8-safe ellipsizing |
@@ -549,6 +551,58 @@ worker-locale stability and real OS-face glyph availability for every shipped
 codepoint. They also measure fitted footers and exercise repeated glyph
 preparation. These are headless metrics and policy checks: native rendered
 language switching, font rasterization and visual menu review remain open.
+
+## Accessibility and scalable presentation (T8.6)
+
+`accessibility.hpp` owns the one UI transform used by entry, settings, pause,
+inventory/crafting and the playing HUD. Framebuffer dimensions are divided by a
+sanitized 0.75–2.0 scale to obtain logical dimensions; the r2d camera is centered
+on that logical frame and uses the same scale as zoom. Pointer coordinates are
+divided by it before hit-testing. The 3D scene and its target/crack meshes remain
+in physical framebuffer coordinates. Nonfinite scales fall back to one. The
+settings panel bounds its visible rows, reserves header/footer clearance and
+normalizes focus with scroll after resize or navigation. Other fixed-size panels
+can exceed a very small logical frame at large scales, so native high-scale
+layout acceptance remains open rather than being inferred from camera math.
+
+The ten settings controls share one constrained mutation function. Tab/Down and
+Up move focus, Left/Right adjust, and Enter/Space activates non-sliders; explicit
+scroll buttons make every row reachable without a wheel. Language/font, palette
+and sensitivity side effects are applied only when their values change. Session
+JSON stores UI scale, palette, captions, reduced motion and both toggle choices.
+The new fields are optional when reading old saves, strictly typed/ranged when
+present, and emitted by the same encoder used for migrated and current documents.
+Unknown nested settings fields continue to survive.
+
+`ui_theme.hpp` supplies immutable standard and colorblind-safe palette values.
+The safe scheme uses blue, yellow and light-coral roles; `apply_palette` changes
+app-global paint accents only on the owner thread, while target/crack drawing
+receives the selected palette explicitly. Existing target outlines, crack shapes,
+labels, numeric durability and the functional mining bar retain redundant cues.
+Relative-luminance/contrast helpers are tested against the dark panel roles;
+these numeric checks do not establish native readability or universal WCAG
+conformance.
+
+`captions.hpp` mirrors break/place `session::SoundEvent`s independently of audio
+playback or device availability. Its allocation-free queue holds at most three
+four-second rows, coalesces nearby repeated action/direction events, expires old
+rows and drops only the oldest when full. Direction is ahead/behind/left/right
+relative to the listener's horizontal forward; distance and direction are stored
+semantically and formatted as complete localized sentences at paint time.
+
+Reduced motion freezes decorative crack-stage advancement at stage zero and uses
+a fixed mining accent, but does not change the mining clock, transactional edit or
+progress bar. Toggle mining and sprint use press edges and persistent latches;
+modal ownership or disabling the option clears them, and scripted benchmark
+movement cannot trigger block edits. These are app-private policies, not a new
+ws::input gamepad layer. Rebinding/gamepad navigation remains T8.2, and native
+screen-reader integration is not implemented.
+
+Headless tests cover the camera/pointer transform, compact layout, every bounded
+keyboard setting, click/scroll resolution, palette application/contrast, caption
+direction/coalescing/expiry/capacity, toggle/modal/scripted-input behavior and
+strict persistence. Native high-scale rasterization/layout, audible and caption
+review, screen-reader behavior and user acceptance remain separate open gates.
 
 ## Corruption quarantine and durable recovery (T3.5)
 

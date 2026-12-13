@@ -306,6 +306,26 @@ HUD/menu presentation remain, while localized text and F3 diagnostics behavior
 stay authoritative. F1/F2/F4–F12 address the first 11 recipes; later recipes
 are click-only. No image inspection or native visual acceptance is claimed.
 
+### 10 — accessibility (T8.6)
+
+- [x] Scale 2D UI and pointer hit-testing through one clamped 75–200% logical
+  view while leaving the 3D world in physical framebuffer coordinates.
+- [x] Add standard/colorblind-safe UI, target and crack palettes, retaining
+  outlines, shapes, labels, durability and mining progress as non-color cues.
+- [x] Mirror break/place sound events into a bounded three-row, four-second
+  localized caption queue with listener-relative direction and distance.
+- [x] Freeze decorative crack-stage motion without changing mining time or its
+  functional progress display.
+- [x] Add press-edge toggle mining/sprint with modal reset, plus keyboard focus,
+  adjustment, activation and bounded scrolling for every settings control.
+- [x] Persist all accessibility settings as optional, strictly typed fields and
+  verify old-save defaults, malformed-value rejection and unknown-field retention.
+- [x] Cover scale/pointer geometry, compact settings chrome, contrast, captions,
+  toggles and keyboard behavior with headless tests.
+- [ ] Perform native high-scale layout/readability, caption/audible-output,
+  screen-reader and user acceptance. Gamepad support/rebinding remains T8.2;
+  fixed-size panels can exceed very small logical frames at large scales.
+
 ## Performance acceptance metrics
 
 | Metric | Purpose |

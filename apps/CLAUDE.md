@@ -419,6 +419,17 @@ UTF-8-aware fitting. The Slate & Moss visual-pass patch is integrated with those
 behaviors. F3 remains diagnostics-only; recipes use F1/F2/F4–F12, then clicks.
 Native rendered visual/language-switch acceptance remains open.
 
+T8.6 adds app-private 75–200% logical-UI scaling with inverse pointer mapping,
+a colorblind-safe UI/target/crack palette, a bounded three-row/four-second
+localized positional-caption queue fed independently of the audio device,
+reduced decorative crack motion, and press-edge toggle mining/sprint. Ten
+persisted settings rows have bounded scrolling plus Tab/Up/Down, Left/Right and
+Enter/Space operation. New session fields are optional for old saves but strict
+when present; unknown fields still survive. Contrast, geometry, caption, latch,
+keyboard and persistence behavior is headlessly tested. Gamepad/rebinding stays
+T8.2; native screen-reader, high-scale fixed-panel layout, audible/caption and
+user acceptance remain open.
+
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the
 background, selects a deterministic safe spawn from final generated content

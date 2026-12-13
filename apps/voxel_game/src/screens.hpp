@@ -38,6 +38,7 @@ struct Context {
   input::Mapper* input = nullptr;
   loader::WorldLoader* loader = nullptr;
   settings_menu::Settings* settings = nullptr;
+  settings_menu::Navigation* settings_navigation = nullptr;
   game::StateMachine* state = nullptr;
   bench::ShadowFlags* shadow_flags = nullptr;
   std::array<r2d::Texture, atlas::kTileCount>* tiles = nullptr;
@@ -62,8 +63,9 @@ struct Context {
 void run_entry(const Context& context, float frame_width, float frame_height);
 
 // The modal overlays (world painted beneath, HUD + panel above).
-void run_settings(const Context& context, const hud::HudContext& hud,
-                  float frame_width, float frame_height);
+void run_settings(const Context& context, const input::Intents& intents,
+                  const hud::HudContext& hud, float frame_width,
+                  float frame_height);
 void run_paused(const Context& context, const hud::HudContext& hud,
                 float frame_width, float frame_height);
 void run_inventory(const Context& context, const input::Intents& intents,

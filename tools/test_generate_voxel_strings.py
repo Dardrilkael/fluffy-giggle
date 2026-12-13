@@ -47,7 +47,7 @@ class StringGenerationTests(unittest.TestCase):
     def test_shipped_tables_generate_complete_utf8_locales(self) -> None:
         result = self.generate(REPOSITORY / "apps" / "voxel_game" / "res")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Generated 155 strings for 2 locale(s): en, pt_BR",
+        self.assertIn("Generated 173 strings for 2 locale(s): en, pt_BR",
                       result.stdout)
         generated = self.output.read_text(encoding="utf-8")
         self.assertIn('"CONFIGURAÇÕES"', generated)

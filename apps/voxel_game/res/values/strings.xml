@@ -41,7 +41,7 @@
     <string name="settings_mouse_sensitivity">Mouse sensitivity</string>
     <string name="settings_field_of_view">Field of view</string>
     <string name="settings_render_distance">Render distance</string>
-    <string name="settings_slider_hint">Click a track to adjust  |  Changes apply immediately</string>
+    <string name="settings_slider_hint">Click a track or Left/Right adjust  |  Tab focus  |  Enter select</string>
     <string name="settings_degrees_format">%.0f deg</string>
     <string name="settings_blocks_format">%.0f blocks</string>
     <string name="settings_language">Language</string>
@@ -155,4 +155,22 @@
     <string name="hud_debug_timings_format">CPU %.2f ms    PHYS %.2f    MESH %.2f    UPLOAD %.2f    DRAW %.2f</string>
     <string name="hud_debug_percentiles_format">%s    CPU P50/P95/P99 %.1f / %.1f / %.1f ms</string>
     <string name="hud_debug_upload_format">UPLOAD %.1f KB    JOBS %u    DRAWS %u    TRIS %u</string>
+    <string name="settings_ui_scale">UI scale</string>
+    <string name="settings_color_palette">Color palette</string>
+    <string name="settings_captions">Sound captions</string>
+    <string name="settings_reduced_motion">Reduced motion</string>
+    <string name="settings_toggle_mining">Toggle mining</string>
+    <string name="settings_toggle_sprint">Toggle sprint</string>
+    <string name="palette_standard">Standard</string>
+    <string name="palette_colorblind_safe">Colorblind safe</string>
+    <string name="common_on">ON</string>
+    <string name="common_off">OFF</string>
+    <string name="caption_break_ahead_format">[Block breaks ahead, %.0f m]</string>
+    <string name="caption_break_behind_format">[Block breaks behind, %.0f m]</string>
+    <string name="caption_break_left_format">[Block breaks left, %.0f m]</string>
+    <string name="caption_break_right_format">[Block breaks right, %.0f m]</string>
+    <string name="caption_place_ahead_format">[Block placed ahead, %.0f m]</string>
+    <string name="caption_place_behind_format">[Block placed behind, %.0f m]</string>
+    <string name="caption_place_left_format">[Block placed left, %.0f m]</string>
+    <string name="caption_place_right_format">[Block placed right, %.0f m]</string>
 </resources>

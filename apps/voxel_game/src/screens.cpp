@@ -9,6 +9,7 @@
 
 #include <ws/core/log.hpp>
 
+#include "accessibility.hpp"
 #include "audio_bridge.hpp"
 #include "localization.hpp"
 #include "terrain_world_io.hpp"
@@ -38,10 +39,11 @@ void draw_world_behind_ui(const Context& context, float frame_width,
 }
 
 void draw_hud_layer(const hud::HudContext& hud, const r2d::Font& font,
-                    float frame_width, float frame_height) {
-  r2d::begin();
+                    float frame_width, float frame_height, float ui_scale) {
+  const auto view = accessibility::ui_view(frame_width, frame_height, ui_scale);
+  r2d::begin(view.camera());
   r2d::set_layer(10);
-  hud::draw(hud, font, frame_width, frame_height);
+  hud::draw(hud, font, view.width, view.height);
   r2d::end();
 }
 
@@ -191,6 +193,10 @@ void refresh_completed_preview(const Context& context) {
 }
 
 void run_entry(const Context& context, float frame_width, float frame_height) {
+  const auto view = accessibility::ui_view(frame_width, frame_height,
+                                           context.settings->ui_scale);
+  const float mouse_x = view.pointer_x(context.input->mouse_x());
+  const float mouse_y = view.pointer_y(context.input->mouse_y());
   const auto& loader_status = context.loader->status();
   const auto& browser_status = context.worlds->status();
   const std::string& status = context.loader->status_active()
@@ -213,9 +219,8 @@ void run_entry(const Context& context, float frame_width, float frame_height) {
   }
   if (context.input->take_click()) {
     execute_entry_action(
-        context, menu_ui::entry_click(model, frame_width, frame_height,
-                                      context.input->mouse_x(),
-                                      context.input->mouse_y()));
+        context, menu_ui::entry_click(model, view.width, view.height,
+                                      mouse_x, mouse_y));
   }
   r2d::begin();
   r2d::set_layer(0);
@@ -224,54 +229,94 @@ void run_entry(const Context& context, float frame_width, float frame_height) {
   r2d::end();
   // The title screen is a 2D data-map viewer: no voxel world is
   // imported or rendered until the player selects PLAY WORLD.
-  r2d::begin();
+  r2d::begin(view.camera());
   r2d::set_layer(10);
   menu_ui::draw_entry(model, *context.font, *context.preview_texture,
-                      frame_width, frame_height, context.input->mouse_x(),
-                      context.input->mouse_y());
+                      view.width, view.height, mouse_x, mouse_y);
   r2d::end();
 }
 
-void run_settings(const Context& context, const hud::HudContext& hud,
-                  float frame_width, float frame_height) {
+void run_settings(const Context& context, const input::Intents& intents,
+                  const hud::HudContext& hud, float frame_width,
+                  float frame_height) {
+  auto& navigation = *context.settings_navigation;
+  auto view = accessibility::ui_view(frame_width, frame_height,
+                                     context.settings->ui_scale);
+  settings_menu::normalize(navigation, view.height);
+  const Language old_language = context.settings->language;
+  const ColorPalette old_palette = context.settings->color_palette;
+  const float old_sensitivity = context.settings->mouse_sensitivity;
   if (context.input->take_click()) {
     const auto click = menu_ui::settings_click(
-        frame_width, frame_height, context.input->mouse_x(),
-        context.input->mouse_y());
-    if (click.index == 0) {
+        view.width, view.height, view.pointer_x(context.input->mouse_x()),
+        view.pointer_y(context.input->mouse_y()), navigation.scroll);
+    if (click.control >= 0) navigation.focus = click.control;
+    if (click.scroll_delta != 0) {
+      settings_menu::scroll(navigation, click.scroll_delta, view.height);
+    } else if (click.index == 0) {
       context.settings->mouse_sensitivity = click.value;
-      context.session->player().set_mouse_sensitivity(click.value);
     } else if (click.index == 1) {
       context.settings->fov_degrees = click.value;
     } else if (click.index == 2) {
       context.settings->render_distance = click.value;
-    } else if (click.cycle_language) {
-      context.settings->language =
-          context.settings->language == Language::portuguese_brazil
-              ? Language::english : Language::portuguese_brazil;
-      text::use_language(context.settings->language);
-      prepare_localized_font(*context.font);
+    } else if (click.activate) {
+      settings_menu::adjust(*context.settings, click.control, 1);
     }
   }
+  if (intents.menu_focus_delta != 0) {
+    settings_menu::move_focus(navigation, intents.menu_focus_delta, view.height);
+  }
+  if (intents.menu_adjust != 0) {
+    settings_menu::adjust(*context.settings, navigation.focus,
+                          intents.menu_adjust);
+  } else if (intents.menu_activate &&
+             navigation.focus >= settings_menu::kSliderCount) {
+    settings_menu::adjust(*context.settings, navigation.focus, 1);
+  }
+  settings_menu::normalize(navigation, view.height);
+  if (context.settings->language != old_language) {
+    text::use_language(context.settings->language);
+    prepare_localized_font(*context.font);
+  }
+  if (context.settings->color_palette != old_palette) {
+    ui_theme::apply_palette(context.settings->color_palette);
+  }
+  if (context.settings->mouse_sensitivity != old_sensitivity) {
+    context.session->player().set_mouse_sensitivity(
+        context.settings->mouse_sensitivity);
+  }
+  // A scale change applies to both this frame's painting and hit coordinates.
+  view = accessibility::ui_view(frame_width, frame_height,
+                                context.settings->ui_scale);
+  settings_menu::normalize(navigation, view.height);
+  const float mouse_x = view.pointer_x(context.input->mouse_x());
+  const float mouse_y = view.pointer_y(context.input->mouse_y());
   draw_world_behind_ui(context, frame_width, frame_height);
-  draw_hud_layer(hud, *context.font, frame_width, frame_height);
+  draw_hud_layer(hud, *context.font, frame_width, frame_height,
+                 context.settings->ui_scale);
   const menu_ui::SettingsValues values{
       context.settings->mouse_sensitivity, context.settings->fov_degrees,
-      context.settings->render_distance, context.settings->language};
-  r2d::begin();
+      context.settings->render_distance, context.settings->language,
+      context.settings->ui_scale, context.settings->color_palette,
+      context.settings->captions, context.settings->reduced_motion,
+      context.settings->toggle_mining, context.settings->toggle_sprint};
+  r2d::begin(view.camera());
   r2d::set_layer(10);
-  menu_ui::draw_settings(values, frame_width, frame_height, *context.font,
-                         context.input->mouse_x(), context.input->mouse_y());
+  menu_ui::draw_settings(values, view.width, view.height, *context.font,
+                         mouse_x, mouse_y, navigation.scroll, navigation.focus);
   r2d::end();
 }
 
 void run_paused(const Context& context, const hud::HudContext& hud,
                 float frame_width, float frame_height) {
+  const auto view = accessibility::ui_view(frame_width, frame_height,
+                                           context.settings->ui_scale);
+  const float mouse_x = view.pointer_x(context.input->mouse_x());
+  const float mouse_y = view.pointer_y(context.input->mouse_y());
   // Consumes the menu frame's click (if any) against the layout.
   if (context.input->take_click()) {
-    const int action = menu::click_action(frame_width, frame_height,
-                                          context.input->mouse_x(),
-                                          context.input->mouse_y());
+    const int action = menu::click_action(view.width, view.height,
+                                          mouse_x, mouse_y);
     if (action == 0) {  // resume: the ESC-toggle path, shared verbatim
       context.state->resume();
       context.input->reset_look();
@@ -280,17 +325,21 @@ void run_paused(const Context& context, const hud::HudContext& hud,
     }
   }
   draw_world_behind_ui(context, frame_width, frame_height);
-  draw_hud_layer(hud, *context.font, frame_width, frame_height);
-  r2d::begin();
+  draw_hud_layer(hud, *context.font, frame_width, frame_height,
+                 context.settings->ui_scale);
+  r2d::begin(view.camera());
   r2d::set_layer(10);
-  menu_ui::draw_pause(frame_width, frame_height, context.input->mouse_x(),
-                      context.input->mouse_y(), *context.font);
+  menu_ui::draw_pause(view.width, view.height, mouse_x, mouse_y, *context.font);
   r2d::end();
 }
 
 void run_inventory(const Context& context, const input::Intents& intents,
                    const hud::HudContext& hud, float frame_width,
                    float frame_height) {
+  const auto view = accessibility::ui_view(frame_width, frame_height,
+                                           context.settings->ui_scale);
+  const float mouse_x = view.pointer_x(context.input->mouse_x());
+  const float mouse_y = view.pointer_y(context.input->mouse_y());
   const bool inventory_view =
       context.state->current() == game::GameState::Inventory;
   if (context.state->current() == game::GameState::Crafting &&
@@ -301,8 +350,7 @@ void run_inventory(const Context& context, const input::Intents& intents,
   }
   if (context.input->take_click()) {
     const auto click = menu_ui::inventory_click(
-        inventory_view, frame_width, frame_height,
-        context.input->mouse_x(), context.input->mouse_y());
+        inventory_view, view.width, view.height, mouse_x, mouse_y);
     using Kind = menu_ui::InventoryAction::Kind;
     if (click.kind == Kind::SelectHotbar) {
       context.session->select_hotbar(click.index);
@@ -316,14 +364,14 @@ void run_inventory(const Context& context, const input::Intents& intents,
   }
   // The panels are modal: do not move or edit the world while open.
   draw_world_behind_ui(context, frame_width, frame_height);
-  draw_hud_layer(hud, *context.font, frame_width, frame_height);
-  r2d::begin();
+  draw_hud_layer(hud, *context.font, frame_width, frame_height,
+                 context.settings->ui_scale);
+  r2d::begin(view.camera());
   r2d::set_layer(10);
   menu_ui::draw_inventory(context.session->inventory(),
                           context.session->hotbar(), inventory_view,
-                          *context.font, *context.tiles, frame_width,
-                          frame_height, context.input->mouse_x(),
-                          context.input->mouse_y());
+                          *context.font, *context.tiles, view.width,
+                          view.height, mouse_x, mouse_y);
   r2d::end();
 }
 
@@ -345,11 +393,14 @@ float draw_world_frame(const Context& context, float frame_width,
                     context.shadow_flags->cast,
                     context.shadow_flags->receive);
   voxel::draw_target_outline(*context.target_outline,
-                             context.session->target());
+                             context.session->target(),
+                             context.settings->color_palette);
   voxel::draw_crack_overlay(context.renderer->crack_overlay(),
                             context.renderer->crack_textures(),
                             context.session->mining(),
-                            context.session->target());
+                            context.session->target(),
+                            context.settings->color_palette,
+                            context.settings->reduced_motion);
   const auto draw_t1 = std::chrono::steady_clock::now();
   r2d::end();
   return perf::ms_since(draw_t0, draw_t1);

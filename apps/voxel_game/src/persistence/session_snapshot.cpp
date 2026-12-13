@@ -67,7 +67,11 @@ using ws::physics3d::CharacterPose;
          settings.render_distance >= 16.0f &&
          settings.render_distance <= 2048.0f &&
          (settings.language == Language::english ||
-          settings.language == Language::portuguese_brazil);
+          settings.language == Language::portuguese_brazil) &&
+         std::isfinite(settings.ui_scale) && settings.ui_scale >= 0.75f &&
+         settings.ui_scale <= 2.0f &&
+         (settings.color_palette == ColorPalette::standard ||
+          settings.color_palette == ColorPalette::colorblind_safe);
 }
 
 [[nodiscard]] bool valid_stack(const ItemStack& stack) noexcept {
@@ -109,6 +113,18 @@ using ws::physics3d::CharacterPose;
   return pose;
 }
 
+[[nodiscard]] ws::core::Status optional_bool(const json::Object& object,
+                                              std::string_view key,
+                                              bool& output) {
+  const json::Value* value = object.find(key);
+  if (value == nullptr) return {};
+  if (!value->is_bool()) {
+    return invalid("settings." + std::string{key} + " must be boolean");
+  }
+  output = value->get_bool().value();
+  return {};
+}
+
 [[nodiscard]] Result<Settings> decode_settings(const json::Object& object) {
   Settings settings;
   WS_TRY_ASSIGN(auto sensitivity, number(object, "mouse_sensitivity"));
@@ -128,6 +144,27 @@ using ws::physics3d::CharacterPose;
       return invalid("settings.language is not supported");
     }
   }
+  if (const json::Value* ui_scale = object.find("ui_scale")) {
+    WS_TRY_ASSIGN(auto scale, number(object, "ui_scale"));
+    settings.ui_scale = static_cast<float>(scale);
+  }
+  if (const json::Value* palette = object.find("color_palette")) {
+    if (!palette->is_text()) {
+      return invalid("settings.color_palette must be text");
+    }
+    const std::string_view value = *palette->as_text();
+    if (value == "standard") {
+      settings.color_palette = ColorPalette::standard;
+    } else if (value == "colorblind_safe") {
+      settings.color_palette = ColorPalette::colorblind_safe;
+    } else {
+      return invalid("settings.color_palette is not supported");
+    }
+  }
+  WS_TRY(optional_bool(object, "captions", settings.captions));
+  WS_TRY(optional_bool(object, "reduced_motion", settings.reduced_motion));
+  WS_TRY(optional_bool(object, "toggle_mining", settings.toggle_mining));
+  WS_TRY(optional_bool(object, "toggle_sprint", settings.toggle_sprint));
   if (!valid_settings(settings)) return invalid("settings are out of range");
   return settings;
 }
@@ -162,14 +199,26 @@ void set_vec(json::Object& object, const ws::math::Vec3& value) {
                                                 : json::Object{};
 }
 
-[[nodiscard]] json::Object default_settings_document() {
-  const Settings settings;
-  json::Object object;
+void write_settings(json::Object& object, const Settings& settings) {
   object.set("mouse_sensitivity",
              json::Value::real(settings.mouse_sensitivity));
   object.set("fov_degrees", json::Value::real(settings.fov_degrees));
   object.set("render_distance", json::Value::real(settings.render_distance));
-  object.set("language", json::Value::text("en"));
+  object.set("language", json::Value::text(
+      settings.language == Language::portuguese_brazil ? "pt_BR" : "en"));
+  object.set("ui_scale", json::Value::real(settings.ui_scale));
+  object.set("color_palette", json::Value::text(
+      settings.color_palette == ColorPalette::colorblind_safe
+          ? "colorblind_safe" : "standard"));
+  object.set("captions", json::Value::boolean(settings.captions));
+  object.set("reduced_motion", json::Value::boolean(settings.reduced_motion));
+  object.set("toggle_mining", json::Value::boolean(settings.toggle_mining));
+  object.set("toggle_sprint", json::Value::boolean(settings.toggle_sprint));
+}
+
+[[nodiscard]] json::Object default_settings_document() {
+  json::Object object;
+  write_settings(object, Settings{});
   return object;
 }
 
@@ -325,14 +374,7 @@ Result<std::string> encode_session(const SessionSnapshot& snapshot) {
   root.set("hotbar_slot", json::Value::integer(snapshot.hotbar_slot));
 
   json::Object settings = retained_object(root, "settings");
-  settings.set("mouse_sensitivity",
-               json::Value::real(snapshot.settings.mouse_sensitivity));
-  settings.set("fov_degrees", json::Value::real(snapshot.settings.fov_degrees));
-  settings.set("render_distance",
-               json::Value::real(snapshot.settings.render_distance));
-  settings.set("language", json::Value::text(
-      snapshot.settings.language == Language::portuguese_brazil
-          ? "pt_BR" : "en"));
+  write_settings(settings, snapshot.settings);
   root.set("settings", json::Value::object(std::move(settings)));
 
   json::Array inventory(kInventorySize);

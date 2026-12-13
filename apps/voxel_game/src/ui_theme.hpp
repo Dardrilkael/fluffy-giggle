@@ -23,6 +23,8 @@
 
 #include <ws/ui/renderer2d.hpp>
 
+#include "settings.hpp"
+
 namespace voxel::ui_theme {
 namespace r2d = ws::ui::r2d;
 
@@ -73,6 +75,37 @@ enum class ButtonTone { primary, secondary, quiet, danger };
 
 // --- palette ---------------------------------------------------------------------
 
+struct ThemePalette {
+  Color text_dim;
+  Color text_muted;
+  Color gold;
+  Color gold_deep;
+  Color moss;
+  Color moss_light;
+  Color moss_dark;
+  Color red;
+  Color red_dark;
+  Color target_outline;
+  Color crack_overlay;
+  Color mining_progress;
+};
+
+[[nodiscard]] constexpr ThemePalette palette_for(ColorPalette choice) noexcept {
+  return choice == ColorPalette::colorblind_safe
+      ? ThemePalette{rgb(198, 207, 221), rgb(174, 185, 204),
+                     rgb(240, 228, 66), rgb(86, 180, 233),
+                     rgb(86, 180, 233), rgb(153, 220, 255),
+                     rgb(0, 90, 140), rgb(240, 145, 130),
+                     rgb(150, 60, 60), rgb(240, 228, 66),
+                     rgb(86, 180, 233), rgb(86, 180, 233)}
+      : ThemePalette{rgb(164, 170, 186), rgb(116, 122, 140),
+                     rgb(255, 208, 96), rgb(214, 150, 40),
+                     rgb(98, 172, 80), rgb(160, 222, 122),
+                     rgb(48, 100, 46), rgb(222, 88, 76),
+                     rgb(120, 40, 38), rgb(255, 222, 118),
+                     rgb(255, 255, 255), rgb(232, 170, 48)};
+}
+
 inline constexpr Color kInk = rgb(9, 10, 14);
 inline constexpr Color kSlate900 = rgb(20, 22, 29);
 inline constexpr Color kSlate800 = rgb(29, 32, 41);
@@ -84,16 +117,47 @@ inline constexpr Color kStoneMid = rgb(112, 116, 130);
 inline constexpr Color kStoneDark = rgb(66, 69, 82);
 inline constexpr Color kCream = rgb(248, 242, 224);
 inline constexpr Color kText = rgb(236, 238, 244);
-inline constexpr Color kTextDim = rgb(164, 170, 186);
-inline constexpr Color kTextMuted = rgb(116, 122, 140);
-inline constexpr Color kGold = rgb(255, 208, 96);
-inline constexpr Color kGoldDeep = rgb(214, 150, 40);
-inline constexpr Color kMoss = rgb(98, 172, 80);
-inline constexpr Color kMossLight = rgb(160, 222, 122);
-inline constexpr Color kMossDark = rgb(48, 100, 46);
-inline constexpr Color kRed = rgb(222, 88, 76);
-inline constexpr Color kRedDark = rgb(120, 40, 38);
+inline Color kTextDim = palette_for(ColorPalette::standard).text_dim;
+inline Color kTextMuted = palette_for(ColorPalette::standard).text_muted;
+inline Color kGold = palette_for(ColorPalette::standard).gold;
+inline Color kGoldDeep = palette_for(ColorPalette::standard).gold_deep;
+inline Color kMoss = palette_for(ColorPalette::standard).moss;
+inline Color kMossLight = palette_for(ColorPalette::standard).moss_light;
+inline Color kMossDark = palette_for(ColorPalette::standard).moss_dark;
+inline Color kRed = palette_for(ColorPalette::standard).red;
+inline Color kRedDark = palette_for(ColorPalette::standard).red_dark;
 inline constexpr Color kShadowText = rgb(0, 0, 0, 170);
+
+// The app applies this once when settings change and after session adoption.
+// The renderer is owner-thread-only; tests restore the previous choice.
+inline ColorPalette active_palette = ColorPalette::standard;
+inline void apply_palette(ColorPalette choice) noexcept {
+  active_palette = choice;
+  const ThemePalette p = palette_for(choice);
+  kTextDim = p.text_dim;
+  kTextMuted = p.text_muted;
+  kGold = p.gold;
+  kGoldDeep = p.gold_deep;
+  kMoss = p.moss;
+  kMossLight = p.moss_light;
+  kMossDark = p.moss_dark;
+  kRed = p.red;
+  kRedDark = p.red_dark;
+}
+
+[[nodiscard]] inline double relative_luminance(Color color) noexcept {
+  const auto linear = [](int channel) {
+    const double srgb = static_cast<double>(channel) / 255.0;
+    return srgb <= 0.04045 ? srgb / 12.92
+                           : std::pow((srgb + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * linear(red(color)) + 0.7152 * linear(green(color)) +
+         0.0722 * linear(blue(color));
+}
+[[nodiscard]] inline double contrast_ratio(Color first, Color second) noexcept {
+  const double a = relative_luminance(first), b = relative_luminance(second);
+  return (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+}
 
 // --- tiny deterministic hash (backdrops, stone speckle) -----------------------------
 
@@ -596,7 +660,11 @@ inline void draw_hotbar_slot(float x, float y, float size,
 
 // --- bars --------------------------------------------------------------------------------
 
-[[nodiscard]] constexpr Color durability_color(float fraction) noexcept {
+[[nodiscard]] inline Color durability_color(
+    float fraction, ColorPalette choice = active_palette) noexcept {
+  if (choice == ColorPalette::colorblind_safe) {
+    return fraction > 0.5f ? kMoss : fraction > 0.25f ? kGold : kRed;
+  }
   return fraction > 0.5f    ? rgb(98, 198, 78)
          : fraction > 0.25f ? rgb(232, 192, 58)
                             : rgb(210, 66, 56);

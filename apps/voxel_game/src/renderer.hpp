@@ -33,6 +33,7 @@
 #include "perf.hpp"
 #include "player.hpp"
 #include "texture_atlas.hpp"
+#include "ui_theme.hpp"
 #include "world.hpp"
 
 namespace voxel {
@@ -46,8 +47,9 @@ namespace voxel {
 // draw it after the world using the GAME-space voxel cell from the DDA.
 [[nodiscard]] ws::core::Result<ws::ui::r3d::Mesh> create_target_outline();
 [[nodiscard]] ws::core::Status destroy_target_outline(ws::ui::r3d::Mesh mesh);
-void draw_target_outline(ws::ui::r3d::Mesh mesh,
-                         const World::RayHit& target);
+void draw_target_outline(
+    ws::ui::r3d::Mesh mesh, const World::RayHit& target,
+    ColorPalette palette = ui_theme::active_palette);
 
 // Sets the r3d scene for the frame: the camera from the player's pose
 // (mirrored), the scene light. Call inside on_update, before the
@@ -82,7 +84,9 @@ void draw_crack_overlay(
     const std::array<ws::ui::r2d::Texture, crack_atlas::kStageCount>&
         textures,
     const ws::gameplay::MiningSession& mining,
-    const World::RayHit& target);
+    const World::RayHit& target,
+    ColorPalette palette = ui_theme::active_palette,
+    bool reduced_motion = false);
 
 class VoxelRenderer {
  public:

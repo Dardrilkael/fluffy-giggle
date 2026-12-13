@@ -21,6 +21,8 @@
 #include "texture_atlas.hpp"
 #include "world.hpp"
 
+namespace voxel::captions { class Queue; }
+
 namespace voxel::hud {
 
 // Everything one frame's HUD paints. The shell fills it; the HUD reads.
@@ -46,6 +48,8 @@ struct HudContext {
   float gpu_frame_ms = 0.0f;
   // Optional nonfatal persistence incident; the shell owns its visible clock.
   const std::string* recovery_notice = nullptr;
+  const captions::Queue* caption_queue = nullptr;
+  bool reduced_motion = false;
   bool debug_overlay_visible = false;
 };
 

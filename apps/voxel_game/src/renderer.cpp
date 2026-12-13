@@ -2,6 +2,7 @@
 
 #include "renderer.hpp"
 
+#include "accessibility.hpp"
 #include "frustum.hpp"
 #include "localized_font.hpp"
 #include "texture_atlas.hpp"
@@ -63,12 +64,14 @@ void draw_crack_overlay(
     const std::array<ws::ui::r2d::Texture, crack_atlas::kStageCount>&
         textures,
     const ws::gameplay::MiningSession& mining,
-    const World::RayHit& target) {
+    const World::RayHit& target, ColorPalette palette,
+    bool reduced_motion) {
   // Crack overlay: textured cube at the mining target, advancing
   // through the destroy stages as the session progresses. Hidden when
   // idle, when the mesh never materialized, or when a stage texture
   // fell back to white.
-  const int crack = mining.crack_stage(10);
+  const int crack = accessibility::presented_crack_stage(
+      mining.crack_stage(10), reduced_motion);
   if (crack < 0 || !target.hit || mesh.id == 0 ||
       textures[static_cast<std::size_t>(crack)].id == 0) {
     return;
@@ -79,6 +82,7 @@ void draw_crack_overlay(
   xform.translation[2] = -static_cast<float>(target.cell.z) - 0.5f;
   xform.scale = 1.004f;
   ws::ui::r3d::MeshMaterial material;
+  material.tint = ui_theme::palette_for(palette).crack_overlay;
   material.texture = textures[static_cast<std::size_t>(crack)];
   material.casts_shadow = false;
   material.receives_shadow = false;
@@ -150,14 +154,14 @@ ws::core::Status destroy_target_outline(ws::ui::r3d::Mesh mesh) {
 }
 
 void draw_target_outline(ws::ui::r3d::Mesh mesh,
-                         const World::RayHit& target) {
+                         const World::RayHit& target, ColorPalette palette) {
   if (!target.hit || mesh.id == 0) return;
   ws::ui::r3d::Transform3D transform{};
   transform.translation[0] = static_cast<float>(target.cell.x) + 0.5f;
   transform.translation[1] = -static_cast<float>(target.cell.y) - 0.5f;
   transform.translation[2] = -static_cast<float>(target.cell.z) - 0.5f;
   ws::ui::r3d::MeshMaterial material;
-  material.tint = ws::ui::r2d::rgba(255, 222, 118, 255);
+  material.tint = ui_theme::palette_for(palette).target_outline;
   material.casts_shadow = false;
   material.receives_shadow = false;
   ws::ui::r3d::draw_mesh(mesh, transform, material);

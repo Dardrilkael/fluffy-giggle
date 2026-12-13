@@ -41,7 +41,7 @@
     <string name="settings_mouse_sensitivity">Sensibilidade do mouse</string>
     <string name="settings_field_of_view">Campo de visão</string>
     <string name="settings_render_distance">Distância de renderização</string>
-    <string name="settings_slider_hint">Clique na barra para ajustar  |  Alterações aplicadas imediatamente</string>
+    <string name="settings_slider_hint">Clique ou use Esquerda/Direita  |  Tab foca  |  Enter seleciona</string>
     <string name="settings_degrees_format">%.0f graus</string>
     <string name="settings_blocks_format">%.0f blocos</string>
     <string name="settings_language">Idioma</string>
@@ -155,4 +155,22 @@
     <string name="hud_debug_timings_format">CPU %.2f ms    FÍSICA %.2f    MALHA %.2f    UPLOAD %.2f    DESENHO %.2f</string>
     <string name="hud_debug_percentiles_format">%s    CPU P50/P95/P99 %.1f / %.1f / %.1f ms</string>
     <string name="hud_debug_upload_format">UPLOAD %.1f KB    TAREFAS %u    DRAWS %u    TRIÂNGULOS %u</string>
+    <string name="settings_ui_scale">Escala da interface</string>
+    <string name="settings_color_palette">Paleta de cores</string>
+    <string name="settings_captions">Legendas de sons</string>
+    <string name="settings_reduced_motion">Movimento reduzido</string>
+    <string name="settings_toggle_mining">Alternar mineração</string>
+    <string name="settings_toggle_sprint">Alternar corrida</string>
+    <string name="palette_standard">Padrão</string>
+    <string name="palette_colorblind_safe">Segura para daltonismo</string>
+    <string name="common_on">ATIVADO</string>
+    <string name="common_off">DESATIVADO</string>
+    <string name="caption_break_ahead_format">[Bloco quebrado à frente, %.0f m]</string>
+    <string name="caption_break_behind_format">[Bloco quebrado atrás, %.0f m]</string>
+    <string name="caption_break_left_format">[Bloco quebrado à esquerda, %.0f m]</string>
+    <string name="caption_break_right_format">[Bloco quebrado à direita, %.0f m]</string>
+    <string name="caption_place_ahead_format">[Bloco colocado à frente, %.0f m]</string>
+    <string name="caption_place_behind_format">[Bloco colocado atrás, %.0f m]</string>
+    <string name="caption_place_left_format">[Bloco colocado à esquerda, %.0f m]</string>
+    <string name="caption_place_right_format">[Bloco colocado à direita, %.0f m]</string>
 </resources>

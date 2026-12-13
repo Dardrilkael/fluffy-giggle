@@ -145,6 +145,12 @@ struct SettingsValues {
   float fov_degrees = 70.0f;
   float render_distance = 260.0f;
   Language language = Language::english;
+  float ui_scale = 1.0f;
+  ColorPalette color_palette = ColorPalette::standard;
+  bool captions = false;
+  bool reduced_motion = false;
+  bool toggle_mining = false;
+  bool toggle_sprint = false;
 };
 
 // One click's resolved slider (index 0 = sensitivity, 1 = FOV,
@@ -153,14 +159,19 @@ struct SettingsClick {
   int index = -1;
   float value = 0.0f;
   bool cycle_language = false;
+  int control = -1;
+  int scroll_delta = 0;
+  bool activate = false;
 };
 [[nodiscard]] SettingsClick settings_click(float frame_width,
                                            float frame_height,
-                                           float mouse_x, float mouse_y);
+                                           float mouse_x, float mouse_y,
+                                           int scroll = 0);
 
 void draw_settings(const SettingsValues& values, float frame_width,
                    float frame_height, const r2d::Font& font,
-                   float mouse_x = -1.0f, float mouse_y = -1.0f);
+                   float mouse_x = -1.0f, float mouse_y = -1.0f,
+                   int scroll = 0, int focus = -1);
 
 // --- the inventory + crafting panels ----------------------------------------
 

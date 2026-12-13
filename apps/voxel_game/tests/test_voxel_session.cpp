@@ -12,12 +12,16 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
+#include "accessibility.hpp"
+#include "captions.hpp"
 #include "gameplay_session.hpp"
 #include "hud.hpp"
 #include "input_mapper.hpp"
 #include "menus.hpp"
+#include "ui_theme.hpp"
 #include "world.hpp"
 
 using voxel::Block;
@@ -774,4 +778,298 @@ TEST_CASE("session: state machine + session wiring is replay-safe") {
   CHECK(a.player().position().x == doctest::Approx(
                                        b.player().position().x)
                                        .epsilon(0.0001));
+}
+
+TEST_CASE("accessibility: UI scale has one camera and pointer transform") {
+  const auto view = voxel::accessibility::ui_view(1600.0f, 900.0f, 2.0f);
+  CHECK(view.scale == 2.0f);
+  CHECK(view.width == 800.0f);
+  CHECK(view.height == 450.0f);
+  CHECK(view.pointer_x(640.0f) == 320.0f);
+  CHECK(view.pointer_y(450.0f) == 225.0f);
+  const auto camera = view.camera();
+  CHECK(camera.x == 400.0f);
+  CHECK(camera.y == 225.0f);
+  CHECK(camera.zoom == 2.0f);
+
+  CHECK(voxel::accessibility::sanitize_ui_scale(0.0f) == 0.75f);
+  CHECK(voxel::accessibility::sanitize_ui_scale(20.0f) == 2.0f);
+  CHECK(voxel::accessibility::sanitize_ui_scale(
+            std::numeric_limits<float>::quiet_NaN()) == 1.0f);
+  CHECK(voxel::accessibility::sanitize_ui_scale(
+            std::numeric_limits<float>::infinity()) == 1.0f);
+}
+
+TEST_CASE("accessibility: reduced motion preserves mining semantics") {
+  using voxel::accessibility::presented_crack_stage;
+  CHECK(presented_crack_stage(7, true) == 0);
+  CHECK(presented_crack_stage(7, false) == 7);
+  CHECK(presented_crack_stage(-1, true) == -1);
+  CHECK(presented_crack_stage(0, true) == 0);
+}
+
+TEST_CASE("accessibility: compact settings keep rows clear of chrome") {
+  namespace menu = voxel::settings_menu;
+  for (const float height : {720.0f, 450.0f, 360.0f, 300.0f, 200.0f}) {
+    const auto panel = menu::panel(800.0f, height);
+    const int visible = menu::visible_count(height);
+    REQUIRE(visible >= 1);
+    for (int slot = 0; slot < visible; ++slot) {
+      const auto row = menu::control_bounds(800.0f, height, 9, 9 - slot);
+      CHECK(row.y + row.h <= panel.y + panel.h - 28.0f);
+      CHECK(row.x >= panel.x);
+      CHECK(row.x + row.w <= panel.x + panel.w);
+    }
+    const auto slider = menu::control_bounds(800.0f, height, 0, 0);
+    CHECK(slider.y - 44.0f >= panel.y + 50.0f);
+  }
+
+  menu::Navigation navigation{};
+  menu::move_focus(navigation, 4, 360.0f);
+  CHECK(navigation.focus == 4);
+  CHECK(menu::control_visible(360.0f, navigation.focus, navigation.scroll));
+  menu::move_focus(navigation, -5, 360.0f);
+  CHECK(navigation.focus == 9);
+  CHECK(menu::control_visible(360.0f, navigation.focus, navigation.scroll));
+  menu::move_focus(navigation, 1, 360.0f);
+  CHECK(navigation.focus == 0);
+  CHECK(navigation.scroll == 0);
+}
+
+TEST_CASE("accessibility: every settings control has bounded keyboard behavior") {
+  namespace menu = voxel::settings_menu;
+  voxel::Settings settings;
+  for (int i = 0; i < 100; ++i) {
+    menu::adjust(settings, menu::mouse_sensitivity, 1);
+    menu::adjust(settings, menu::field_of_view, 1);
+    menu::adjust(settings, menu::render_distance, 1);
+    menu::adjust(settings, menu::ui_scale, 1);
+  }
+  CHECK(settings.mouse_sensitivity == doctest::Approx(0.0060f));
+  CHECK(settings.fov_degrees == 110.0f);
+  CHECK(settings.render_distance == 256.0f);
+  CHECK(settings.ui_scale == 2.0f);
+  for (int i = 0; i < 100; ++i) {
+    menu::adjust(settings, menu::mouse_sensitivity, -1);
+    menu::adjust(settings, menu::field_of_view, -1);
+    menu::adjust(settings, menu::render_distance, -1);
+    menu::adjust(settings, menu::ui_scale, -1);
+  }
+  CHECK(settings.mouse_sensitivity == doctest::Approx(0.0005f));
+  CHECK(settings.fov_degrees == 60.0f);
+  CHECK(settings.render_distance == 32.0f);
+  CHECK(settings.ui_scale == 0.75f);
+
+  menu::adjust(settings, menu::language, 1);
+  CHECK(settings.language == voxel::Language::portuguese_brazil);
+  menu::adjust(settings, menu::language, -1);
+  CHECK(settings.language == voxel::Language::english);
+  menu::adjust(settings, menu::color_palette, 1);
+  CHECK(settings.color_palette == voxel::ColorPalette::colorblind_safe);
+  menu::adjust(settings, menu::captions, 1);
+  menu::adjust(settings, menu::reduced_motion, 1);
+  menu::adjust(settings, menu::toggle_mining, 1);
+  menu::adjust(settings, menu::toggle_sprint, 1);
+  CHECK(settings.captions);
+  CHECK(settings.reduced_motion);
+  CHECK(settings.toggle_mining);
+  CHECK(settings.toggle_sprint);
+}
+
+TEST_CASE("accessibility: settings clicks activate and scroll the visible window") {
+  namespace menu = voxel::settings_menu;
+  constexpr float width = 1280.0f, height = 720.0f;
+  const auto up = menu::scroll_up_control(width, height);
+  const auto down = menu::scroll_down_control(width, height);
+  auto click = voxel::menu_ui::settings_click(
+      width, height, up.x + 1.0f, up.y + 1.0f, 2);
+  CHECK(click.scroll_delta == -1);
+  click = voxel::menu_ui::settings_click(
+      width, height, down.x + 1.0f, down.y + 1.0f, 2);
+  CHECK(click.scroll_delta == 1);
+
+  const auto captions = menu::control_bounds(width, height, menu::captions, 6);
+  click = voxel::menu_ui::settings_click(
+      width, height, captions.x + 4.0f, captions.y + 4.0f, 6);
+  CHECK(click.control == menu::captions);
+  CHECK(click.activate);
+  CHECK_FALSE(click.cycle_language);
+  const auto hidden = menu::control_bounds(width, height, menu::language, 0);
+  click = voxel::menu_ui::settings_click(
+      width, height, hidden.x + 4.0f, hidden.y + 4.0f, 6);
+  // The old row's screen position now belongs to the visible scrolled row.
+  CHECK(click.control == menu::toggle_sprint);
+}
+
+TEST_CASE("mapper: toggle actions use edges and reset across modal boundaries") {
+  voxel::input::Mapper mapper;
+  voxel::Settings settings;
+  settings.toggle_mining = true;
+  settings.toggle_sprint = true;
+  ws::input::InputFrame raw{};
+  raw.mouse_pressed[0] = true;
+  raw.key_pressed[voxel::input::kKeyShiftL] = true;
+  auto intents = mapper.consume(raw, nullptr, settings, true);
+  CHECK(intents.mine_held);
+  CHECK(intents.move.sprint);
+
+  raw = {};
+  raw.mouse_down[0] = true;
+  raw.key_down[voxel::input::kKeyShiftL] = true;
+  intents = mapper.consume(raw, nullptr, settings, true);
+  CHECK(intents.mine_held);
+  CHECK(intents.move.sprint);
+  raw.mouse_pressed[0] = true;
+  raw.key_pressed[voxel::input::kKeyShiftL] = true;
+  intents = mapper.consume(raw, nullptr, settings, true);
+  CHECK_FALSE(intents.mine_held);
+  CHECK_FALSE(intents.move.sprint);
+
+  raw = {};
+  raw.mouse_pressed[0] = true;
+  raw.key_pressed[voxel::input::kKeyShiftL] = true;
+  CHECK(mapper.consume(raw, nullptr, settings, true).mine_held);
+  intents = mapper.consume({}, nullptr, settings, false);
+  CHECK_FALSE(intents.mine_held);
+  CHECK_FALSE(intents.move.sprint);
+  CHECK(intents.move.look_dx == 0.0f);
+  CHECK(intents.move.look_dy == 0.0f);
+  raw = {};
+  raw.mouse_down[0] = true;
+  raw.key_down[voxel::input::kKeyShiftL] = true;
+  intents = mapper.consume(raw, nullptr, settings, true);
+  CHECK_FALSE(intents.mine_held);
+  CHECK_FALSE(intents.move.sprint);
+
+  raw.mouse_pressed[0] = true;
+  raw.key_pressed[voxel::input::kKeyShiftL] = true;
+  CHECK(mapper.consume(raw, nullptr, settings, true).mine_held);
+  settings.toggle_mining = false;
+  settings.toggle_sprint = false;
+  raw = {};
+  intents = mapper.consume(raw, nullptr, settings, true);
+  CHECK_FALSE(intents.mine_held);
+  CHECK_FALSE(intents.move.sprint);
+}
+
+TEST_CASE("mapper: scripted movement cannot activate toggle edits") {
+  voxel::input::Mapper mapper;
+  voxel::Settings settings;
+  settings.toggle_mining = true;
+  settings.toggle_sprint = true;
+  voxel::Player::MoveInput scripted{};
+  ws::input::InputFrame raw{};
+  raw.mouse_pressed[0] = true;
+  raw.mouse_down[0] = true;
+  raw.key_pressed[voxel::input::kKeyShiftL] = true;
+  const auto intents = mapper.consume(raw, &scripted, settings, true);
+  CHECK_FALSE(intents.mine_held);
+  CHECK_FALSE(intents.move.sprint);
+  CHECK_FALSE(intents.place);
+}
+
+TEST_CASE("mapper: keyboard menu intents are explicit") {
+  voxel::input::Mapper mapper;
+  ws::input::InputFrame raw{};
+  raw.key_pressed[voxel::input::kKeyTab] = true;
+  raw.key_pressed[voxel::input::kKeyRight] = true;
+  raw.key_pressed[voxel::input::kKeyEnter] = true;
+  auto intents = mapper.consume(raw, nullptr, {}, false);
+  CHECK(intents.menu_focus_delta == 1);
+  CHECK(intents.menu_adjust == 1);
+  CHECK(intents.menu_activate);
+  raw = {};
+  raw.key_pressed[voxel::input::kKeyUp] = true;
+  raw.key_pressed[voxel::input::kKeyLeft] = true;
+  intents = mapper.consume(raw, nullptr, {}, false);
+  CHECK(intents.menu_focus_delta == -1);
+  CHECK(intents.menu_adjust == -1);
+}
+
+TEST_CASE("captions: positional semantics, coalescing and expiry") {
+  using voxel::captions::Direction;
+  voxel::captions::Queue queue;
+  const ws::math::Vec3 listener{};
+  const ws::math::Vec3 forward{0.0f, 0.0f, -1.0f};
+  const voxel::session::SoundEvent ahead{Session::kSoundBreak, 1.0f,
+                                         0.0f, 0.0f, -5.0f};
+  queue.push(ahead, listener, forward);
+  CHECK(queue.size() == 0);
+  queue.set_enabled(true);
+  queue.push(ahead, listener, forward);
+  REQUIRE(queue.size() == 1);
+  CHECK(queue[0].direction == Direction::ahead);
+  CHECK(queue[0].distance == doctest::Approx(5.0f));
+  queue.push({Session::kSoundBreak, 1.0f, 0.5f, 0.0f, -5.0f},
+             listener, forward);
+  CHECK(queue.size() == 1);
+  CHECK(queue[0].remaining_seconds == queue.kLifetimeSeconds);
+  queue.tick(3.0f);
+  CHECK(queue[0].remaining_seconds == doctest::Approx(1.0f));
+  queue.tick(1.0f);
+  CHECK(queue.size() == 0);
+
+  const struct {
+    float x, z;
+    Direction direction;
+    voxel::strings::Id format;
+  } directions[] = {
+      {0.0f, 5.0f, Direction::behind,
+       voxel::strings::Id::caption_place_behind_format},
+      {-5.0f, 0.0f, Direction::left,
+       voxel::strings::Id::caption_place_left_format},
+      {5.0f, 0.0f, Direction::right,
+       voxel::strings::Id::caption_place_right_format},
+  };
+  for (const auto& item : directions) {
+    queue.clear();
+    queue.push({Session::kSoundPlace, 1.0f, item.x, 0.0f, item.z},
+               listener, forward);
+    REQUIRE(queue.size() == 1);
+    CHECK(queue[0].direction == item.direction);
+    CHECK(voxel::captions::format_id(queue[0]) == item.format);
+  }
+  queue.push({999, 1.0f, 0.0f, 0.0f, -2.0f}, listener, forward);
+  CHECK(queue.size() == 1);
+  queue.set_enabled(false);
+  CHECK(queue.size() == 0);
+}
+
+TEST_CASE("captions: a full queue drops only the oldest row") {
+  voxel::captions::Queue queue;
+  queue.set_enabled(true);
+  const ws::math::Vec3 listener{};
+  const ws::math::Vec3 forward{0.0f, 0.0f, -1.0f};
+  queue.push({Session::kSoundBreak, 1.0f, 0.0f, 0.0f, -4.0f},
+             listener, forward);
+  queue.push({Session::kSoundPlace, 1.0f, 4.0f, 0.0f, 0.0f},
+             listener, forward);
+  queue.push({Session::kSoundBreak, 1.0f, 0.0f, 0.0f, 4.0f},
+             listener, forward);
+  queue.push({Session::kSoundBreak, 1.0f, -4.0f, 0.0f, 0.0f},
+             listener, forward);
+  REQUIRE(queue.size() == queue.kCapacity);
+  CHECK(queue[0].sound_id == Session::kSoundPlace);
+  CHECK(queue[0].direction == voxel::captions::Direction::right);
+  CHECK(queue[1].direction == voxel::captions::Direction::behind);
+  CHECK(queue[2].direction == voxel::captions::Direction::left);
+}
+
+TEST_CASE("accessibility: safe UI roles retain dark-panel contrast") {
+  namespace theme = voxel::ui_theme;
+  const auto previous = theme::active_palette;
+  theme::apply_palette(voxel::ColorPalette::colorblind_safe);
+  const auto palette = theme::palette_for(voxel::ColorPalette::colorblind_safe);
+  CHECK(theme::contrast_ratio(theme::kText, theme::kSlate900) >= 4.5);
+  CHECK(theme::contrast_ratio(palette.text_dim, theme::kSlate900) >= 4.5);
+  CHECK(theme::contrast_ratio(palette.text_muted, theme::kSlate900) >= 4.5);
+  CHECK(theme::contrast_ratio(palette.gold, theme::kSlate900) >= 4.5);
+  CHECK(theme::contrast_ratio(palette.moss_light, theme::kSlate900) >= 4.5);
+  CHECK(theme::contrast_ratio(palette.target_outline, theme::kSlate900) >= 4.5);
+  CHECK(theme::contrast_ratio(palette.crack_overlay, theme::kSlate900) >= 4.5);
+  CHECK(theme::kGold == palette.gold);
+  CHECK(theme::kMoss == palette.moss);
+  CHECK(theme::relative_luminance(palette.target_outline) !=
+        theme::relative_luminance(palette.crack_overlay));
+  theme::apply_palette(previous);
 }

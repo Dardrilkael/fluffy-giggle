@@ -195,6 +195,15 @@ path is relative to the directory from which `voxel_game` is launched.
 | RMB | place block |
 | esc | pause menu |
 
+Settings also supports **Tab/Down** and **Up** to move focus, **Left/Right**
+to adjust the focused option, and **Enter/Space** to activate a non-slider
+option. Its ten rows include UI scale (75–200%), a colorblind-safe palette,
+sound captions, reduced motion, and toggle alternatives for held mining and
+sprint. Captions describe break/place direction and distance without requiring
+an audio device. Reduced motion freezes decorative crack-stage animation but
+keeps the real mining clock and progress bar. Toggle latches clear whenever a
+modal takes input.
+
 ## Texture assets
 
 The atlas is generated from the game's own original texture set; do not
@@ -307,7 +316,10 @@ res/values*/strings.xml / src/localization.hpp
 src/localized_font.* / src/item_localization.hpp
                       lazy OS-font face/glyph preparation and item presentation.
 src/ui_theme.hpp      Slate & Moss drawing theme, pixel-art headings/icons,
-                      real-font fallback and UTF-8-safe width fitting.
+                      real-font fallback, UTF-8-safe fitting and accessible palettes.
+src/accessibility.hpp shared logical-UI camera/pointer transform and reduced-motion policy.
+src/captions.hpp     bounded positional sound-caption queue, independent of audio output.
+src/settings_menu.hpp constrained settings values, scrolling and keyboard focus semantics.
 src/main.cpp          the VoxelApp: title/pause menus, input mapping,
                       world generation/loading, block interaction, HUD and audio.
 src/terrain_world_io.* the app-owned RGBA v2 PNG writer and PNG-to-world importer.
@@ -437,6 +449,19 @@ production-plan task that changes ownership or behavior edits this list
   sentences. Native visual review of both languages and runtime switching is
   still open; headless tests prove resources, glyph coverage, persistence and
   layout bounds, not rendered pixels.
+- T8.6 adds 75–200% UI scaling with matching pointer transforms, a safe
+  blue/yellow/light-coral palette, localized positional break/place captions,
+  reduced decorative motion, toggle mining/sprint, and keyboard operation of
+  all ten settings rows. These values persist in session JSON; older saves use
+  their defaults and malformed new fields are rejected. Captions cover the
+  current break/place sound vocabulary, not future ambience, music or mobs.
+  Reduced motion currently covers crack-stage animation, not later weather or
+  particle systems. Gamepad navigation and rebinding remain T8.2, and native
+  screen-reader integration is not implemented. Fixed-size entry/inventory/
+  crafting panels can exceed very small logical frames at large scales; native
+  high-scale layout, readability, audible/caption and user acceptance remain
+  open. Headless contrast, geometry and scripted-input tests do not close those
+  gates.
 
 **Engineering**
 - The shell is decomposed (plan Phase 1): `main.cpp` composes the

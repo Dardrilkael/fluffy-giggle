@@ -28,6 +28,7 @@
 #include "hotbar.hpp"
 #include "inventory.hpp"  // kRecipes
 #include "player.hpp"
+#include "settings.hpp"
 #include "tool_defs.hpp"
 
 namespace voxel::input {
@@ -44,6 +45,12 @@ inline constexpr int kKeyE = 69;
 inline constexpr int kKeyC = 67;
 inline constexpr int kKeyP = 80;
 inline constexpr int kKeyEsc = 256;
+inline constexpr int kKeyEnter = 257;
+inline constexpr int kKeyTab = 258;
+inline constexpr int kKeyRight = 262;
+inline constexpr int kKeyLeft = 263;
+inline constexpr int kKeyDown = 264;
+inline constexpr int kKeyUp = 265;
 inline constexpr int kKeyF1 = 290;
 inline constexpr int kKeyF3 = kKeyF1 + 2;
 // F1/F2 select recipes 0/1, F3 is diagnostics only, and F4-F12 select
@@ -81,6 +88,10 @@ struct Intents {
   bool toggle_inventory = false;
   bool toggle_crafting = false;
   bool toggle_debug_overlay = false;
+  // Modal keyboard navigation. Gamepad bindings remain T8.2's input layer.
+  int menu_focus_delta = 0;
+  int menu_adjust = 0;
+  bool menu_activate = false;
 };
 
 class Mapper {
@@ -123,9 +134,16 @@ class Mapper {
   // The scripted benchmark overrides the movement half separately; the
   // shell passes bench's MoveInput in when running, null otherwise.
   [[nodiscard]] Intents consume(const ws::input::InputFrame& input,
-                                const Player::MoveInput* scripted_move) {
+                                const Player::MoveInput* scripted_move,
+                                const Settings& settings = {},
+                                bool gameplay_input = true) {
     Intents out{};
-    if (scripted_move != nullptr) {
+    if (!gameplay_input || !settings.toggle_mining) mine_latched_ = false;
+    if (!gameplay_input || !settings.toggle_sprint) sprint_latched_ = false;
+    if (!gameplay_input) {
+      look_dx_ = 0.0f;
+      look_dy_ = 0.0f;
+    } else if (scripted_move != nullptr) {
       out.move = *scripted_move;
     } else {
       out.move.forward = input.key_down[kKeyW];
@@ -133,17 +151,27 @@ class Mapper {
       out.move.left = input.key_down[kKeyA];
       out.move.right = input.key_down[kKeyD];
       out.move.jump = input.key_pressed[kKeySpace];
-      out.move.sprint = input.key_down[kKeyShiftL];
+      if (settings.toggle_sprint && input.key_pressed[kKeyShiftL]) {
+        sprint_latched_ = !sprint_latched_;
+      }
+      out.move.sprint = settings.toggle_sprint
+                            ? sprint_latched_ : input.key_down[kKeyShiftL];
       out.move.look_dx = look_dx_;
       out.move.look_dy = look_dy_;
       look_dx_ = 0.0f;
       look_dy_ = 0.0f;
     }
     // The benchmark drives the same input path but not the buttons:
-    // a scripted frame never mines or places through the mouse.
+    // a scripted frame never mines or places through the mouse. Toggle
+    // latches use press edges and are reset whenever a modal owns input.
     const bool scripted = scripted_move != nullptr;
-    out.mine_held = !scripted && input.mouse_down[0];
-    out.place = !scripted && input.mouse_pressed[1];
+    if (gameplay_input && !scripted && settings.toggle_mining &&
+        input.mouse_pressed[0]) {
+      mine_latched_ = !mine_latched_;
+    }
+    out.mine_held = gameplay_input && !scripted &&
+        (settings.toggle_mining ? mine_latched_ : input.mouse_down[0]);
+    out.place = gameplay_input && !scripted && input.mouse_pressed[1];
     for (int i = 0; i < voxel::hotbar::kSlots; ++i) {
       if (input.key_pressed[kKey1 + i]) out.hotbar_select = i;
     }
@@ -161,6 +189,14 @@ class Mapper {
     out.toggle_inventory = input.key_pressed[kKeyE];
     out.toggle_crafting = input.key_pressed[kKeyC];
     out.toggle_debug_overlay = input.key_pressed[kKeyF3];
+    out.menu_focus_delta = input.key_pressed[kKeyTab] ||
+                           input.key_pressed[kKeyDown]
+                               ? 1
+                               : (input.key_pressed[kKeyUp] ? -1 : 0);
+    out.menu_adjust = input.key_pressed[kKeyRight]
+                          ? 1 : (input.key_pressed[kKeyLeft] ? -1 : 0);
+    out.menu_activate = input.key_pressed[kKeyEnter] ||
+                        input.key_pressed[kKeySpace];
     return out;
   }
 
@@ -186,6 +222,8 @@ class Mapper {
   float mouse_y_ = 0.0f;
   bool have_last_mouse_ = false;
   bool clicked_ = false;
+  bool mine_latched_ = false;
+  bool sprint_latched_ = false;
 };
 
 }  // namespace voxel::input

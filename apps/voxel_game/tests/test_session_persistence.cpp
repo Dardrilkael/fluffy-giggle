@@ -43,7 +43,9 @@ constexpr WorldIdentity kIdentity{42, 2, 1};
   snapshot.inventory[26] = ItemStack{Item::coal, 63, 0};
   snapshot.hotbar_slot = 8;
   snapshot.settings = {0.00375f, 93.0f, 192.0f,
-                       voxel::Language::portuguese_brazil};
+                       voxel::Language::portuguese_brazil,
+                       1.75f, voxel::ColorPalette::colorblind_safe,
+                       true, true, true, true};
   return snapshot;
 }
 
@@ -96,6 +98,12 @@ TEST_CASE("session: every version-2 field round trips exactly") {
   CHECK(same_bits(actual->settings.render_distance,
                   expected.settings.render_distance));
   CHECK(actual->settings.language == voxel::Language::portuguese_brazil);
+  CHECK(same_bits(actual->settings.ui_scale, expected.settings.ui_scale));
+  CHECK(actual->settings.color_palette == voxel::ColorPalette::colorblind_safe);
+  CHECK(actual->settings.captions);
+  CHECK(actual->settings.reduced_motion);
+  CHECK(actual->settings.toggle_mining);
+  CHECK(actual->settings.toggle_sprint);
   const auto document = parse(*bytes);
   CHECK(*document.as_object()->find("settings")->as_object()->find(
             "language")->as_text() == "pt_BR");
@@ -261,6 +269,47 @@ TEST_CASE("session: absent language keeps English and unsupported values fail") 
   }
 }
 
+TEST_CASE("session: accessibility fields are optional, strict and bounded") {
+  const auto bytes = encode_session(complete_snapshot());
+  REQUIRE(bytes.has_value());
+  auto document = parse(*bytes);
+  auto* settings = document.as_object()->find("settings")->as_object();
+  for (const char* key : {"ui_scale", "color_palette", "captions",
+                          "reduced_motion", "toggle_mining", "toggle_sprint"}) {
+    settings->erase(key);
+  }
+  const auto legacy = decode_session(json::write(std::move(document)), kIdentity);
+  REQUIRE(legacy.has_value());
+  CHECK(legacy->settings.ui_scale == 1.0f);
+  CHECK(legacy->settings.color_palette == voxel::ColorPalette::standard);
+  CHECK_FALSE(legacy->settings.captions);
+  CHECK_FALSE(legacy->settings.reduced_motion);
+  CHECK_FALSE(legacy->settings.toggle_mining);
+  CHECK_FALSE(legacy->settings.toggle_sprint);
+
+  for (const char* key : {"captions", "reduced_motion", "toggle_mining",
+                          "toggle_sprint"}) {
+    document = parse(*bytes);
+    document.as_object()->find("settings")->as_object()->set(
+        key, json::Value::integer(1));
+    CHECK_FALSE(decode_session(json::write(std::move(document)), kIdentity));
+  }
+  for (const json::Value& invalid : {json::Value::real(0.5),
+                                     json::Value::real(2.25),
+                                     json::Value::text("large")}) {
+    document = parse(*bytes);
+    document.as_object()->find("settings")->as_object()->set("ui_scale", invalid);
+    CHECK_FALSE(decode_session(json::write(std::move(document)), kIdentity));
+  }
+  for (const json::Value& invalid : {json::Value::text("high_contrast"),
+                                     json::Value::integer(1)}) {
+    document = parse(*bytes);
+    document.as_object()->find("settings")->as_object()->set(
+        "color_palette", invalid);
+    CHECK_FALSE(decode_session(json::write(std::move(document)), kIdentity));
+  }
+}
+
 TEST_CASE("session: unsafe poses fall back without discarding other progress") {
   const auto bytes = encode_session(complete_snapshot());
   REQUIRE(bytes.has_value());
@@ -298,6 +347,12 @@ TEST_CASE("session: invalid live values never serialize as JSON null") {
   CHECK_FALSE(encode_session(snapshot));
   snapshot = complete_snapshot();
   snapshot.settings.fov_degrees = std::numeric_limits<float>::infinity();
+  CHECK_FALSE(encode_session(snapshot));
+  snapshot = complete_snapshot();
+  snapshot.settings.ui_scale = std::numeric_limits<float>::quiet_NaN();
+  CHECK_FALSE(encode_session(snapshot));
+  snapshot = complete_snapshot();
+  snapshot.settings.color_palette = static_cast<voxel::ColorPalette>(99);
   CHECK_FALSE(encode_session(snapshot));
   snapshot = complete_snapshot();
   snapshot.inventory[1].wear = std::numeric_limits<std::uint16_t>::max();
