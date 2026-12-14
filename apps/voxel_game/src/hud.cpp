@@ -66,6 +66,26 @@ void draw_crafted_icon(Item item, float x, float y, float size) {
     handle(8, 5, 14);
     return;
   }
+  if (item == Item::coal) {
+    const Color mid = theme::rgb(56, 58, 70);
+    const Color dark = theme::rgb(30, 31, 38);
+    const Color hi = theme::rgb(112, 116, 134);
+    px(5.0f, 3.0f, 7.0f, 1.0f, theme::kInk);
+    px(3.0f, 4.0f, 10.0f, 1.0f, theme::kInk);
+    px(2.0f, 5.0f, 12.0f, 6.0f, theme::kInk);
+    px(3.0f, 11.0f, 10.0f, 1.0f, theme::kInk);
+    px(5.0f, 12.0f, 7.0f, 1.0f, theme::kInk);
+    px(4.0f, 4.0f, 8.0f, 1.0f, mid);
+    px(3.0f, 5.0f, 10.0f, 5.0f, mid);
+    px(3.0f, 10.0f, 10.0f, 1.0f, dark);
+    px(4.0f, 11.0f, 8.0f, 1.0f, dark);
+    px(4.0f, 5.0f, 3.0f, 1.0f, hi);
+    px(4.0f, 6.0f, 1.0f, 2.0f, hi);
+    px(9.0f, 5.0f, 2.0f, 1.0f, hi);
+    px(8.0f, 7.0f, 3.0f, 2.0f, dark);
+    px(5.0f, 9.0f, 2.0f, 1.0f, dark);
+    return;
+  }
   if (item == Item::iron_ingot) {
     const Color base = theme::rgb(206, 211, 223);
     const Color light = theme::rgb(244, 247, 252);
@@ -121,17 +141,39 @@ void draw_crafted_icon(Item item, float x, float y, float size) {
   px(3.0f, 3.0f, 10.0f, 10.0f, items::tint(item));
 }
 
-void draw_stack_count(const r2d::Font& font, float sx, float sy, float size,
-                      unsigned count) {
-  char amount[12]{};
-  std::snprintf(amount, sizeof(amount), "%u", count);
-  const float w = font.measure_text(amount);
-  theme::draw_label(font, sx + size - 3.0f - w,
-                    sy + size - font.line_height() + 1.0f, amount,
-                    theme::kCream);
+// The held-item name tag appears when the selection or the held item changes,
+// holds for a moment, then fades - like the classic block-game hotbar.
+struct HeldTagState {
+  int slot = -1;
+  int item = -1;
+  double since = 0.0;
+};
+
+HeldTagState& held_tag_state() {
+  static HeldTagState state;
+  return state;
 }
 
+constexpr double kTagHoldSeconds = 2.6;
+constexpr double kTagFadeSeconds = 0.8;
+
 }  // namespace
+
+bool block_icon_tiles(Item item, int& top_tile, int& side_tile) noexcept {
+  Block block{};
+  if (items::to_block(item, block)) {
+    // placeable items map through the same (block, face) table the mesher reads
+  } else if (item == Item::iron_ore) {
+    block = Block::iron_ore;
+  } else {
+    return false;
+  }
+  const auto row = static_cast<std::size_t>(block);
+  top_tile = atlas::kTileFor[row][0];
+  side_tile = atlas::kTileFor[row][2];
+  return top_tile >= 0 && top_tile < atlas::kTileCount && side_tile >= 0 &&
+         side_tile < atlas::kTileCount;
+}
 
 const char* display_name(Item item) noexcept {
   return text::item_name(item);
@@ -142,17 +184,16 @@ void draw_item_icon(Item item, float x, float y, float size,
                     const std::array<r2d::Texture, atlas::kTileCount>&
                         tiles) {
   (void)font;
-  const int tile = items::icon_tile(item);
-  if (tile >= 0 && tile < atlas::kTileCount) {
-    r2d::draw_quad(x, y, size, size, r2d::rgba(255, 255, 255),
-                   tiles[static_cast<std::size_t>(tile)]);
-    // A light top-left edge and a dark bottom-right edge turn the flat
-    // texture into a little cube face.
-    const float e = std::max(1.0f, std::floor(size / 16.0f));
-    theme::rect(x, y, size, e, theme::rgb(255, 255, 255, 56));
-    theme::rect(x, y, e, size, theme::rgb(255, 255, 255, 36));
-    theme::rect(x, y + size - e, size, e, theme::rgb(0, 0, 0, 84));
-    theme::rect(x + size - e, y, e, size, theme::rgb(0, 0, 0, 60));
+  int top = -1;
+  int side = -1;
+  if (block_icon_tiles(item, top, side)) {
+    // A soft contact shadow grounds the cube in its slot.
+    theme::rect(x + size * 0.2f, y + size * 0.93f, size * 0.6f,
+                std::max(1.0f, std::floor(size / 16.0f)),
+                theme::rgb(0, 0, 0, 70));
+    theme::draw_iso_cube(x, y, size, tiles[static_cast<std::size_t>(top)],
+                         tiles[static_cast<std::size_t>(side)],
+                         tiles[static_cast<std::size_t>(side)]);
   } else {
     draw_crafted_icon(item, x, y, size);
   }
@@ -184,8 +225,16 @@ void draw(const HudContext& context, const r2d::Font& font,
       theme::rect(a.x - 1.0f, a.y - 1.0f, a.w + 2.0f, a.h + 2.0f,
                   theme::rgb(0, 0, 0, 150));
     }
+    // The arms warm toward gold as the block gives way.
+    const float warm = (mining.active() && mining.progress() > 0.0f)
+                           ? (context.reduced_motion
+                                  ? 1.0f
+                                  : std::min(1.0f, mining.progress()))
+                           : 0.0f;
+    const Color arm_color =
+        theme::mix(theme::rgb(255, 255, 255, 236), theme::kGold, warm);
     for (const Arm& a : arms) {
-      theme::rect(a.x, a.y, a.w, a.h, theme::rgb(255, 255, 255, 236));
+      theme::rect(a.x, a.y, a.w, a.h, arm_color);
     }
   }
 
@@ -230,6 +279,10 @@ void draw(const HudContext& context, const r2d::Font& font,
               theme::with_alpha(theme::kStoneLight, 120));
   theme::rect(plate_x + 2.0f, plate_y + plate_h - 2.0f, plate_w - 4.0f, 1.0f,
               theme::rgb(0, 0, 0, 130));
+  theme::rect(plate_x + 1.0f, plate_y + 3.0f, 1.0f, plate_h - 6.0f,
+              theme::with_alpha(theme::kStoneLight, 60));
+  theme::rect(plate_x + plate_w - 2.0f, plate_y + 3.0f, 1.0f, plate_h - 6.0f,
+              theme::rgb(0, 0, 0, 90));
 
   // Unselected slots first, the selected one last so its frame and glow
   // sit on top of its neighbours.
@@ -244,6 +297,11 @@ void draw(const HudContext& context, const r2d::Font& font,
       const auto& stack = inventory.slot(static_cast<std::size_t>(i));
 
       theme::draw_hotbar_slot(sx, sy, size, selected);
+      {
+        char number[2] = {static_cast<char>('1' + i), '\0'};
+        theme::draw_label(font, sx + 4.0f, sy + 2.0f, number,
+                          selected ? theme::kCream : theme::kTextMuted);
+      }
       if (stack.empty() || context.tiles == nullptr) continue;
       draw_item_icon(stack.item, sx + 9.0f, sy + 8.0f, 32.0f, font,
                      *context.tiles);
@@ -258,7 +316,7 @@ void draw(const HudContext& context, const r2d::Font& font,
                                theme::durability_color(fraction));
         }
       } else if (stack.count > 1) {
-        draw_stack_count(font, sx, sy, size, stack.count);
+        theme::draw_stack_count(font, sx, sy, size, stack.count);
       }
     }
   }
@@ -266,7 +324,21 @@ void draw(const HudContext& context, const r2d::Font& font,
   // Held-item name tag above the hotbar; tools add a durability line.
   const auto& held =
       inventory.slot(static_cast<std::size_t>(context.hotbar));
-  if (!held.empty()) {
+  const double now = theme::animation_seconds();
+  HeldTagState& tag_state = held_tag_state();
+  const int held_key = held.empty() ? -1 : static_cast<int>(held.item);
+  if (tag_state.slot != context.hotbar || tag_state.item != held_key) {
+    tag_state = {context.hotbar, held_key, now};
+  }
+  const double tag_age = now - tag_state.since;
+  const float tag_alpha =
+      context.reduced_motion || tag_age < kTagHoldSeconds
+          ? 1.0f
+          : static_cast<float>(std::max(
+                0.0, 1.0 - (tag_age - kTagHoldSeconds) / kTagFadeSeconds));
+  if (!held.empty() && tag_alpha > 0.0f) {
+    r2d::push_tint(theme::rgb(255, 255, 255,
+                              static_cast<int>(tag_alpha * 255.0f + 0.5f)));
     const char* name = display_name(held.item);
     char detail[48]{};
     bool has_detail = false;
@@ -303,6 +375,7 @@ void draw(const HudContext& context, const r2d::Font& font,
                                  detail,
                                  theme::durability_color(detail_fraction));
     }
+    r2d::pop_tint();
   }
 
   // F3 diagnostics. Each line is drawn on its own: draw_text has no line

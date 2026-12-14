@@ -1073,3 +1073,103 @@ TEST_CASE("accessibility: safe UI roles retain dark-panel contrast") {
         theme::relative_luminance(palette.crack_overlay));
   theme::apply_palette(previous);
 }
+
+TEST_CASE("hud: block items draw as isometric cubes from the mesher's tiles") {
+  namespace atlas = voxel::atlas;
+  int top = -1;
+  int side = -1;
+
+  REQUIRE(voxel::hud::block_icon_tiles(Item::grass, top, side));
+  CHECK(top == atlas::kTileFor[static_cast<int>(Block::grass)][0]);
+  CHECK(side == atlas::kTileFor[static_cast<int>(Block::grass)][2]);
+  CHECK(top != side);  // green top, dirt-edged side
+
+  REQUIRE(voxel::hud::block_icon_tiles(Item::wood, top, side));
+  CHECK(top != side);  // log rings vs bark
+
+  // Iron ore is not placeable but still has a block look.
+  REQUIRE(voxel::hud::block_icon_tiles(Item::iron_ore, top, side));
+  CHECK(top == atlas::kTileFor[static_cast<int>(Block::iron_ore)][0]);
+
+  // Crafted materials and tools keep their hand-built pixel art.
+  CHECK_FALSE(voxel::hud::block_icon_tiles(Item::sticks, top, side));
+  CHECK_FALSE(voxel::hud::block_icon_tiles(Item::coal, top, side));
+  CHECK_FALSE(voxel::hud::block_icon_tiles(Item::iron_ingot, top, side));
+  CHECK_FALSE(voxel::hud::block_icon_tiles(Item::stone_pickaxe, top, side));
+
+  // Whatever answers true must name real atlas tiles.
+  for (std::size_t i = 0; i < voxel::kItemCount; ++i) {
+    if (voxel::hud::block_icon_tiles(static_cast<Item>(i), top, side)) {
+      CHECK(top >= 0);
+      CHECK(top < atlas::kTileCount);
+      CHECK(side >= 0);
+      CHECK(side < atlas::kTileCount);
+    }
+  }
+}
+
+TEST_CASE("ui_theme: fade scales alpha only and clamps") {
+  namespace theme = voxel::ui_theme;
+  const theme::Color c = theme::rgb(200, 100, 50, 200);
+  const theme::Color half = theme::fade(c, 0.5f);
+  CHECK(theme::red(half) == 200);
+  CHECK(theme::green(half) == 100);
+  CHECK(theme::blue(half) == 50);
+  CHECK(theme::alpha(half) == 100);
+  CHECK(theme::alpha(theme::fade(c, -1.0f)) == 0);
+  CHECK(theme::alpha(theme::fade(c, 4.0f)) == 200);
+}
+
+TEST_CASE("ui_theme: reduced motion freezes decorative animation") {
+  namespace theme = voxel::ui_theme;
+  const bool previous = theme::reduced_motion_enabled;
+  theme::apply_reduced_motion(false);
+  const double a = theme::animation_seconds();
+  const double b = theme::animation_seconds();
+  CHECK(a >= 0.0);
+  CHECK(b >= a);
+  for (const float hz : {0.2f, 1.0f, 2.0f, 17.0f}) {
+    const float p = theme::pulse(hz);
+    CHECK(p >= 0.0f);
+    CHECK(p <= 1.0f);
+  }
+  CHECK(theme::pulse_at(0.0, 1.0f) == doctest::Approx(0.0f));
+  CHECK(theme::pulse_at(0.5, 1.0f) == doctest::Approx(1.0f));
+  theme::apply_reduced_motion(true);
+  CHECK(theme::animation_seconds() == 0.0);
+  CHECK(theme::pulse(2.0f) == 0.0f);
+  theme::apply_reduced_motion(previous);
+}
+
+TEST_CASE("ui_theme: isometric cube geometry is symmetric and inside its box") {
+  namespace theme = voxel::ui_theme;
+  const float x = 10.0f;
+  const float y = 20.0f;
+  const float size = 48.0f;
+  const theme::IsoCube cube = theme::iso_cube_geometry(x, y, size);
+  const float* faces[3] = {&cube.top[0][0], &cube.left[0][0],
+                           &cube.right[0][0]};
+  for (const float* face : faces) {
+    for (int corner = 0; corner < 4; ++corner) {
+      CHECK(face[corner * 2] >= x);
+      CHECK(face[corner * 2] <= x + size);
+      CHECK(face[corner * 2 + 1] >= y);
+      CHECK(face[corner * 2 + 1] <= y + size);
+    }
+  }
+  // The three faces meet at one centre vertex on the vertical axis.
+  const float cx = x + size * 0.5f;
+  CHECK(cube.top[2][0] == doctest::Approx(cx));
+  CHECK(cube.left[1][0] == doctest::Approx(cx));
+  CHECK(cube.right[0][0] == doctest::Approx(cx));
+  CHECK(cube.top[2][1] == doctest::Approx(cube.left[1][1]));
+  CHECK(cube.top[2][1] == doctest::Approx(cube.right[0][1]));
+  // The apex and the bottom vertex sit on the same axis.
+  CHECK(cube.top[0][0] == doctest::Approx(cx));
+  CHECK(cube.left[2][0] == doctest::Approx(cx));
+  CHECK(cube.top[0][1] < cube.top[2][1]);
+  CHECK(cube.left[2][1] > cube.top[2][1]);
+  // Left/right silhouettes mirror each other around the axis.
+  CHECK(cx - cube.left[0][0] == doctest::Approx(cube.right[1][0] - cx));
+  CHECK(cx - cube.left[3][0] == doctest::Approx(cube.right[2][0] - cx));
+}

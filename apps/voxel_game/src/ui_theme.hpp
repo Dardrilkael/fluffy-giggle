@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -71,6 +72,39 @@ enum class ButtonTone { primary, secondary, quiet, danger };
   };
   return rgb(lerp(red(a), red(b)), lerp(green(a), green(b)),
              lerp(blue(a), blue(b)), lerp(alpha(a), alpha(b)));
+}
+
+// Scales the alpha channel by `k` (0..1); colour channels untouched.
+[[nodiscard]] constexpr Color fade(Color c, float k) noexcept {
+  const float f = k < 0.0f ? 0.0f : (k > 1.0f ? 1.0f : k);
+  return rgb(red(c), green(c), blue(c),
+             static_cast<int>(static_cast<float>(alpha(c)) * f + 0.5f));
+}
+
+// --- animation clock -------------------------------------------------------------
+// Decorative menu polish only. The app owns this owner-thread-only setting,
+// just like the palette; reduced motion pins every consumer to one static pose.
+inline bool reduced_motion_enabled = false;
+inline void apply_reduced_motion(bool reduced) noexcept {
+  reduced_motion_enabled = reduced;
+}
+
+[[nodiscard]] inline double animation_seconds() noexcept {
+  if (reduced_motion_enabled) return 0.0;
+  static const auto start = std::chrono::steady_clock::now();
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                       start)
+      .count();
+}
+
+[[nodiscard]] inline float pulse_at(double seconds, float hz) noexcept {
+  const double phase = seconds * static_cast<double>(hz) * 6.283185307179586;
+  return static_cast<float>(0.5 - 0.5 * std::cos(phase));
+}
+
+// A smooth 0 -> 1 -> 0 oscillation at `hz` cycles per second.
+[[nodiscard]] inline float pulse(float hz) noexcept {
+  return reduced_motion_enabled ? 0.0f : pulse_at(animation_seconds(), hz);
 }
 
 // --- palette ---------------------------------------------------------------------
@@ -391,6 +425,11 @@ inline void draw_logo(float center_x, float y, float cell,
   const float total = block_text_width(text, cell);
   const float x0 = std::floor(center_x - total * 0.5f);
   const float depth = std::max(2.0f, std::floor(cell * 0.45f));
+  // A diagonal glint sweeps across the lit faces, then rests for a beat.
+  const float span_cols = static_cast<float>(std::strlen(text) * 6 + 7);
+  const float sweep = static_cast<float>(
+                          std::fmod(animation_seconds() * 0.5, 2.6)) -
+                      0.3f;
   for (int pass = 0; pass < 3; ++pass) {
     int letter = 0;
     for (const char* p = text; *p != '\0'; ++p, ++letter) {
@@ -433,6 +472,15 @@ inline void draw_logo(float center_x, float y, float cell,
                                static_cast<std::uint32_t>(cell - 9.0f));
               rect(sx, sy, 3.0f, 3.0f, shade(face, (h & 8u) ? 16 : -22));
             }
+            const float diag = (static_cast<float>(letter * 6 + col) +
+                                static_cast<float>(row) * 0.9f) /
+                               (span_cols + 6.3f);
+            const float d = std::fabs(diag - sweep);
+            if (d < 0.07f) {
+              rect(px + 1.0f, py + 1.0f, cell - 2.0f, cell - 2.0f,
+                   rgb(255, 255, 255,
+                       static_cast<int>((1.0f - d / 0.07f) * 96.0f)));
+            }
           }
         }
       }
@@ -464,6 +512,33 @@ inline void draw_frame(float x, float y, float w, float h) noexcept {
   vgradient(x + 6.0f, y + 6.0f, w - 12.0f, h - 12.0f, kSlate700, kSlate800,
             6.0f);
   rect(x + 6.0f, y + 6.0f, w - 12.0f, 1.0f, rgb(255, 255, 255, 24));
+
+  // Chiselled stone: a deterministic speckle along the four rim edges.
+  for (float sx = x + 8.0f; sx < x + w - 10.0f; sx += 11.0f) {
+    const std::uint32_t hh = hash2(static_cast<int>(sx), static_cast<int>(y));
+    if ((hh & 3u) == 0u) continue;
+    const float jx = sx + static_cast<float>(hh % 5u);
+    const Color top_speck =
+        (hh & 8u) != 0u ? rgb(0, 0, 0, 44) : rgb(255, 255, 255, 40);
+    rect(jx, y + 2.0f, 2.0f, 2.0f, top_speck);
+    rect(jx, y + h - 4.0f, 2.0f, 2.0f,
+         (hh & 16u) != 0u ? rgb(0, 0, 0, 52) : rgb(255, 255, 255, 26));
+  }
+  for (float sy = y + 8.0f; sy < y + h - 10.0f; sy += 11.0f) {
+    const std::uint32_t hh = hash2(static_cast<int>(x), static_cast<int>(sy));
+    if ((hh & 3u) == 0u) continue;
+    const float jy = sy + static_cast<float>(hh % 5u);
+    rect(x + 2.0f, jy, 2.0f, 2.0f,
+         (hh & 8u) != 0u ? rgb(0, 0, 0, 44) : rgb(255, 255, 255, 40));
+    rect(x + w - 4.0f, jy, 2.0f, 2.0f,
+         (hh & 16u) != 0u ? rgb(0, 0, 0, 52) : rgb(255, 255, 255, 26));
+  }
+  // Gold corner brackets at the bottom corners (the header hides the top).
+  const Color bracket = with_alpha(kGold, 84);
+  rect(x + 9.0f, y + h - 10.0f, 9.0f, 1.0f, bracket);
+  rect(x + 9.0f, y + h - 18.0f, 1.0f, 9.0f, bracket);
+  rect(x + w - 18.0f, y + h - 10.0f, 9.0f, 1.0f, bracket);
+  rect(x + w - 10.0f, y + h - 18.0f, 1.0f, 9.0f, bracket);
 }
 
 // A recessed content well (lists, cards, text fields).
@@ -487,7 +562,9 @@ inline void draw_panel_header(const Font& font, float x, float y, float w,
   constexpr float hh = 44.0f;
   vgradient(hx, hy, hw, hh, kSlate600, kSlate700, 4.0f);
   rect(hx, hy + hh - 2.0f, hw, 1.0f, kInk);
-  rect(hx, hy + hh - 1.0f, hw, 1.0f, rgb(255, 255, 255, 30));
+  rect(hx, hy + hh - 1.0f, hw, 1.0f, with_alpha(kGoldDeep, 150));
+  rect(hx, hy, 4.0f, hh - 2.0f, kGoldDeep);
+  rect(hx, hy, 2.0f, hh - 2.0f, kGold);
   const float available = std::max(0.0f, w - 44.0f);
   if (block_text_supports(title)) {
     float scale = 3.0f;
@@ -595,14 +672,24 @@ inline void draw_button(const Font& font, float x, float y, float w, float h,
   const ButtonPalette p = button_palette(tone, lit, disabled);
   const float lip = disabled ? 2.0f : 4.0f;
   rect(x, y + 3.0f, w, h, rgb(0, 0, 0, 80));
-  if (lit) notched(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 1.0f,
-                   with_alpha(kCream, 200));
+  if (lit) {
+    notched(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 1.0f,
+            with_alpha(kCream,
+                       150 + static_cast<int>(70.0f * pulse(1.4f))));
+  }
   notched(x, y, w, h, 1.0f, kInk);
   vgradient(x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f - lip, shade(p.fill, 8),
             p.fill, 3.0f);
   rect(x + 1.0f, y + 1.0f, w - 2.0f, 2.0f, p.light);
   rect(x + 1.0f, y + 1.0f, 2.0f, h - 2.0f - lip, p.light);
   rect(x + 1.0f, y + h - 1.0f - lip, w - 2.0f, lip, p.dark);
+  if (!disabled) {  // a soft gloss across the upper half of the face
+    rect(x + 3.0f, y + 3.0f, w - 6.0f,
+         std::max(1.0f, std::floor((h - 2.0f - lip) * 0.36f)),
+         rgb(255, 255, 255, lit ? 30 : 16));
+    rect(x + 1.0f, y + h - 1.0f - lip, w - 2.0f, 1.0f,
+         rgb(0, 0, 0, 60));
+  }
   const float ty = y + 1.0f + (h - 2.0f - lip - font.line_height()) * 0.5f;
   const std::string fit = ellipsize(font, label, std::max(0.0f, w - 16.0f));
   const float tw = font.measure_text(fit.c_str());
@@ -625,7 +712,8 @@ inline void draw_slot(float x, float y, float w, float h, bool selected,
     notched(x - 4.0f, y - 4.0f, w + 8.0f, h + 8.0f, 2.0f,
             with_alpha(kGold, 46));
     notched(x - 3.0f, y - 3.0f, w + 6.0f, h + 6.0f, 1.0f, kInk);
-    notched(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 1.0f, kGold);
+    notched(x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f, 1.0f,
+            mix(kGold, kCream, 0.45f * pulse(1.1f)));
   }
   rect(x, y, w, h, kInk);
   rect(x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f,
@@ -636,6 +724,11 @@ inline void draw_slot(float x, float y, float w, float h, bool selected,
   rect(x + w - 2.0f, y + 1.0f, 1.0f, h - 2.0f, rgb(255, 255, 255, 22));
   if (hovered) {
     rect(x + 2.0f, y + 2.0f, w - 4.0f, h - 4.0f, rgb(255, 255, 255, 34));
+    const Color edge = with_alpha(kCream, 150);
+    rect(x + 1.0f, y + 1.0f, w - 2.0f, 1.0f, edge);
+    rect(x + 1.0f, y + h - 2.0f, w - 2.0f, 1.0f, edge);
+    rect(x + 1.0f, y + 1.0f, 1.0f, h - 2.0f, edge);
+    rect(x + w - 2.0f, y + 1.0f, 1.0f, h - 2.0f, edge);
   }
 }
 
@@ -647,7 +740,8 @@ inline void draw_hotbar_slot(float x, float y, float size,
     notched(x - 5.0f, y - 5.0f, size + 10.0f, size + 10.0f, 2.0f,
             with_alpha(kGold, 44));
     notched(x - 3.0f, y - 3.0f, size + 6.0f, size + 6.0f, 1.0f, kInk);
-    notched(x - 2.0f, y - 2.0f, size + 4.0f, size + 4.0f, 1.0f, kCream);
+    notched(x - 2.0f, y - 2.0f, size + 4.0f, size + 4.0f, 1.0f,
+            mix(kCream, kGold, 0.55f * pulse(0.9f)));
   }
   rect(x, y, size, size, rgb(9, 10, 14, 236));
   rect(x + 1.0f, y + 1.0f, size - 2.0f, size - 2.0f,
@@ -656,6 +750,104 @@ inline void draw_hotbar_slot(float x, float y, float size,
   rect(x + 1.0f, y + 1.0f, 2.0f, size - 2.0f, rgb(0, 0, 0, 80));
   rect(x + 1.0f, y + size - 2.0f, size - 2.0f, 1.0f, rgb(255, 255, 255, 30));
   rect(x + size - 2.0f, y + 1.0f, 1.0f, size - 2.0f, rgb(255, 255, 255, 22));
+}
+
+// Stack count on a slot: bottom-right, cream with a one-pixel ink outline so
+// it stays legible over bright block art.
+inline void draw_stack_count(const Font& font, float slot_x, float slot_y,
+                             float size, unsigned count) noexcept {
+  char amount[12]{};
+  std::snprintf(amount, sizeof(amount), "%u", count);
+  const float w = font.measure_text(amount);
+  const float tx = slot_x + size - 3.0f - w;
+  const float ty = slot_y + size - font.line_height() + 1.0f;
+  const Color outline = rgb(0, 0, 0, 210);
+  (void)r2d::draw_text(tx + 1.0f, ty, amount, font, outline);
+  (void)r2d::draw_text(tx - 1.0f, ty, amount, font, outline);
+  (void)r2d::draw_text(tx, ty + 1.0f, amount, font, outline);
+  (void)r2d::draw_text(tx, ty - 1.0f, amount, font, outline);
+  draw_label(font, tx, ty, amount, kCream);
+}
+
+// --- isometric block icons ---------------------------------------------------------
+// A block drawn as the classic three-face cube: lit top, mid-shade left,
+// dark right. The geometry is plain data so a test can pin it.
+
+struct IsoCube {
+  float top[4][2];
+  float left[4][2];
+  float right[4][2];
+};
+
+namespace detail {
+inline void set_quad(float (&q)[4][2], float ax, float ay, float bx, float by,
+                     float cx, float cy, float dx, float dy) noexcept {
+  q[0][0] = ax; q[0][1] = ay;
+  q[1][0] = bx; q[1][1] = by;
+  q[2][0] = cx; q[2][1] = cy;
+  q[3][0] = dx; q[3][1] = dy;
+}
+}  // namespace detail
+
+// The cube inside the square [x, x + size] x [y, y + size]. Corner order:
+// top = (apex, right, centre, left); left = (upper-left, centre, bottom,
+// lower-left); right = (centre, upper-right, lower-right, bottom).
+[[nodiscard]] inline IsoCube iso_cube_geometry(float x, float y,
+                                               float size) noexcept {
+  const float cx = x + size * 0.5f;
+  const float xl = x + size * 0.06f;
+  const float xr = x + size * 0.94f;
+  const float yt = y + size * 0.03f;
+  const float yu = y + size * 0.265f;
+  const float yc = y + size * 0.50f;
+  const float yl = y + size * 0.735f;
+  const float yb = y + size * 0.97f;
+  IsoCube cube{};
+  detail::set_quad(cube.top, cx, yt, xr, yu, cx, yc, xl, yu);
+  detail::set_quad(cube.left, xl, yu, cx, yc, cx, yb, xl, yl);
+  detail::set_quad(cube.right, cx, yc, xr, yu, xr, yl, cx, yb);
+  return cube;
+}
+
+inline void draw_iso_cube(float x, float y, float size, r2d::Texture top,
+                          r2d::Texture left, r2d::Texture right) noexcept {
+  if (size < 8.0f) return;
+  const IsoCube g = iso_cube_geometry(x, y, size);
+  static constexpr float kUv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+  const auto shaded = [](float k, float (&out)[4][4]) {
+    for (auto& corner : out) {
+      corner[0] = k;
+      corner[1] = k;
+      corner[2] = k;
+      corner[3] = 1.0f;
+    }
+  };
+  float top_c[4][4];
+  float left_c[4][4];
+  float right_c[4][4];
+  shaded(1.0f, top_c);
+  shaded(0.78f, left_c);
+  shaded(0.56f, right_c);
+  r2d::draw_vertex_quad(g.top, kUv, top_c, top);
+  r2d::draw_vertex_quad(g.left, kUv, left_c, left);
+  r2d::draw_vertex_quad(g.right, kUv, right_c, right);
+
+  // Ink silhouette + the two inner creases keep the faces distinct.
+  const float t = std::max(1.0f, std::floor(size / 22.0f));
+  const Color ink = rgb(0, 0, 0, 170);
+  const auto edge = [&](const float (&a)[2], const float (&b)[2], Color c) {
+    r2d::draw_line(a[0], a[1], b[0], b[1], t, c);
+  };
+  edge(g.top[0], g.top[1], ink);
+  edge(g.right[1], g.right[2], ink);
+  edge(g.right[2], g.right[3], ink);
+  edge(g.left[2], g.left[3], ink);
+  edge(g.left[3], g.left[0], ink);
+  edge(g.left[0], g.top[0], ink);
+  edge(g.top[3], g.top[2], rgb(0, 0, 0, 70));
+  edge(g.top[2], g.top[1], rgb(0, 0, 0, 90));
+  edge(g.left[1], g.left[2], rgb(0, 0, 0, 90));
+  edge(g.top[3], g.top[0], rgb(255, 255, 255, 70));
 }
 
 // --- bars --------------------------------------------------------------------------------
@@ -680,6 +872,7 @@ inline void draw_progress(float x, float y, float w, float h, float fraction,
   if (fw > 0.0f) {
     rect(x + 1.0f, y + 1.0f, fw, h - 2.0f, fill);
     rect(x + 1.0f, y + 1.0f, fw, 1.0f, shade(fill, 60));
+    if (h >= 6.0f) rect(x + 1.0f, y + h - 2.0f, fw, 1.0f, shade(fill, -46));
   }
 }
 
@@ -746,7 +939,9 @@ inline void draw_tooltip(const Font& font, float mouse_x, float mouse_y,
   rect(x + 3.0f, y + 4.0f, w, h, rgb(0, 0, 0, 80));
   notched(x, y, w, h, 2.0f, kInk);
   notched(x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, 1.0f, kStoneMid);
-  notched(x + 2.0f, y + 2.0f, w - 4.0f, h - 4.0f, 1.0f, rgb(18, 20, 28, 246));
+  vgradient(x + 2.0f, y + 2.0f, w - 4.0f, h - 4.0f, rgb(30, 26, 46, 248),
+            rgb(16, 17, 26, 248), 3.0f);
+  rect(x + 3.0f, y + 2.0f, w - 6.0f, 1.0f, with_alpha(first_color, 120));
   draw_label(font, x + 11.0f, y + 7.0f, first, first_color);
   if (second != nullptr) {
     draw_label(font, x + 11.0f, y + 7.0f + lh, second, second_color);

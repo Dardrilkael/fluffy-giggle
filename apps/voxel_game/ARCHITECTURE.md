@@ -604,6 +604,27 @@ direction/coalescing/expiry/capacity, toggle/modal/scripted-input behavior and
 strict persistence. Native high-scale rasterization/layout, audible and caption
 review, screen-reader behavior and user acceptance remain separate open gates.
 
+### Selective visual-pass integration
+
+The follow-up visual patch remains app-private and preserves the generated
+English/PT-BR resources, ten-control settings renderer and every T8.6 behavior.
+Placeable items and the non-placeable iron-ore drop draw isometric cubes from
+the same `(block, face)` atlas table as the mesher; crafted items retain their
+pixel-art fallback. Shared outlined counts, hotbar number labels, a held-item
+name tag, crafting have/need amounts and default-value slider ticks improve
+readability without adding translated string fragments.
+
+`ui_theme.hpp` owns the decorative steady clock and pulse policy alongside the
+palette. Startup, session adoption and live settings changes apply Reduced
+motion to it. Reduced motion returns a zero clock/pulse, freezing title cloud
+drift, sun/logo/status pulses, button/slot/recipe glows and other decorative
+pulses; the held-item tag stays opaque and the active mining crosshair uses a
+fixed gold accent. Functional mining progress and the transactional game clock
+are unchanged. Geometry, atlas lookup, alpha fading and the animation policy
+are headlessly tested; native rendered visual, animation-comfort and high-scale
+layout review remain open. This is selective polish, not completion of T8.7's
+streamed menu world, real loading progress, transitions or stack drag/drop.
+
 ## Corruption quarantine and durable recovery (T3.5)
 
 `SavedChunkSource` accepts an optional recovery handler. A source without one

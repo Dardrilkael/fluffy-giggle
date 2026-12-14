@@ -326,6 +326,15 @@ are click-only. No image inspection or native visual acceptance is claimed.
   screen-reader and user acceptance. Gamepad support/rebinding remains T8.2;
   fixed-size panels can exceed very small logical frames at large scales.
 
+A separate selective visual-patch follow-up adds mesher-atlas isometric block
+icons, outlined counts and hotbar labels, held-item/crafting readouts, default
+slider ticks, and decorative title/menu/HUD polish. Reduced motion freezes all
+imported decorative animation and fades while preserving functional mining
+feedback, the persistent held-item label and existing localization/accessibility
+behavior. Native visual and animation-comfort acceptance remains open. This
+follow-up does not complete T8.7's streamed menu world, real loading progress,
+transitions, contextual tooltips or inventory stack drag/drop.
+
 ## Performance acceptance metrics
 
 | Metric | Purpose |

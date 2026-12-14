@@ -41,7 +41,7 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
 - **Expanded blocks**: cobblestone, planks, bricks, glass, leaves, coal/iron ore, gravel, clay, snow, ice, sandstone, mud, mossy stone, red sand, basalt and peat. Each block has its own generated tile (see "Texture assets"). Leaves use a cut-out alpha pass; glass and ice are rendered in that same no-depth-write pass. Face culling preserves opaque neighbor faces behind cut-out materials.
 - **Inventory and crafting**: 27 stackable slots, a 9-slot hotbar, stack limit 64, item counts, and a 15-recipe book (6 material recipes + 9 tool recipes). Tools occupy individual slots and carry durability. E opens inventory, C opens crafting (two-column panel), F1/F2/F4–F12 craft the first 11 listed recipes when materials are available; F3 is reserved for diagnostics and later recipes are click-only. All recipes are also clickable.
 - **Tools**: three tiers (wood/stone/iron) of pickaxes, axes and shovels. Each tier is faster and more durable than the last (speed 2/4/6, mining level 1/2/3, wear 60/132/251). Crafted from planks/cobblestone/iron ingots + sticks (shapeless).
-- **HUD**: crosshair with mining progress bar, a 9-slot item hotbar (keys 1–9) with durability bars on tools, selected item name, an FPS counter, position/grounded readout, and the controls line.
+- **HUD**: crosshair with mining progress bar, a 9-slot item hotbar (keys 1–9) with durability bars on tools, isometric block icons using the mesher's atlas tiles, outlined stack counts and slot-number labels, a held-item name tag, an FPS counter, position/grounded readout, and the controls line.
 - **Audio**: synthesized place/break "tock" one-shots (in-memory PCM
   through `ws::audio::SoundDesc` — no asset files).
 
@@ -455,8 +455,9 @@ production-plan task that changes ownership or behavior edits this list
   all ten settings rows. These values persist in session JSON; older saves use
   their defaults and malformed new fields are rejected. Captions cover the
   current break/place sound vocabulary, not future ambience, music or mobs.
-  Reduced motion currently covers crack-stage animation, not later weather or
-  particle systems. Gamepad navigation and rebinding remain T8.2, and native
+  Reduced motion covers crack stages and the integrated decorative menu/HUD
+  animation, not later weather or particle systems. Gamepad navigation and
+  rebinding remain T8.2, and native
   screen-reader integration is not implemented. Fixed-size entry/inventory/
   crafting panels can exceed very small logical frames at large scales; native
   high-scale layout, readability, audible/caption and user acceptance remain

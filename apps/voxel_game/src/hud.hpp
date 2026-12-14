@@ -88,8 +88,14 @@ void draw(const HudContext& context, const ws::ui::r2d::Font& font,
 // The item's name in the active language. The string table owns the return.
 [[nodiscard]] const char* display_name(Item item) noexcept;
 
-// One inventory icon: the item's own tile texture, or hand-built pixel art
-// for crafted materials (sticks, ingots, tools by tier).
+// The atlas tiles of an item's isometric cube icon: the lit top face and the
+// tile shared by both side faces. false for items with no block look
+// (sticks, coal, ingots, tools), which use hand-built pixel art instead.
+[[nodiscard]] bool block_icon_tiles(Item item, int& top_tile,
+                                    int& side_tile) noexcept;
+
+// One inventory icon: a lit isometric cube for block items, or hand-built
+// pixel art for crafted materials (sticks, coal, ingots, tools by tier).
 void draw_item_icon(Item item, float x, float y, float size,
                      const ws::ui::r2d::Font& font,
                      const std::array<ws::ui::r2d::Texture,

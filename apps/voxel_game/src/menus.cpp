@@ -89,17 +89,6 @@ void draw_world_icon(float x, float y, float size, std::uint32_t seed) {
   theme::rect(gx, gy, s, 2.0f, theme::rgb(255, 255, 255, 46));
 }
 
-// Counts on slots (right-aligned, bottom corner), shared by the grid.
-void draw_count(const r2d::Font& font, float sx, float sy, float size,
-                unsigned count) {
-  char amount[12]{};
-  std::snprintf(amount, sizeof(amount), "%u", count);
-  const float w = font.measure_text(amount);
-  theme::draw_label(font, sx + size - 3.0f - w,
-                    sy + size - font.line_height() + 1.0f, amount,
-                    theme::kCream);
-}
-
 }  // namespace
 
 // --- the entry menu: geometry --------------------------------------------------
@@ -303,10 +292,11 @@ void draw_entry_background(bool preview_loaded, float frame_width,
   const float sun = 56.0f;
   const float sun_x = std::floor(frame_width * 0.80f);
   const float sun_y = std::floor(frame_height * 0.15f);
+  const int glow_alpha = 14 + static_cast<int>(12.0f * theme::pulse(0.2f));
   for (int i = 3; i >= 1; --i) {
     const float g = static_cast<float>(i) * 16.0f;
     theme::rect(sun_x - g, sun_y - g, sun + g * 2.0f, sun + g * 2.0f,
-                theme::rgb(255, 246, 200, 16));
+                theme::rgb(255, 246, 200, glow_alpha));
   }
   theme::rect(sun_x, sun_y, sun, sun, theme::rgb(255, 244, 190));
   theme::rect(sun_x + 8.0f, sun_y + 8.0f, sun - 16.0f, sun - 16.0f,
@@ -324,8 +314,17 @@ void draw_entry_background(bool preview_loaded, float frame_width,
                            {0.62f, 0.26f, 144.0f, 30.0f},
                            {0.90f, 0.35f, 192.0f, 36.0f},
                            {0.24f, 0.30f, 120.0f, 24.0f}};
+  const double clock = theme::animation_seconds();
+  const double cloud_span = static_cast<double>(frame_width) + 480.0;
+  int cloud_index = 0;
   for (const Cloud& c : clouds) {
-    const float cx = std::floor(frame_width * c.fx / 6.0f) * 6.0f;
+    // Each cloud drifts right at its own speed and wraps past the edge.
+    const double speed = 5.0 + 3.0 * static_cast<double>(cloud_index++);
+    const double travelled =
+        std::fmod(static_cast<double>(frame_width * c.fx) + 240.0 +
+                      clock * speed,
+                  cloud_span);
+    const float cx = std::floor(static_cast<float>(travelled) - 240.0f);
     const float cy = std::floor(frame_height * c.fy / 6.0f) * 6.0f;
     theme::rect(cx + c.w * 0.18f, cy - c.h * 0.55f, c.w * 0.40f, c.h * 0.55f,
                 theme::rgb(255, 255, 255, 232));
@@ -352,8 +351,19 @@ void draw_entry_background(bool preview_loaded, float frame_width,
       const float x = fi * 24.0f;
       theme::rect(x, horizon - h, 24.0f, h + 8.0f, body);
       theme::rect(x, horizon - h, 24.0f, 4.0f, theme::shade(body, 26));
+      if (layer == 0 && h >= 168.0f) {  // snow on the tall peaks
+        const float cap = h >= 216.0f ? 48.0f : 24.0f;
+        theme::rect(x, horizon - h, 24.0f, cap, theme::rgb(238, 244, 252));
+        theme::rect(x, horizon - h + cap - 6.0f, 24.0f, 6.0f,
+                    theme::rgb(190, 206, 230));
+        theme::rect(x, horizon - h, 24.0f, 4.0f, theme::rgb(255, 255, 255));
+      }
     }
   }
+  // Atmospheric haze where the ranges meet the ground.
+  theme::vgradient(0.0f, horizon - 72.0f, frame_width, 80.0f,
+                   theme::rgb(214, 232, 250, 0), theme::rgb(214, 232, 250, 96),
+                   6.0f);
 
   // Ground: grass-topped columns of 48-px dirt and stone blocks.
   constexpr float block = 48.0f;
@@ -381,6 +391,25 @@ void draw_entry_background(bool preview_loaded, float frame_width,
       if (row == 0) {
         theme::rect(x, y, block, 12.0f, theme::rgb(116, 190, 88));
         theme::rect(x, y + 12.0f, block, 3.0f, theme::rgb(70, 112, 50));
+        if ((h & 3u) == 0u) {  // a tuft of tall grass on the surface
+          const float gx = x + 6.0f + static_cast<float>((h >> 4) % 30u);
+          theme::rect(gx, y - 9.0f, 3.0f, 9.0f, theme::rgb(96, 168, 72));
+          theme::rect(gx + 4.0f, y - 6.0f, 3.0f, 6.0f,
+                      theme::rgb(124, 196, 92));
+          theme::rect(gx - 4.0f, y - 5.0f, 3.0f, 5.0f,
+                      theme::rgb(84, 148, 64));
+        } else if ((h & 15u) == 5u) {  // a flower
+          static constexpr Color petals[4] = {
+              theme::rgb(236, 84, 92), theme::rgb(250, 214, 80),
+              theme::rgb(238, 240, 248), theme::rgb(150, 110, 230)};
+          const float fx = x + 10.0f + static_cast<float>((h >> 5) % 24u);
+          theme::rect(fx + 2.0f, y - 8.0f, 2.0f, 8.0f,
+                      theme::rgb(70, 130, 56));
+          theme::rect(fx - 1.0f, y - 14.0f, 8.0f, 6.0f,
+                      petals[(h >> 9) & 3u]);
+          theme::rect(fx + 1.0f, y - 12.0f, 4.0f, 2.0f,
+                      theme::rgb(255, 238, 150));
+        }
       }
       theme::rect(x, y, block, 2.0f, theme::rgb(255, 255, 255, 22));
       theme::rect(x, y, 2.0f, block, theme::rgb(0, 0, 0, 38));
@@ -633,7 +662,11 @@ void draw_entry(const EntryModel& model, const r2d::Font& font,
   theme::draw_inset(L.status.x, L.status.y, L.status.w, L.status.h,
                     theme::rgb(22, 24, 32));
   theme::rect(L.status.x + 12.0f, L.status.y + (L.status.h - 8.0f) * 0.5f,
-              8.0f, 8.0f, model.generating ? theme::kGold : theme::kMoss);
+              8.0f, 8.0f,
+              model.generating
+                  ? theme::mix(theme::kGoldDeep, theme::kCream,
+                               theme::pulse(2.0f))
+                  : theme::kMoss);
   if (model.status != nullptr && !model.status->empty()) {
     const std::string fit = theme::ellipsize(
         font, model.status->c_str(), std::max(0.0f, L.status.w - 40.0f));
@@ -830,6 +863,10 @@ void draw_settings(const SettingsValues& values, float frame_width,
 
   const float slider_values[] = {values.mouse_sensitivity, values.fov_degrees,
                                  values.render_distance};
+  const SettingsValues defaults{};
+  const float default_values[] = {defaults.mouse_sensitivity,
+                                  defaults.fov_degrees,
+                                  defaults.render_distance};
   constexpr float min_values[] = {0.0005f, 60.0f, 32.0f};
   constexpr float max_values[] = {0.0060f, 110.0f, 256.0f};
   const int hovered = settings_menu::selected_control(
@@ -853,6 +890,13 @@ void draw_settings(const SettingsValues& values, float frame_width,
       const float t = std::clamp((slider_values[i] - min_values[i]) /
                                      (max_values[i] - min_values[i]),
                                  0.0f, 1.0f);
+      // A tick under the track marks the shipped default.
+      const float default_t = std::clamp(
+          (default_values[i] - min_values[i]) / (max_values[i] - min_values[i]),
+          0.0f, 1.0f);
+      theme::rect(std::floor(bounds.x + bounds.w * default_t),
+                  bounds.y + bounds.h + 3.0f, 2.0f, 3.0f,
+                  theme::with_alpha(theme::kGold, 150));
       theme::draw_slider(bounds.x, bounds.y, bounds.w, bounds.h, t, active);
       if (focus == i) draw_focus(card);
     } else {
@@ -970,7 +1014,7 @@ void draw_inventory_view(const Inventory& inventory, int hotbar_index,
                                theme::durability_color(fraction));
         }
       } else if (stack.count > 1) {
-        draw_count(font, s.x, s.y, s.w, stack.count);
+        theme::draw_stack_count(font, s.x, s.y, s.w, stack.count);
       }
     }
   }
@@ -1110,7 +1154,13 @@ void draw_crafting_view(const Inventory& inventory, const r2d::Font& font,
     theme::rect(row.x + 1.0f, row.y + 1.0f, 3.0f, row.h - 2.0f,
                 ready ? theme::kMoss : theme::kStoneDark);
 
-    // Output icon in its own well.
+    // Output icon in its own well; a ready recipe's well breathes green.
+    if (ready) {
+      theme::notched(row.x + 7.0f, row.y + 2.0f, 38.0f, 38.0f, 1.0f,
+                     theme::with_alpha(
+                         theme::kMoss,
+                         40 + static_cast<int>(60.0f * theme::pulse(1.2f))));
+    }
     theme::draw_slot(row.x + 9.0f, row.y + 4.0f, 34.0f, 34.0f, false, false);
     hud::draw_item_icon(recipe.output, row.x + 13.0f, row.y + 8.0f, 26.0f,
                         font, tiles);
@@ -1149,9 +1199,15 @@ void draw_crafting_view(const Inventory& inventory, const r2d::Font& font,
         theme::rect(cx, row.y + 23.0f, 16.0f, 16.0f,
                     theme::rgb(190, 40, 36, 86));
       }
-      char amount[16]{};
-      std::snprintf(amount, sizeof(amount), "%u",
-                    static_cast<unsigned>(need.count));
+      char amount[24]{};
+      if (have_enough) {
+        std::snprintf(amount, sizeof(amount), "%u",
+                      static_cast<unsigned>(need.count));
+      } else {  // short: show how much of it is in the bag
+        std::snprintf(amount, sizeof(amount), "%u/%u",
+                      static_cast<unsigned>(inventory.count(need.item)),
+                      static_cast<unsigned>(need.count));
+      }
       const float aw = theme::draw_label(
           font, cx + 19.0f, row.y + 21.0f, amount,
           have_enough ? theme::kTextDim : theme::kRed);

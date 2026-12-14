@@ -430,6 +430,14 @@ keyboard and persistence behavior is headlessly tested. Gamepad/rebinding stays
 T8.2; native screen-reader, high-scale fixed-panel layout, audible/caption and
 user acceptance remain open.
 
+A selective visual-patch follow-up adds atlas-derived isometric block icons,
+outlined counts/hotbar labels, held-item and crafting readouts, default slider
+ticks and decorative title/menu/HUD polish. Its app-private animation clock and
+pulse policy honor Reduced motion at startup, session adoption and live setting
+changes; localization, the ten-row settings renderer and accessibility behavior
+remain authoritative. Native visual/animation-comfort review and T8.7's streamed
+menu world, real loading progress, transitions and stack drag/drop remain open.
+
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the
 background, selects a deterministic safe spawn from final generated content

@@ -245,6 +245,7 @@ void run_settings(const Context& context, const input::Intents& intents,
   settings_menu::normalize(navigation, view.height);
   const Language old_language = context.settings->language;
   const ColorPalette old_palette = context.settings->color_palette;
+  const bool old_reduced_motion = context.settings->reduced_motion;
   const float old_sensitivity = context.settings->mouse_sensitivity;
   if (context.input->take_click()) {
     const auto click = menu_ui::settings_click(
@@ -280,6 +281,9 @@ void run_settings(const Context& context, const input::Intents& intents,
   }
   if (context.settings->color_palette != old_palette) {
     ui_theme::apply_palette(context.settings->color_palette);
+  }
+  if (context.settings->reduced_motion != old_reduced_motion) {
+    ui_theme::apply_reduced_motion(context.settings->reduced_motion);
   }
   if (context.settings->mouse_sensitivity != old_sensitivity) {
     context.session->player().set_mouse_sensitivity(

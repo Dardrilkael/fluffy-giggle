@@ -269,6 +269,7 @@ class VoxelApp final : public ws::ui::App {
     voxel_renderer_.load_crack_overlay();
     font_ = voxel::load_hud_font();
     voxel::ui_theme::apply_palette(settings_.color_palette);
+    voxel::ui_theme::apply_reduced_motion(settings_.reduced_motion);
     captions_.set_enabled(settings_.captions);
     tile_textures_ = voxel::load_tile_textures();
     for (int i = 0; i < voxel::atlas::kTileCount; ++i) {
@@ -548,6 +549,7 @@ class VoxelApp final : public ws::ui::App {
       voxel::text::use_language(settings_.language);
       voxel::prepare_localized_font(font_);
       voxel::ui_theme::apply_palette(settings_.color_palette);
+      voxel::ui_theme::apply_reduced_motion(settings_.reduced_motion);
       captions_.set_enabled(settings_.captions);
       if (render_distance_override_) {
         settings_.render_distance = *render_distance_override_;
