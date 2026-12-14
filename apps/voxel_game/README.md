@@ -297,6 +297,10 @@ src/walk_bench.hpp    unclamped production-walk timing, owner-thread queue
 benchmarks/capture_walk.ps1
                       two-minute default Release capture with external process
                       memory samples; the full ten-minute gate remains separate.
+benchmarks/capture_scale.ps1 / summarize_scale.py
+                      repeatable fixed-camera distance captures, 250 ms process
+                      memory samples and text/JSON summaries with a steady-scene
+                      check; no image inspection or renderer behavior changes.
 src/production_content.hpp
                       compiled ore/decoration tables and feature-halo derivation.
 src/terrain_world_profile.hpp
@@ -483,3 +487,13 @@ production-plan task that changes ownership or behavior edits this list
   up to ~35 %, so single-run deltas of that size are noise, not
   regressions. No hardware capture on a machine meeting the section 11
   target exists yet (plan Phase 4).
+- T4.1 adds the current Release 128/256/512 profile in
+  `benchmark-results/voxel-t41/`. Standard 23-second captures settle at 128 and
+  256; at 512 they are explicitly still-streaming transients. Three extended
+  83-second captures settle at 7,988 visible draws, 682,388 triangles,
+  update/wall/GPU p95 of 13.583/18.721/6.587 ms and 870.117 MiB peak private
+  process memory on the Radeon/i3 reference host. Whole-frame Vulkan timestamps
+  do not provide per-pass attribution. The target remains 1080p/60 FPS on a
+  2020-or-newer 6 GB GTX 1660 / RX 5600-class GPU, and no such acceptance run
+  exists yet. `benchmarks/capture_scale.ps1` and `summarize_scale.py` reproduce
+  the text/JSON evidence without image inspection.

@@ -152,6 +152,43 @@ update p50/p95/p99 was 0.302/0.568/1.504 ms and wall p50/p95/p99 was
 terrain comparison and the old GPU is not target acceptance. The declared
 1080p target-GPU p95/p99 and streaming-hitch gates remain open.
 
+## Measured voxel rendering baseline (T4.1)
+
+The T4.1 profile leaves the renderer, mesher, streaming and upload paths
+unchanged. `benchmarks/capture_scale.ps1` runs the existing fixed-seed,
+fixed-camera compatibility scene and externally samples process memory;
+`summarize_scale.py` derives JSON from stdout/stderr and the memory CSV only.
+The source revision is `8d5b1d774801c96df649d086fb6c463035b14e9c`, built in
+Release. Three runs per distance requested 1920×1080 and actually rendered at
+1920×1061, with shadows off and immediate present.
+
+| Distance / capture | Settled tail | Draws | Mesh records | Triangles | Update p95 | Wall p95 | GPU p95 | Peak private |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 128 / 23 s | yes | 649 | 1,736 | 58,014 | 1.291 ms | 4.040 ms | 2.502 ms | 235.285 MiB |
+| 256 / 23 s | yes | 2,218 | 6,612 | 178,060 | 3.661 ms | 5.771 ms | 3.448 ms | 362.586 MiB |
+| 512 / 23 s | no | 6,998 | 12,333 | 597,628 | 13.477 ms | 17.737 ms | 5.826 ms | 666.109 MiB |
+| 512 / 83 s | yes | 7,988 | 25,815 | 682,388 | 13.583 ms | 18.721 ms | 6.587 ms | 870.117 MiB |
+
+The standard 512 rows integrated two mesh results per frame throughout the
+20-second measurement. The extended runs reached zero mesh/upload work at
+measured second 59; their last 20 seconds are the steady long-distance
+reference. They uploaded 147,198,016 bytes and 3,873,632 vertices / 5,810,448
+indices in the measured window, excluding startup and warm-up. Common startup
+was 10,590,144 bytes. Upload timing is CPU conversion/staging plus create-mesh
+submission; draw timing is CPU recording/submission. Vulkan timestamps cover
+the completed renderer command buffer, not separate opaque/cutout/liquid/HUD
+passes. Process memory is not a dedicated VRAM measurement.
+
+The measured top costs are owner-thread update, fragmented tile-mesh draws and
+streaming mesh/upload volume. Settled 512 mean update/draw submission over the
+last five seconds was 11.993/3.186 ms and GPU mean was 6.530 ms. These numbers
+motivate the subsequent rendering tasks but are not an optimization claim.
+The complete per-run values, derived visible vertices/indices, noise ranges and
+capture anomalies are in `benchmark-results/voxel-t41/README.md` and its JSON
+summaries. The target is 1080p/60 FPS on a 2020-or-newer 6 GB GTX 1660 /
+RX 5600-class GPU. The Radeon R7 200/i3-9100F results are regression evidence
+only; target frame-time, hitch and memory acceptance remains open.
+
 ## Staged, versioned production generation (T2.6)
 
 `ProductionTerrainGenerator` validates one typed sample and collapses it into a

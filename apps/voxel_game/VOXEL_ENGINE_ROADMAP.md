@@ -335,6 +335,28 @@ behavior. Native visual and animation-comfort acceptance remains open. This
 follow-up does not complete T8.7's streamed menu world, real loading progress,
 transitions, contextual tooltips or inventory stack drag/drop.
 
+### 11 — measured voxel rendering profile (T4.1)
+
+- [x] Capture three fixed-seed/fixed-camera Release runs at distances 128, 256
+  and 512, with draw/geometry/upload counters, owner/worker CPU timings,
+  whole-command-buffer Vulkan timestamps and external process-memory samples.
+- [x] Detect an unfinished streamed scene rather than treating the fixed camera
+  as a steady-state guarantee. Standard 512 captures still integrated two mesh
+  results per frame; extended 83-second captures settled after measured second
+  59 and supply the steady long-distance reference.
+- [x] Record the top three costs before pipeline work: owner-thread update,
+  tile-mesh/draw fragmentation and streaming mesh/upload volume.
+- [ ] Execute the frame-time/hitch gate on the declared 1080p/60 FPS,
+  2020-or-newer 6 GB GTX 1660 / RX 5600-class target. The captured Radeon R7
+  200/i3-9100F host is regression evidence only.
+
+The derived records and protocol are `benchmark-results/voxel-t41/README.md`
+and the two JSON summaries beside it. Settled 512 has 7,988 visible draws,
+682,388 triangles, update/wall/GPU p95 of 13.583/18.721/6.587 ms and 870.117
+MiB peak private process memory on that reference host. GPU timestamps are not
+per-pass measurements. Later rendering tasks must compare against the matching
+23-second or settled capture and retain the measured same-build noise band.
+
 ## Performance acceptance metrics
 
 | Metric | Purpose |

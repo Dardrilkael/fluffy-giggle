@@ -136,7 +136,7 @@ Acceptance: edit, quit, relaunch -> identical world; kill -9 mid-save -> no corr
 
 Context: `r3d` is a generic lit-mesh path. For a voxel game at long view distances it is the main ceiling. Keep the workspace rule: Vulkan details stay inside ws libs.
 
-- [ ] **T4.1 Profile first.** Using T0.3 benchmark plus Vulkan timestamps, record draw-call count, upload bytes, GPU ms at distances 128/256/512. Identify the top 3 costs before designing.
+- [x] **T4.1 Profile first.** Three-run Release captures at 128/256/512 record draws, geometry, upload bytes, CPU costs, process memory and whole-command-buffer Vulkan GPU times. The standard 512 capture is explicitly a still-streaming transient; extended 83-second runs settle it at 7,988 draws, 682,388 triangles, 13.583 ms update p95, 18.721 ms wall p95 and 6.587 ms GPU p95 on the Radeon/i3 regression host. Top costs are owner-thread update work, tile-mesh/draw fragmentation and streaming mesh/upload volume. The declared acceptance class is 1080p/60 FPS on a 2020-or-newer 6 GB GTX 1660 / RX 5600-class GPU; that execution remains open. Data: `benchmark-results/voxel-t41/README.md`; report: `AGENT_TASKS/reports/2026-12-13-voxel-t41-profile/REPORT.md`.
 - [ ] **T4.2 Packed voxel vertex.** New vertex format (e.g. 8-12 bytes: 3 x position byte/short, normal/face id, tile id, AO, light) replacing 32-byte `Vertex3D` for chunk meshes. Add a voxel-specific mesh/pipeline API to `ws::ui::r3d` or a new `ws::voxel_render` lib built on `ws::gfx` (decide by looking at `libs/gfx` and `libs/ui/src/render`). Apps must still see only ws headers.
 - [ ] **T4.3 One mesh per chunk per render class** (opaque/cutout/liquid) with a texture array (or atlas + per-vertex tile id) instead of one draw per tile. Target: draw calls per chunk <= 3.
 - [ ] **T4.4 Device-local buffers + staging** for chunk meshes (currently host-visible per mesh), sub-allocated from big buffers via the VMA-backed gfx layer; budgeted upload per frame (bytes, not chunk count).
@@ -228,7 +228,7 @@ Acceptance: >=16 chunks view distance at 60 FPS on target mid-range GPU (define 
 
 - All tests in T0.1 plus new ones pass in CI (Linux) and on Windows (GPU suite).
 - `check_deps` green; no third-party headers leaked.
-- Performance budget on the declared target machine (declare it in T0.3, default: mid-range GPU from the last ~6 years): p95 frame <= 16.7 ms and p99 <= 25 ms at the default render distance, no hitches > 50 ms from chunk load/save/mesh, memory bounded.
+- Performance budget on the T4.1-declared target class (1080p/60 FPS, 2020-or-newer 6 GB mid-range GPU in the GTX 1660 / RX 5600 performance class): p95 frame <= 16.7 ms and p99 <= 25 ms at the default render distance, no hitches > 50 ms from chunk load/save/mesh, memory bounded. The available Radeon R7 200 and llvmpipe captures are regression evidence only.
 - No regression versus the stored benchmark baseline (>5% p95 slower needs written justification).
 - Save compatibility: a world saved by the previous tagged build loads in the new build (once Phase 3 ships).
 - README "Known limits" updated; roadmap checkboxes ticked.

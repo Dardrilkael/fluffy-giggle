@@ -438,6 +438,17 @@ changes; localization, the ten-row settings renderer and accessibility behavior
 remain authoritative. Native visual/animation-comfort review and T8.7's streamed
 menu world, real loading progress, transitions and stack drag/drop remain open.
 
+T4.1's rendering baseline is `benchmark-results/voxel-t41/`, produced by
+`apps/voxel_game/benchmarks/capture_scale.ps1` and `summarize_scale.py` without
+renderer changes or image inspection. Three standard 23-second runs per
+distance cover 128/256/512; only the 512 scene remains streaming throughout
+that protocol. Three extended 83-second runs settle it after measured second
+59: 7,988 draws, 682,388 triangles, 13.583/18.721/6.587 ms update/wall/GPU p95
+and 870.117 MiB peak private process memory on the Radeon R7 200/i3-9100F
+reference host. GPU timestamps cover the completed renderer command buffer,
+not individual render passes. The declared 1080p/60 FPS, 2020-or-newer 6 GB
+GTX 1660 / RX 5600-class target and its frame/hitch gates remain open.
+
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the
 background, selects a deterministic safe spawn from final generated content
