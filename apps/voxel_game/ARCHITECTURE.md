@@ -29,6 +29,7 @@ owning one seam:
 | `production_content.hpp` | compiled ore and decoration rule tables, biome/support masks and the feature-halo derivation |
 | `chunk_layout.hpp` | the selected 16×64×16 section dimensions, 128-block world height, signed vertical addressing and section-major column indexing |
 | `chunk_mesher.hpp` | renderer-independent greedy meshing of a section and its one-cell halo on all three axes |
+| `voxel_packing.hpp` | exact owner-thread conversion of section CPU vertices to the packed 12-byte r3d format, rejecting lossy positions, UVs or normals |
 | `chunk_streamer.hpp/.cpp` | owner-thread request admission, distance priorities, cancellation, bounded Result adoption and farthest-first eviction; generation itself is an immutable-input `ws::jobs` task |
 | `audio_bridge.hpp/.cpp` | the session's sound events to the device (early reflections through `voxel_audio.hpp`) |
 
@@ -188,6 +189,89 @@ capture anomalies are in `benchmark-results/voxel-t41/README.md` and its JSON
 summaries. The target is 1080p/60 FPS on a 2020-or-newer 6 GB GTX 1660 /
 RX 5600-class GPU. The Radeon R7 200/i3-9100F results are regression evidence
 only; target frame-time, hitch and memory acceptance remains open.
+
+## Packed voxel meshes (T4.2)
+
+Terrain retains its renderer-independent `CpuMeshData` on workers. On the owner
+thread, `voxel_packing.hpp` converts it to r3d's 12-byte `VoxelVertex`: three
+`u16` section-local positions, two `u8` integer UV repeats, and byte tile,
+face, AO and reserved-light fields. Indices remain 32-bit and pass through
+unchanged, including the mesher's existing winding. AO is initialized to 3
+(unoccluded) and light to zero; neither is shaded until its later task.
+
+The mesher's `game_to_render(x,y,z) = (x,-y,-z)` mapping gives a section the
+minimum render-space corner `(16cx,-64cy-64,-16cz-16)`, returned by the shared
+`section_render_min` helper. Packing uses `local = input - minimum` on every
+axis, and the draw transform translates by that same minimum; the shaders,
+bounding spheres and culling therefore all use the ordinary `origin + local`
+placement rule without another reflection. Every position and UV must be finite,
+integral and representable; normals must be exactly one signed unit axis. A
+lossy value rejects the whole replacement. Actual-mesher tests pack every tile
+of a production chunk, restore every packed position with the shader's exact
+arithmetic, and pin face/tile/UV/winding values.
+
+`pack_voxel_mesh` returns a temporary `VoxelMeshData`; the renderer copies its
+vertices into retained upload staging and moves its indices there. This is not
+a zero-temporary-allocation conversion. Upload accounting uses
+`12 * vertices + 4 * indices`. All tile meshes for a vertical section must pack
+and create successfully before the previous complete section is destroyed.
+Buffers remain host-visible with one allocation per section/tile mesh; T4.2
+adds no render-class batching, device-local staging or suballocation.
+
+The public `VoxelMesh` handle and generic `Mesh` handle are distinct types, and
+registry entries and recorded commands carry an explicit `MeshFormat`. They
+share generation-counted slot ownership, but wrong-family destruction and draws
+are rejected. Generic `Vertex3D` remains 32 bytes and generic callers, including
+crack/target overlays, retain their original API and pipelines. Packed and
+generic commands share bounds, material/light behavior, main/no-depth-write and
+shadow variants, and `(layer,camera_epoch)` replay.
+
+The packed Vulkan input still has a 12-byte stride but only two attributes:
+location 0 is `R16G16B16A16_UINT` (position XYZ plus both UV bytes in W), and
+location 1 is `R8G8B8A8_UINT` (tile/face/AO/light). `voxel.vert` decodes the UV
+bytes and reconstructs the six axis normals; `voxel_shadow.vert` consumes the
+same first attribute and ignores W. The four-component first attribute avoids
+the old-AMD three-component 16-bit pipeline-creation crash found during live
+verification. Both main stages share `mesh.frag`. The packed shadow pipeline is
+created on the first frame that actually contains a packed caster, not during
+shadows-off startup; one failed attempt disables only packed shadows for that
+resource lifetime. This deferral followed recurring `VK_ERROR_DEVICE_LOST`
+failures at packed-shadow compilation on the old-AMD reference driver, so it is
+a startup avoidance measure, not evidence that shadow-enabled rendering is
+accepted on that driver. Generated SPIR-V is committed through
+`tools/compile_shaders.ps1`; normal builds run no shader compiler.
+
+Programmatic GPU readback now guards the coordinate contract. Three Windows
+Vulkan cases execute 76 assertions on the reference device: packed and generic
+cubes match byte-for-byte at UV repeats 1, 2, 16, 64 and 255; actual world chunk
+geometry matches byte-for-byte with the application's culling and opaque /
+far-to-near-alpha order; and the application frame has a valid terrain horizon
+and the expected displacement after a ten-degree turn. Generic comparison meshes
+contain world-space positions and use identity transforms, while packed meshes
+contain section-local positions and use `section_render_min`. The original
+high-edge Y/Z packing subtracted coordinates that the shader then added, and the
+old CPU restoration test accidentally encoded that same disagreement; the shared
+minimum-corner helper and shader-arithmetic regression now prevent that drift.
+These 320×240 legacy-world checks do not certify packed shadows, the production
+streamer, another texture tier or the declared target GPU. The Khronos validation
+layer is unavailable on this host, so its absence of messages is not validation
+evidence.
+
+The matching T4.1/T4.2 Release protocol recorded twelve accepted captures from
+one corrected T4.2 executable. At settled extended 512, identical-topology
+upload bytes fell from a 147,439,848-byte generic equivalent to 69,839,928 packed
+bytes, saving 77,599,920 bytes (52.63%); peak private process memory fell from
+870.117 to 719.391 MiB while median draws stayed at 7,988. Update/wall/GPU p95
+changed from 13.583/18.721/6.587 to 14.007/19.138/6.954 ms. The 5.57% GPU p95
+regression exceeds the tight same-build noise band and remains a documented
+reference-host cost of the packed path. The still-streaming standard 512 update
+and wall p95 both rose 6.84%, with different mesh-integration progress, so they
+are retained as transient regressions rather than settled comparisons. Startup
+bytes fell from 10,590,144 to 5,016,384, but conversion did not reduce every CPU
+timing: extended mean upload time rose from 0.434 to 0.510 ms/frame and settled
+mean draw submission from 3.186 to 3.409 ms. Full p50/p95/p99, raw runs, memory,
+noise bands and anomalies are in `benchmark-results/voxel-t42/`; no target-GPU
+acceptance is inferred.
 
 ## Staged, versioned production generation (T2.6)
 

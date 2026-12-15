@@ -330,8 +330,10 @@ bool Renderer2D::init(VkDevice device, VkPhysicalDevice physical_device,
     // leaves 2D fully working and mesh draws skipped, never a startup
     // failure.
     if (create_mesh_resources()) {
-        (void)create_mesh_pipeline(render_pass, true);
-        (void)create_mesh_pipeline(render_pass, false);
+        (void)create_mesh_pipeline(render_pass, MeshFormat::generic, true);
+        (void)create_mesh_pipeline(render_pass, MeshFormat::generic, false);
+        (void)create_mesh_pipeline(render_pass, MeshFormat::voxel, true);
+        (void)create_mesh_pipeline(render_pass, MeshFormat::voxel, false);
     }
     return true;
 }
@@ -360,6 +362,10 @@ bool Renderer2D::on_swapchain_recreated(VkRenderPass render_pass,
         pipeline_mesh_ = VK_NULL_HANDLE;
         vkDestroyPipeline(device_, pipeline_mesh_no_depth_write_, nullptr);
         pipeline_mesh_no_depth_write_ = VK_NULL_HANDLE;
+        vkDestroyPipeline(device_, pipeline_voxel_, nullptr);
+        pipeline_voxel_ = VK_NULL_HANDLE;
+        vkDestroyPipeline(device_, pipeline_voxel_no_depth_write_, nullptr);
+        pipeline_voxel_no_depth_write_ = VK_NULL_HANDLE;
     }
     format_ = format;
     sample_count_ = sample_count;
@@ -368,9 +374,13 @@ bool Renderer2D::on_swapchain_recreated(VkRenderPass render_pass,
     }
     if (mesh_pipeline_layout_ != VK_NULL_HANDLE) {
         if (pipeline_mesh_ == VK_NULL_HANDLE)
-            (void)create_mesh_pipeline(render_pass, true);
+            (void)create_mesh_pipeline(render_pass, MeshFormat::generic, true);
         if (pipeline_mesh_no_depth_write_ == VK_NULL_HANDLE)
-            (void)create_mesh_pipeline(render_pass, false);
+            (void)create_mesh_pipeline(render_pass, MeshFormat::generic, false);
+        if (pipeline_voxel_ == VK_NULL_HANDLE)
+            (void)create_mesh_pipeline(render_pass, MeshFormat::voxel, true);
+        if (pipeline_voxel_no_depth_write_ == VK_NULL_HANDLE)
+            (void)create_mesh_pipeline(render_pass, MeshFormat::voxel, false);
     }
     return true;
 }
@@ -434,6 +444,14 @@ void Renderer2D::shutdown() {
     if (pipeline_mesh_no_depth_write_ != VK_NULL_HANDLE) {
         vkDestroyPipeline(device_, pipeline_mesh_no_depth_write_, nullptr);
         pipeline_mesh_no_depth_write_ = VK_NULL_HANDLE;
+    }
+    if (pipeline_voxel_ != VK_NULL_HANDLE) {
+        vkDestroyPipeline(device_, pipeline_voxel_, nullptr);
+        pipeline_voxel_ = VK_NULL_HANDLE;
+    }
+    if (pipeline_voxel_no_depth_write_ != VK_NULL_HANDLE) {
+        vkDestroyPipeline(device_, pipeline_voxel_no_depth_write_, nullptr);
+        pipeline_voxel_no_depth_write_ = VK_NULL_HANDLE;
     }
     destroy_mesh_resources();
     if (pipeline_layout_ != VK_NULL_HANDLE) {
@@ -1306,10 +1324,12 @@ void Renderer2D::destroy_mesh_resources() {
 }
 
 bool Renderer2D::create_mesh_pipeline(VkRenderPass render_pass,
-                                       bool depth_write) {
-    VkPipeline& target_pipeline =
-        depth_write ? pipeline_mesh_ : pipeline_mesh_no_depth_write_;
-    const spirv::ShaderWords vert_words = spirv::mesh_vert_words();
+                                       MeshFormat format, bool depth_write) {
+    VkPipeline& target_pipeline = format == MeshFormat::voxel
+        ? (depth_write ? pipeline_voxel_ : pipeline_voxel_no_depth_write_)
+        : (depth_write ? pipeline_mesh_ : pipeline_mesh_no_depth_write_);
+    const spirv::ShaderWords vert_words = format == MeshFormat::voxel
+        ? spirv::voxel_vert_words() : spirv::mesh_vert_words();
     const spirv::ShaderWords frag_words = spirv::mesh_frag_words(tier_.bindless);
     std::uint64_t vert_raw = 0;
     const ws::core::Status vert_module = gpu_->create_shader_module(
@@ -1341,22 +1361,31 @@ bool Renderer2D::create_mesh_pipeline(VkRenderPass render_pass,
     stages[1].module = frag;
     stages[1].pName = "main";
 
-    // r3d::Vertex3D, comment-tied to shaders/mesh.vert and the 32-byte
-    // static_assert in renderer3d.hpp: pos, normal, uv.
+    // Vertex layouts are comment-tied to the public static_asserts. The
+    // packed RGBA16 attribute supplies position.xyz plus the two UV bytes;
+    // the surface attribute supplies (tile, face, AO, light) in one uvec4.
     VkVertexInputBindingDescription vertex_binding{};
-    vertex_binding.stride = static_cast<uint32_t>(sizeof(r3d::Vertex3D));
-    VkVertexInputAttributeDescription attributes[3] = {
+    VkVertexInputAttributeDescription generic_attributes[3] = {
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(r3d::Vertex3D, pos)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(r3d::Vertex3D, normal)},
         {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(r3d::Vertex3D, uv)},
     };
+    VkVertexInputAttributeDescription voxel_attributes[2] = {
+        {0, 0, VK_FORMAT_R16G16B16A16_UINT, offsetof(r3d::VoxelVertex, pos)},
+        {1, 0, VK_FORMAT_R8G8B8A8_UINT, offsetof(r3d::VoxelVertex, tile)},
+    };
+    vertex_binding.stride = static_cast<uint32_t>(
+        format == MeshFormat::voxel ? sizeof(r3d::VoxelVertex)
+                                    : sizeof(r3d::Vertex3D));
     VkPipelineVertexInputStateCreateInfo vertex_input{};
     vertex_input.sType =
         VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vertex_input.vertexBindingDescriptionCount = 1;
     vertex_input.pVertexBindingDescriptions = &vertex_binding;
-    vertex_input.vertexAttributeDescriptionCount = 3;
-    vertex_input.pVertexAttributeDescriptions = attributes;
+    vertex_input.vertexAttributeDescriptionCount =
+        format == MeshFormat::voxel ? 2u : 3u;
+    vertex_input.pVertexAttributeDescriptions = format == MeshFormat::voxel
+        ? voxel_attributes : generic_attributes;
 
     VkPipelineInputAssemblyStateCreateInfo input_assembly{};
     input_assembly.sType =
@@ -1448,8 +1477,11 @@ bool Renderer2D::create_mesh_pipeline(VkRenderPass render_pass,
     }
     name_object(VK_OBJECT_TYPE_PIPELINE,
                 reinterpret_cast<std::uint64_t>(target_pipeline),
-                depth_write ? "r3d mesh pipeline (depth write)"
-                            : "r3d mesh pipeline (no depth write)");
+                format == MeshFormat::voxel
+                    ? (depth_write ? "r3d voxel pipeline (depth write)"
+                                   : "r3d voxel pipeline (no depth write)")
+                    : (depth_write ? "r3d mesh pipeline (depth write)"
+                                   : "r3d mesh pipeline (no depth write)"));
     return true;
 }
 
@@ -1603,89 +1635,14 @@ bool Renderer2D::create_shadow_resources() {
         return false;
     }
 
-    const spirv::ShaderWords vert_words = spirv::shadow_vert_words();
-    std::uint64_t vert_raw = 0;
-    const ws::core::Status module = gpu_->create_shader_module(
-        vert_words.words, vert_words.count, &vert_raw);
-    if (!module) {
-        ws::core::error("ui: r3d - shadow vertex shader module failed: {}",
-                        module.error().message);
+    if (!create_shadow_pipeline(MeshFormat::generic)) {
         return false;
     }
-    VkPipelineShaderStageCreateInfo stage{};
-    stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stage.stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stage.module = gfx::handle_from_u64<VkShaderModule>(vert_raw);
-    stage.pName = "main";
-    VkVertexInputBindingDescription vertex_binding{};
-    vertex_binding.stride = static_cast<uint32_t>(sizeof(r3d::Vertex3D));
-    VkVertexInputAttributeDescription position{
-        0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(r3d::Vertex3D, pos)};
-    VkPipelineVertexInputStateCreateInfo vertex_input{};
-    vertex_input.sType =
-        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vertex_input.vertexBindingDescriptionCount = 1;
-    vertex_input.pVertexBindingDescriptions = &vertex_binding;
-    vertex_input.vertexAttributeDescriptionCount = 1;
-    vertex_input.pVertexAttributeDescriptions = &position;
-    VkPipelineInputAssemblyStateCreateInfo input_assembly{};
-    input_assembly.sType =
-        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkPipelineViewportStateCreateInfo viewport_state{};
-    viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-    viewport_state.viewportCount = 1;
-    viewport_state.scissorCount = 1;
-    VkPipelineRasterizationStateCreateInfo raster{};
-    raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.cullMode = VK_CULL_MODE_NONE;
-    raster.depthBiasEnable = VK_TRUE;
-    raster.depthBiasConstantFactor = 1.25f;
-    raster.depthBiasSlopeFactor = 1.75f;
-    raster.lineWidth = 1.0f;
-    VkPipelineDepthStencilStateCreateInfo depth_state{};
-    depth_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-    depth_state.depthTestEnable = VK_TRUE;
-    depth_state.depthWriteEnable = VK_TRUE;
-    depth_state.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-    VkPipelineMultisampleStateCreateInfo multisample{};
-    multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendStateCreateInfo blend{};  // no color attachments
-    blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    VkDynamicState dynamic_states[2] = {VK_DYNAMIC_STATE_VIEWPORT,
-                                        VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dynamic{};
-    dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynamic.dynamicStateCount = 2;
-    dynamic.pDynamicStates = dynamic_states;
-    VkGraphicsPipelineCreateInfo pipeline_info{};
-    pipeline_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    pipeline_info.stageCount = 1;
-    pipeline_info.pStages = &stage;
-    pipeline_info.pVertexInputState = &vertex_input;
-    pipeline_info.pInputAssemblyState = &input_assembly;
-    pipeline_info.pViewportState = &viewport_state;
-    pipeline_info.pRasterizationState = &raster;
-    pipeline_info.pMultisampleState = &multisample;
-    pipeline_info.pDepthStencilState = &depth_state;
-    pipeline_info.pColorBlendState = &blend;
-    pipeline_info.pDynamicState = &dynamic;
-    pipeline_info.layout = shadow_pipeline_layout_;
-    pipeline_info.renderPass = shadow_pass_;
-    const VkResult err = vkCreateGraphicsPipelines(
-        device_, pipeline_cache_, 1, &pipeline_info, nullptr, &pipeline_shadow_);
-    gpu_->destroy_shader_module(vert_raw);  // baked into the pipeline
-    if (err != VK_SUCCESS) {
-        pipeline_shadow_ = VK_NULL_HANDLE;
-        ws::core::error("ui: r3d - shadow pipeline creation failed ({})",
-                        static_cast<int>(err));
-        return false;
-    }
-    name_object(VK_OBJECT_TYPE_PIPELINE,
-                reinterpret_cast<std::uint64_t>(pipeline_shadow_),
-                "r3d shadow pipeline");
+    // Defer the packed pipeline until a frame actually contains a packed
+    // caster. Besides avoiding an unused compile in the common shadows-off
+    // path, this keeps the old-AMD packed-shadow compiler fault found during
+    // live verification out of ordinary renderer startup. A failed attempt
+    // still disables only packed shadows, never the generic path.
 
     // One-time: every map starts UNDEFINED, but the scene sets promise
     // READ_ONLY, and a frame that records no shadow pass must still leave a
@@ -1745,6 +1702,102 @@ bool Renderer2D::create_shadow_resources() {
     return true;
 }
 
+bool Renderer2D::create_shadow_pipeline(MeshFormat format) {
+    VkPipeline& target = format == MeshFormat::voxel ? pipeline_shadow_voxel_
+                                                     : pipeline_shadow_;
+    const spirv::ShaderWords vert_words = format == MeshFormat::voxel
+        ? spirv::voxel_shadow_vert_words() : spirv::shadow_vert_words();
+    std::uint64_t vert_raw = 0;
+    const ws::core::Status module = gpu_->create_shader_module(
+        vert_words.words, vert_words.count, &vert_raw);
+    if (!module) {
+        ws::core::error("ui: r3d - shadow vertex shader module failed: {}",
+                        module.error().message);
+        return false;
+    }
+    VkPipelineShaderStageCreateInfo stage{};
+    stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stage.stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stage.module = gfx::handle_from_u64<VkShaderModule>(vert_raw);
+    stage.pName = "main";
+    VkVertexInputBindingDescription vertex_binding{};
+    vertex_binding.stride = static_cast<uint32_t>(
+        format == MeshFormat::voxel ? sizeof(r3d::VoxelVertex)
+                                    : sizeof(r3d::Vertex3D));
+    VkVertexInputAttributeDescription position = format == MeshFormat::voxel
+        ? VkVertexInputAttributeDescription{
+              0, 0, VK_FORMAT_R16G16B16A16_UINT, offsetof(r3d::VoxelVertex, pos)}
+        : VkVertexInputAttributeDescription{
+              0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(r3d::Vertex3D, pos)};
+    VkPipelineVertexInputStateCreateInfo vertex_input{};
+    vertex_input.sType =
+        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vertex_input.vertexBindingDescriptionCount = 1;
+    vertex_input.pVertexBindingDescriptions = &vertex_binding;
+    vertex_input.vertexAttributeDescriptionCount = 1;
+    vertex_input.pVertexAttributeDescriptions = &position;
+    VkPipelineInputAssemblyStateCreateInfo input_assembly{};
+    input_assembly.sType =
+        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    input_assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport_state{};
+    viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    viewport_state.viewportCount = 1;
+    viewport_state.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo raster{};
+    raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.depthBiasEnable = VK_TRUE;
+    raster.depthBiasConstantFactor = 1.25f;
+    raster.depthBiasSlopeFactor = 1.75f;
+    raster.lineWidth = 1.0f;
+    VkPipelineDepthStencilStateCreateInfo depth_state{};
+    depth_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    depth_state.depthTestEnable = VK_TRUE;
+    depth_state.depthWriteEnable = VK_TRUE;
+    depth_state.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkPipelineMultisampleStateCreateInfo multisample{};
+    multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendStateCreateInfo blend{};
+    blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    VkDynamicState dynamic_states[2] = {VK_DYNAMIC_STATE_VIEWPORT,
+                                        VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{};
+    dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamic.dynamicStateCount = 2;
+    dynamic.pDynamicStates = dynamic_states;
+    VkGraphicsPipelineCreateInfo pipeline_info{};
+    pipeline_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    pipeline_info.stageCount = 1;
+    pipeline_info.pStages = &stage;
+    pipeline_info.pVertexInputState = &vertex_input;
+    pipeline_info.pInputAssemblyState = &input_assembly;
+    pipeline_info.pViewportState = &viewport_state;
+    pipeline_info.pRasterizationState = &raster;
+    pipeline_info.pMultisampleState = &multisample;
+    pipeline_info.pDepthStencilState = &depth_state;
+    pipeline_info.pColorBlendState = &blend;
+    pipeline_info.pDynamicState = &dynamic;
+    pipeline_info.layout = shadow_pipeline_layout_;
+    pipeline_info.renderPass = shadow_pass_;
+    const VkResult err = vkCreateGraphicsPipelines(
+        device_, pipeline_cache_, 1, &pipeline_info, nullptr, &target);
+    gpu_->destroy_shader_module(vert_raw);
+    if (err != VK_SUCCESS) {
+        target = VK_NULL_HANDLE;
+        ws::core::error("ui: r3d - {} shadow pipeline creation failed ({})",
+                        format == MeshFormat::voxel ? "voxel" : "generic",
+                        static_cast<int>(err));
+        return false;
+    }
+    name_object(VK_OBJECT_TYPE_PIPELINE, reinterpret_cast<std::uint64_t>(target),
+                format == MeshFormat::voxel ? "r3d voxel shadow pipeline"
+                                            : "r3d shadow pipeline");
+    return true;
+}
+
 void Renderer2D::destroy_shadow_resources() {
     // Null-tolerant: create_shadow_resources calls this (through
     // destroy_mesh_resources) on its own partial failures; the caller has
@@ -1753,6 +1806,11 @@ void Renderer2D::destroy_shadow_resources() {
         vkDestroyPipeline(device_, pipeline_shadow_, nullptr);
         pipeline_shadow_ = VK_NULL_HANDLE;
     }
+    if (pipeline_shadow_voxel_ != VK_NULL_HANDLE) {
+        vkDestroyPipeline(device_, pipeline_shadow_voxel_, nullptr);
+        pipeline_shadow_voxel_ = VK_NULL_HANDLE;
+    }
+    voxel_shadow_pipeline_attempted_ = false;
     if (shadow_pipeline_layout_ != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(device_, shadow_pipeline_layout_, nullptr);
         shadow_pipeline_layout_ = VK_NULL_HANDLE;
@@ -1786,8 +1844,27 @@ void Renderer2D::record_shadow_pass(VkCommandBuffer cmd, uint32_t frame_slot) {
         return;
     }
     shadow_fits_[frame_slot] = {};  // no map this frame unless proven below
-    if (pipeline_shadow_ == VK_NULL_HANDLE || !light_.cast_shadows ||
-        mesh_commands_.empty() || frame_slot >= shadow_slots_.size()) {
+    if (!light_.cast_shadows || mesh_commands_.empty() ||
+        frame_slot >= shadow_slots_.size()) {
+        return;
+    }
+    if (pipeline_shadow_voxel_ == VK_NULL_HANDLE &&
+        !voxel_shadow_pipeline_attempted_ &&
+        shadow_pipeline_layout_ != VK_NULL_HANDLE) {
+        const auto packed_caster = [](const MeshCommand& m) {
+            return m.format == MeshFormat::voxel && m.casts_shadow &&
+                   m.gpu_buffer != 0 && m.index_count != 0;
+        };
+        if (std::any_of(mesh_commands_.begin(), mesh_commands_.end(),
+                        packed_caster)) {
+            // One attempt per resource lifetime: a recoverable compilation
+            // failure must not add a pipeline compile to every later frame.
+            voxel_shadow_pipeline_attempted_ = true;
+            (void)create_shadow_pipeline(MeshFormat::voxel);
+        }
+    }
+    if (pipeline_shadow_ == VK_NULL_HANDLE &&
+        pipeline_shadow_voxel_ == VK_NULL_HANDLE) {
         return;
     }
 
@@ -1805,7 +1882,9 @@ void Renderer2D::record_shadow_pass(VkCommandBuffer cmd, uint32_t frame_slot) {
         local.radius = m.bound_radius;
         const r3d::detail::BoundSphere world =
             r3d::detail::world_bound(local, m.transform);
-        if (m.casts_shadow) {
+        if (m.casts_shadow &&
+            (m.format == MeshFormat::voxel ? pipeline_shadow_voxel_
+                                           : pipeline_shadow_) != VK_NULL_HANDLE) {
             casters.push_back(world);
         }
         if (m.receives_shadow) {
@@ -1829,7 +1908,6 @@ void Renderer2D::record_shadow_pass(VkCommandBuffer cmd, uint32_t frame_slot) {
     begin.clearValueCount = 1;
     begin.pClearValues = &clear;
     vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_shadow_);
     VkViewport viewport{};
     viewport.width = static_cast<float>(shadow_map_size_);
     viewport.height = static_cast<float>(shadow_map_size_);
@@ -1839,9 +1917,19 @@ void Renderer2D::record_shadow_pass(VkCommandBuffer cmd, uint32_t frame_slot) {
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     const VkDeviceSize offset = 0;
+    VkPipeline bound_shadow = VK_NULL_HANDLE;
     for (const MeshCommand& m : mesh_commands_) {
         if (!m.casts_shadow || m.gpu_buffer == 0 || m.index_count == 0) {
             continue;
+        }
+        const VkPipeline pipeline = m.format == MeshFormat::voxel
+            ? pipeline_shadow_voxel_ : pipeline_shadow_;
+        if (pipeline == VK_NULL_HANDLE) {
+            continue;
+        }
+        if (pipeline != bound_shadow) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            bound_shadow = pipeline;
         }
         r3d::detail::ShadowPush push{};
         std::memcpy(push.light_vp, fit.view_proj, sizeof push.light_vp);
@@ -1867,13 +1955,19 @@ void Renderer2D::record_shadow_pass(VkCommandBuffer cmd, uint32_t frame_slot) {
 
 bool Renderer2D::upload_mesh(MeshEntry& entry) {
     // One host-visible buffer: the vertices at 0, the u32 indices right
-    // after (vertex bytes are a multiple of 32, so the index offset is
-    // 4-aligned). Synchronous and valid from on_setup(), like a texture
+    // after (32- and 12-byte strides both keep the index offset 4-aligned).
+    // Synchronous and valid from on_setup(), like a texture
     // load. Host-visible rather than staged: a mesh is written once and
     // read per draw, fine for UI-scale scenes; a device-local staged copy
     // is the obvious later upgrade behind this one function.
-    const std::size_t vertex_bytes =
-        entry.vertices.size() * sizeof(r3d::Vertex3D);
+    const bool voxel = entry.format == MeshFormat::voxel;
+    const std::size_t vertex_count = voxel ? entry.voxel_vertices.size()
+                                           : entry.vertices.size();
+    const void* vertex_data = voxel
+        ? static_cast<const void*>(entry.voxel_vertices.data())
+        : static_cast<const void*>(entry.vertices.data());
+    const std::size_t vertex_bytes = vertex_count *
+        (voxel ? sizeof(r3d::VoxelVertex) : sizeof(r3d::Vertex3D));
     const std::size_t index_bytes = entry.indices.size() * sizeof(std::uint32_t);
     gfx::BufferOut buffer{};
     const ws::core::Status created = gpu_->create_buffer(
@@ -1883,18 +1977,19 @@ bool Renderer2D::upload_mesh(MeshEntry& entry) {
     if (!created) {
         ws::core::error("ui: r3d - mesh buffer creation failed ({} vertices, "
                         "{} indices): {}",
-                        entry.vertices.size(), entry.indices.size(),
+                        vertex_count, entry.indices.size(),
                         created.error().message);
         return false;
     }
     auto* bytes = static_cast<unsigned char*>(buffer.mapped);
-    std::memcpy(bytes, entry.vertices.data(), vertex_bytes);
+    std::memcpy(bytes, vertex_data, vertex_bytes);
     std::memcpy(bytes + vertex_bytes, entry.indices.data(), index_bytes);
     gpu_->flush_buffer(buffer.allocation, 0, vertex_bytes + index_bytes);
     entry.gpu_buffer = buffer.buffer;
     entry.gpu_allocation = buffer.allocation;
     entry.gpu_index_offset = vertex_bytes;
-    name_object(VK_OBJECT_TYPE_BUFFER, buffer.buffer, "r3d mesh");
+    name_object(VK_OBJECT_TYPE_BUFFER, buffer.buffer,
+                voxel ? "r3d voxel mesh" : "r3d mesh");
     return true;
 }
 
@@ -2285,8 +2380,22 @@ void Renderer2D::flush(VkCommandBuffer cmd, uint32_t frame_slot,
     // with only meshes has an empty batch and still draws. No mesh pipeline
     // (its creation failed, logged at init) = mesh draws are skipped.
     const bool has_quads = !batch_.empty();
-    const bool has_meshes =
-        pipeline_mesh_ != VK_NULL_HANDLE && !mesh_commands_.empty();
+    const auto mesh_pipeline_for = [&](const MeshCommand& m) {
+        const VkPipeline depth = m.format == MeshFormat::voxel
+            ? pipeline_voxel_ : pipeline_mesh_;
+        const VkPipeline no_depth = m.format == MeshFormat::voxel
+            ? pipeline_voxel_no_depth_write_ : pipeline_mesh_no_depth_write_;
+        return m.depth_write ? depth
+            : (no_depth != VK_NULL_HANDLE ? no_depth : depth);
+    };
+    bool has_meshes = false;
+    for (const MeshCommand& m : mesh_commands_) {
+        if (m.gpu_buffer != 0 && m.index_count != 0 &&
+            mesh_pipeline_for(m) != VK_NULL_HANDLE) {
+            has_meshes = true;
+            break;
+        }
+    }
     if (pipeline_ == VK_NULL_HANDLE || (!has_quads && !has_meshes)) {
         return;
     }
@@ -2497,11 +2606,7 @@ void Renderer2D::flush(VkCommandBuffer cmd, uint32_t frame_slot,
         if (m.camera_epoch == 0 || m.camera_epoch > frame_cameras_.size()) {
             return;  // never recorded outside a block; a guard, not a path
         }
-        VkPipeline mesh_pipeline = m.depth_write
-            ? pipeline_mesh_
-            : (pipeline_mesh_no_depth_write_ != VK_NULL_HANDLE
-                   ? pipeline_mesh_no_depth_write_
-                   : pipeline_mesh_);
+        const VkPipeline mesh_pipeline = mesh_pipeline_for(m);
         if (mesh_pipeline == VK_NULL_HANDLE) return;
         if (mesh_pipeline != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,

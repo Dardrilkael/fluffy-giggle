@@ -6,6 +6,7 @@
 #include "frustum.hpp"
 #include "localized_font.hpp"
 #include "texture_atlas.hpp"
+#include "voxel_packing.hpp"
 
 #include <algorithm>
 #include <array>
@@ -362,8 +363,8 @@ bool VoxelRenderer::upload_result(
   };
 
   // Keep both the CPU conversion buffers and the atomic GPU replacement
-  // staging alive across edits. create_mesh consumes/copies this data before
-  // returning, so one reusable buffer is sufficient for each tile.
+  // staging alive across edits. create_voxel_mesh consumes/copies this data
+  // before returning, so one reusable buffer is sufficient for each tile.
   if (replacement_scratch_.capacity() < tiles.size()) {
     replacement_scratch_.reserve(tiles.size());
     note_growth();
@@ -380,7 +381,7 @@ bool VoxelRenderer::upload_result(
   const auto discard_replacement = [this]() {
     for (const ChunkMesh& chunk : replacement_scratch_) {
       if (chunk.mesh.id != 0u)
-        (void)ws::ui::r3d::destroy_mesh(chunk.mesh);
+        (void)ws::ui::r3d::destroy_voxel_mesh(chunk.mesh);
     }
     replacement_scratch_.clear();
   };
@@ -400,25 +401,25 @@ bool VoxelRenderer::upload_result(
       note_growth();
     }
 
-    for (const CpuMeshVertex& source : cpu.vertices) {
-      ws::ui::r3d::Vertex3D vertex{};
-      for (int axis = 0; axis < 3; ++axis) {
-        vertex.pos[axis] = source.pos[axis];
-        vertex.normal[axis] = source.normal[axis];
-      }
-      vertex.uv[0] = source.uv[0];
-      vertex.uv[1] = source.uv[1];
-      upload_scratch_.vertices.push_back(vertex);
+    auto packed = pack_voxel_mesh(cpu, {cx, cy, cz},
+                                  static_cast<std::uint8_t>(tile));
+    if (!packed.has_value()) {
+      ws::core::log_error(packed.error());
+      discard_replacement();
+      finish_upload();
+      return false;  // Keep the previous complete chunk visible.
     }
-    upload_scratch_.indices.assign(cpu.indices.begin(), cpu.indices.end());
+    upload_scratch_.vertices.assign(packed->vertices.begin(),
+                                    packed->vertices.end());
+    upload_scratch_.indices = std::move(packed->indices);
 
     upload_bytes +=
         static_cast<std::uint64_t>(upload_scratch_.vertices.size()) *
-            sizeof(ws::ui::r3d::Vertex3D) +
+            sizeof(ws::ui::r3d::VoxelVertex) +
         static_cast<std::uint64_t>(upload_scratch_.indices.size()) *
             sizeof(std::uint32_t);
 
-    const auto mesh = ws::ui::r3d::create_mesh(upload_scratch_);
+    const auto mesh = ws::ui::r3d::create_voxel_mesh(upload_scratch_);
     if (!mesh.has_value()) {
       ws::core::log_error(mesh.error());
       discard_replacement();
@@ -436,7 +437,7 @@ bool VoxelRenderer::upload_result(
   for (auto it = chunk_meshes_.begin(); it != chunk_meshes_.end();) {
     if (it->cx == cx && it->cy == cy && it->cz == cz) {
       if (it->mesh.id != 0u)
-        (void)ws::ui::r3d::destroy_mesh(it->mesh);
+        (void)ws::ui::r3d::destroy_voxel_mesh(it->mesh);
       it = chunk_meshes_.erase(it);
     } else {
       ++it;
@@ -540,7 +541,7 @@ void VoxelRenderer::unload_chunk(int cx, int cz) {
   async_mesher_.unload(cx, cz);
   for (auto it = chunk_meshes_.begin(); it != chunk_meshes_.end();) {
     if (it->cx == cx && it->cz == cz) {
-      if (it->mesh.id != 0u) (void)ws::ui::r3d::destroy_mesh(it->mesh);
+      if (it->mesh.id != 0u) (void)ws::ui::r3d::destroy_voxel_mesh(it->mesh);
       it = chunk_meshes_.erase(it);
     } else {
       ++it;
@@ -551,7 +552,7 @@ void VoxelRenderer::unload_chunk(int cx, int cz) {
 void VoxelRenderer::destroy_all() {
   async_mesher_.clear();
   for (const ChunkMesh& chunk : chunk_meshes_)
-    if (chunk.mesh.id != 0u) (void)ws::ui::r3d::destroy_mesh(chunk.mesh);
+    if (chunk.mesh.id != 0u) (void)ws::ui::r3d::destroy_voxel_mesh(chunk.mesh);
   chunk_meshes_.clear();
   replacement_scratch_.clear();
   // Retain CPU geometry and upload staging capacities for later rebuilds.
@@ -649,7 +650,11 @@ void draw_world(const VoxelRenderer& renderer,
       }
     }
 
-    ws::ui::r3d::Transform3D identity{};
+    ws::ui::r3d::Transform3D transform{};
+    const auto origin = section_render_min({chunk.cx, chunk.cy, chunk.cz});
+    transform.translation[0] = origin[0];
+    transform.translation[1] = origin[1];
+    transform.translation[2] = origin[2];
     ws::ui::r3d::MeshMaterial material;
     material.texture =
         chunk.tile >= 0 && chunk.tile < atlas::kTileCount
@@ -664,7 +669,7 @@ void draw_world(const VoxelRenderer& renderer,
       // solid rectangular cut-out cards' shadows.
       material.casts_shadow = false;
     }
-    ws::ui::r3d::draw_mesh(chunk.mesh, identity, material);
+    ws::ui::r3d::draw_voxel_mesh(chunk.mesh, transform, material);
   };
 
   const std::vector<VoxelRenderer::ChunkMesh>& meshes =

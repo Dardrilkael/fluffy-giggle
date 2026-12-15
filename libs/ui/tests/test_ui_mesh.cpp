@@ -14,6 +14,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <cstdint>
 #include <vector>
@@ -271,6 +272,143 @@ TEST_CASE("destroy_mesh: kill, stale rejection, slot reuse") {
     r.frame_end();
     REQUIRE(r.mesh_commands().size() == 1u);
     CHECK(r.mesh_commands()[0].vertex_count == 24u);  // the cube
+}
+
+// --- the packed voxel registry ----------------------------------------------------
+
+namespace {
+
+VoxelMeshData voxel_quad() {
+    VoxelMeshData data;
+    data.vertices.resize(4);
+    const std::uint16_t positions[4][3] = {
+        {0, 0, 0}, {16, 0, 0}, {16, 64, 0}, {0, 64, 0}};
+    const std::uint8_t uvs[4][2] = {{0, 0}, {1, 0}, {1, 2}, {0, 2}};
+    for (std::size_t i = 0; i < data.vertices.size(); ++i) {
+        for (int axis = 0; axis < 3; ++axis) {
+            data.vertices[i].pos[axis] = positions[i][axis];
+        }
+        data.vertices[i].uv[0] = uvs[i][0];
+        data.vertices[i].uv[1] = uvs[i][1];
+        data.vertices[i].tile = 7;
+        data.vertices[i].face = VoxelFace::positive_z;
+        data.vertices[i].ao = 3;
+        data.vertices[i].light = 0;
+    }
+    data.indices = {0, 1, 2, 2, 3, 0};
+    return data;
+}
+
+}  // namespace
+
+TEST_CASE("VoxelVertex: exactly twelve bytes, with the shader's byte offsets") {
+    CHECK(sizeof(Vertex3D) == 32u);  // generic users remain unchanged
+    CHECK(sizeof(VoxelVertex) == 12u);
+    CHECK(offsetof(VoxelVertex, pos) == 0u);
+    CHECK(offsetof(VoxelVertex, uv) == 6u);
+    CHECK(offsetof(VoxelVertex, tile) == 8u);
+    CHECK(offsetof(VoxelVertex, face) == 9u);
+    CHECK(offsetof(VoxelVertex, ao) == 10u);
+    CHECK(offsetof(VoxelVertex, light) == 11u);
+    CHECK(sizeof(VoxelFace) == 1u);
+
+    VoxelMeshData data = voxel_quad();
+    std::array<std::uint8_t, 12> bytes{};
+    std::memcpy(bytes.data(), data.vertices.data(), bytes.size());
+    CHECK(bytes[8] == 7u);
+    CHECK(bytes[9] == static_cast<std::uint8_t>(VoxelFace::positive_z));
+    CHECK(bytes[10] == 3u);
+    CHECK(bytes[11] == 0u);
+}
+
+TEST_CASE("create_voxel_mesh: packed validation and whole-triangle trimming") {
+    Renderer2D r;
+    const auto empty = r.create_voxel_mesh(VoxelMeshData{});
+    REQUIRE(!empty);
+    CHECK(empty.error().code == 6001);
+    CHECK(empty.error().category == std::string("ui"));
+
+    VoxelMeshData data = voxel_quad();
+    data.indices = {0, 1, 4};
+    const auto bad_index = r.create_voxel_mesh(data);
+    REQUIRE(!bad_index);
+    CHECK(bad_index.error().code == 6002);
+
+    data = voxel_quad();
+    data.vertices[2].face = static_cast<VoxelFace>(6);
+    const auto bad_face = r.create_voxel_mesh(data);
+    REQUIRE(!bad_face);
+    CHECK(bad_face.error().code == 6009);
+    data = voxel_quad();
+    data.vertices[0].ao = 4;
+    const auto bad_ao = r.create_voxel_mesh(data);
+    REQUIRE(!bad_ao);
+    CHECK(bad_ao.error().code == 6009);
+
+    data = voxel_quad();
+    data.indices.push_back(3);  // a trailing partial triangle never rides
+    const auto mesh = r.create_voxel_mesh(data);
+    REQUIRE(mesh);
+    CHECK(mesh->id != 0u);
+    r.frame_begin(100.0f, 100.0f);
+    r.begin(ws::ui::r2d::Camera3D{});
+    r.draw_voxel_mesh(*mesh, Transform3D{}, MeshMaterial{});
+    r.frame_end();
+    REQUIRE(r.mesh_commands().size() == 1u);
+    const auto& command = r.mesh_commands()[0];
+    CHECK(command.format == ws::ui::r2d::MeshFormat::voxel);
+    CHECK(command.vertex_count == 4u);
+    CHECK(command.index_count == 6u);
+    CHECK(command.bound_center[0] == 8.0f);
+    CHECK(command.bound_center[1] == 32.0f);
+    CHECK(command.bound_center[2] == 0.0f);
+    CHECK(command.bound_radius == doctest::Approx(std::sqrt(8.0f * 8.0f +
+                                                           32.0f * 32.0f)));
+}
+
+TEST_CASE("voxel and generic handles: stale, reused and wrong-family rejection") {
+    Renderer2D r;
+    const auto generic = r.create_mesh(generate_cube(1.0f));
+    const auto voxel = r.create_voxel_mesh(voxel_quad());
+    REQUIRE(generic);
+    REQUIRE(voxel);
+    CHECK((generic->id & 0xFFFFFu) == 1u);
+    CHECK((voxel->id & 0xFFFFFu) == 2u);
+
+    const auto wrong_generic = r.destroy_mesh(Mesh{voxel->id});
+    REQUIRE(!wrong_generic);
+    CHECK(wrong_generic.error().code == 6003);
+    const auto wrong_voxel = r.destroy_voxel_mesh(VoxelMesh{generic->id});
+    REQUIRE(!wrong_voxel);
+    CHECK(wrong_voxel.error().code == 6003);
+
+    r.frame_begin(100.0f, 100.0f);
+    r.begin(ws::ui::r2d::Camera3D{});
+    r.draw_mesh(Mesh{voxel->id}, Transform3D{}, MeshMaterial{});
+    r.draw_voxel_mesh(VoxelMesh{generic->id}, Transform3D{}, MeshMaterial{});
+    r.frame_end();
+    CHECK(r.mesh_commands().empty());
+
+    REQUIRE(r.destroy_voxel_mesh(*voxel));
+    const auto stale = r.destroy_voxel_mesh(*voxel);
+    REQUIRE(!stale);
+    CHECK(stale.error().code == 6003);
+    const auto reused = r.create_voxel_mesh(voxel_quad());
+    REQUIRE(reused);
+    CHECK((reused->id & 0xFFFFFu) == 2u);
+    CHECK(reused->id != voxel->id);
+
+    r.frame_begin(100.0f, 100.0f);
+    r.begin(ws::ui::r2d::Camera3D{});
+    r.draw_voxel_mesh(*voxel, Transform3D{}, MeshMaterial{});  // stale
+    r.draw_voxel_mesh(*reused, Transform3D{}, MeshMaterial{});
+    r.draw_mesh(*generic, Transform3D{}, MeshMaterial{});
+    r.frame_end();
+    REQUIRE(r.mesh_commands().size() == 2u);
+    CHECK(r.mesh_commands()[0].format == ws::ui::r2d::MeshFormat::voxel);
+    CHECK(r.mesh_commands()[0].vertex_count == 4u);
+    CHECK(r.mesh_commands()[1].format == ws::ui::r2d::MeshFormat::generic);
+    CHECK(r.mesh_commands()[1].vertex_count == 24u);
 }
 
 // --- the recording rules ----------------------------------------------------------

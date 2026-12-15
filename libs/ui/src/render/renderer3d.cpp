@@ -38,6 +38,7 @@ constexpr int kErrBadDir = 6004;     // set_light: zero direction
 constexpr int kErrGpuUpload = 6005;  // create_mesh: the GPU buffer failed
 // (6006 too_many_lights, 6007 bad_light, 6008 outside_frame live with
 // Renderer2D::add_point_light.)
+constexpr int kErrBadVoxelVertex = 6009;  // face > 5 or AO > 3
 
 // Handle packing - the Texture contract verbatim (renderer2d.h's
 // kSlotMask/kGenShift/kGenMask): 20-bit slot, 12-bit generation.
@@ -84,7 +85,7 @@ namespace ws::ui::r2d {
 // (Phase 2) draws its buffers from the same place. These are the
 // registry's table-facing helpers; Renderer2D owns the storage.
 
-bool Renderer2D::mesh_alive(r3d::Mesh mesh) const {
+bool Renderer2D::mesh_alive(r3d::Mesh mesh, MeshFormat expected) const {
     if (mesh.id == 0) {
         return false;
     }
@@ -92,21 +93,56 @@ bool Renderer2D::mesh_alive(r3d::Mesh mesh) const {
     if (slot >= meshes_.size()) {
         return false;
     }
-    return meshes_[slot].generation == mesh_generation(mesh.id);
+    return meshes_[slot].generation == mesh_generation(mesh.id) &&
+           meshes_[slot].format == expected;
 }
 
 ws::core::Result<r3d::Mesh> Renderer2D::create_mesh(const r3d::MeshData& data) {
-    if (data.vertices.empty()) {
+    MeshEntry entry;
+    entry.vertices = data.vertices;
+    entry.indices = data.indices;
+    return create_mesh_entry(std::move(entry), "r3d::create_mesh");
+}
+
+ws::core::Result<r3d::VoxelMesh> Renderer2D::create_voxel_mesh(
+    const r3d::VoxelMeshData& data) {
+    MeshEntry entry;
+    entry.format = MeshFormat::voxel;
+    entry.voxel_vertices = data.vertices;
+    entry.indices = data.indices;
+    const auto created =
+        create_mesh_entry(std::move(entry), "r3d::create_voxel_mesh");
+    if (!created) {
+        return ws::core::unexpected<ws::core::Error>(created.error());
+    }
+    return r3d::VoxelMesh{created->id};
+}
+
+ws::core::Result<r3d::Mesh> Renderer2D::create_mesh_entry(
+    MeshEntry data, const char* operation) {
+    const std::size_t vertex_count = data.format == MeshFormat::voxel
+        ? data.voxel_vertices.size() : data.vertices.size();
+    if (vertex_count == 0) {
         return make_error(
-            kErrEmptyMesh, "r3d::create_mesh - no vertices in the mesh");
+            kErrEmptyMesh, std::string(operation) + " - no vertices in the mesh");
+    }
+    if (data.format == MeshFormat::voxel) {
+        for (const r3d::VoxelVertex& vertex : data.voxel_vertices) {
+            if (static_cast<std::uint8_t>(vertex.face) > 5 || vertex.ao > 3) {
+                return make_error(
+                    kErrBadVoxelVertex,
+                    std::string(operation) +
+                        " - every face must be 0..5 and AO must be 0..3");
+            }
+        }
     }
     for (const std::uint32_t index : data.indices) {
-        if (index >= data.vertices.size()) {
+        if (index >= vertex_count) {
             return make_error(
-                kErrBadIndex, "r3d::create_mesh - index " +
+                kErrBadIndex, std::string(operation) + " - index " +
                                   std::to_string(index) +
                                   " >= vertex count " +
-                                  std::to_string(data.vertices.size()));
+                                  std::to_string(vertex_count));
         }
     }
     // Slot 0 mirrors the texture registry's white row: the reserved
@@ -127,19 +163,21 @@ ws::core::Result<r3d::Mesh> Renderer2D::create_mesh(const r3d::MeshData& data) {
     if (entry.generation == 0) {
         entry.generation = 1;  // 0 is the "never used" sentinel's own value
     }
-    entry.vertices = data.vertices;
-    entry.indices = data.indices;
+    entry.format = data.format;
+    entry.vertices = std::move(data.vertices);
+    entry.voxel_vertices = std::move(data.voxel_vertices);
+    entry.indices = std::move(data.indices);
     // A trailing partial triangle never rides: the count rounds down.
     entry.indices.resize(entry.indices.size() / 3 * 3);
     // The local bounding sphere (the shadow fit's input), once, here.
-    {
-        const r3d::detail::BoundSphere bound =
-            r3d::detail::bound_of(entry.vertices.data(), entry.vertices.size());
-        for (int i = 0; i < 3; ++i) {
-            entry.bound_center[i] = bound.center[i];
-        }
-        entry.bound_radius = bound.radius;
+    const r3d::detail::BoundSphere bound = entry.format == MeshFormat::voxel
+        ? r3d::detail::bound_of(entry.voxel_vertices.data(),
+                                entry.voxel_vertices.size())
+        : r3d::detail::bound_of(entry.vertices.data(), entry.vertices.size());
+    for (int i = 0; i < 3; ++i) {
+        entry.bound_center[i] = bound.center[i];
     }
+    entry.bound_radius = bound.radius;
     // The GPU copy (Phase 2), when a device is up. A mesh with no whole
     // triangle draws nothing and needs no buffer. A failed upload fails the
     // create whole - the slot goes back to the freelist with a bumped
@@ -148,23 +186,37 @@ ws::core::Result<r3d::Mesh> Renderer2D::create_mesh(const r3d::MeshData& data) {
         !upload_mesh(entry)) {
         entry.vertices.clear();
         entry.vertices.shrink_to_fit();
+        entry.voxel_vertices.clear();
+        entry.voxel_vertices.shrink_to_fit();
         entry.indices.clear();
         entry.indices.shrink_to_fit();
         entry.generation = (entry.generation + 1) & kMeshGenMask;
         free_mesh_slots_.push_back(slot);
         return make_error(
             kErrGpuUpload,
-            "r3d::create_mesh - the GPU buffer for the mesh could not be "
-            "created (see the log for the allocator's answer)");
+            std::string(operation) +
+                " - the GPU buffer for the mesh could not be created "
+                "(see the log for the allocator's answer)");
     }
     return r3d::Mesh{(entry.generation << kMeshGenShift) | slot};
 }
 
 ws::core::Status Renderer2D::destroy_mesh(r3d::Mesh mesh) {
-    if (mesh.id == 0 || !mesh_alive(mesh)) {
+    return destroy_mesh_entry(mesh, MeshFormat::generic);
+}
+
+ws::core::Status Renderer2D::destroy_voxel_mesh(r3d::VoxelMesh mesh) {
+    return destroy_mesh_entry(r3d::Mesh{mesh.id}, MeshFormat::voxel);
+}
+
+ws::core::Status Renderer2D::destroy_mesh_entry(r3d::Mesh mesh,
+                                                MeshFormat expected) {
+    if (mesh.id == 0 || !mesh_alive(mesh, expected)) {
         return make_error(
             kErrUnknownMesh,
-            "r3d::destroy_mesh - the handle names no live mesh");
+            expected == MeshFormat::voxel
+                ? "r3d::destroy_voxel_mesh - the handle names no live voxel mesh"
+                : "r3d::destroy_mesh - the handle names no live generic mesh");
     }
     const std::uint32_t slot = mesh_slot(mesh.id);
     MeshEntry& entry = meshes_[slot];
@@ -183,6 +235,8 @@ ws::core::Status Renderer2D::destroy_mesh(r3d::Mesh mesh) {
     }
     entry.vertices.clear();
     entry.vertices.shrink_to_fit();
+    entry.voxel_vertices.clear();
+    entry.voxel_vertices.shrink_to_fit();
     entry.indices.clear();
     entry.indices.shrink_to_fit();
     entry.generation = (entry.generation + 1) & kMeshGenMask;
@@ -194,6 +248,7 @@ void Renderer2D::record_mesh(const r3d::MeshMaterial& material,
                               const r3d::Transform3D& transform,
                               const MeshEntry& entry) {
     MeshCommand cmd;
+    cmd.format = entry.format;
     cmd.camera_epoch = current_epoch_;
     cmd.sort_layer = current_layer_;
     const float* clip = active_clip();
@@ -225,7 +280,9 @@ void Renderer2D::record_mesh(const r3d::MeshMaterial& material,
     }
     cmd.texture = texture;
     cmd.transform = transform;
-    cmd.vertex_count = static_cast<std::uint32_t>(entry.vertices.size());
+    cmd.vertex_count = static_cast<std::uint32_t>(
+        entry.format == MeshFormat::voxel ? entry.voxel_vertices.size()
+                                          : entry.vertices.size());
     cmd.index_count = static_cast<std::uint32_t>(entry.indices.size());
     cmd.gpu_buffer = entry.gpu_buffer;
     cmd.gpu_index_offset = entry.gpu_index_offset;
@@ -619,6 +676,35 @@ ws::core::Status destroy_mesh(Mesh mesh) {
     return make_error(
         kErrNoApp,
         "r3d::destroy_mesh - no app is running (headless: no renderer, "
+        "no mesh registry)");
+}
+
+void draw_voxel_mesh(VoxelMesh mesh, const Transform3D& transform,
+                     const MeshMaterial& material) {
+    if (r2d::Renderer2D* active = r2d::active_renderer()) {
+        active->draw_voxel_mesh(mesh, transform, material);
+    } else {
+        r2d::warn_no_app_r3d("draw_voxel_mesh");
+    }
+}
+
+ws::core::Result<VoxelMesh> create_voxel_mesh(const VoxelMeshData& data) {
+    if (r2d::Renderer2D* active = r2d::active_renderer()) {
+        return active->create_voxel_mesh(data);
+    }
+    return make_error(
+        kErrNoApp,
+        "r3d::create_voxel_mesh - no app is running (headless: no renderer, "
+        "no mesh registry)");
+}
+
+ws::core::Status destroy_voxel_mesh(VoxelMesh mesh) {
+    if (r2d::Renderer2D* active = r2d::active_renderer()) {
+        return active->destroy_voxel_mesh(mesh);
+    }
+    return make_error(
+        kErrNoApp,
+        "r3d::destroy_voxel_mesh - no app is running (headless: no renderer, "
         "no mesh registry)");
 }
 

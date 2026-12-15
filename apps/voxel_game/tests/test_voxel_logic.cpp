@@ -27,6 +27,7 @@
 
 #include "async_mesher.hpp"
 #include "bench.hpp"
+#include "chunk_mesher.hpp"
 #include "frustum.hpp"
 #include "perf.hpp"
 #include "menu.hpp"
@@ -38,6 +39,7 @@
 #include "world.hpp"
 #include "inventory.hpp"
 #include "voxel_audio.hpp"
+#include "voxel_packing.hpp"
 
 namespace {
 
@@ -1459,6 +1461,238 @@ TEST_CASE("perf: frame evidence structs start clear and duration conversion is e
 }
 
 
+TEST_CASE("packed meshing: section origins, faces, UVs and winding are exact") {
+  using ws::ui::r3d::VoxelFace;
+  voxel::CpuMeshData source;
+  source.vertices.resize(6);
+  const float origin[3] = {-32.0f, -64.0f, -48.0f};
+  const float normals[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
+                               {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  for (std::size_t i = 0; i < source.vertices.size(); ++i) {
+    source.vertices[i].pos[0] = origin[0] + static_cast<float>(i);
+    source.vertices[i].pos[1] = origin[1] - 64.0f;
+    source.vertices[i].pos[2] = origin[2] - 16.0f;
+    source.vertices[i].uv[0] = static_cast<float>(i);
+    source.vertices[i].uv[1] = 255.0f;
+    for (int axis = 0; axis < 3; ++axis)
+      source.vertices[i].normal[axis] = normals[i][axis];
+  }
+  source.indices = {0, 1, 2, 2, 3, 0, 4, 5, 0};
+  const auto packed = voxel::pack_voxel_mesh(source, {-2, 1, 3}, 7);
+  REQUIRE(packed.has_value());
+  REQUIRE(packed->vertices.size() == source.vertices.size());
+  CHECK(packed->indices == source.indices);
+  for (std::size_t i = 0; i < packed->vertices.size(); ++i) {
+    CHECK(packed->vertices[i].pos[0] == i);
+    CHECK(packed->vertices[i].pos[1] == 0);
+    CHECK(packed->vertices[i].pos[2] == 0);
+    CHECK(packed->vertices[i].uv[0] == i);
+    CHECK(packed->vertices[i].uv[1] == 255);
+    CHECK(packed->vertices[i].tile == 7);
+    CHECK(packed->vertices[i].face == static_cast<VoxelFace>(i));
+    CHECK(packed->vertices[i].ao == 3);
+    CHECK(packed->vertices[i].light == 0);
+  }
+}
+
+TEST_CASE("packed meshing: real mesher pins every face, tile and supplied vertex") {
+  using ws::ui::r3d::VoxelFace;
+  struct BlockCase {
+    voxel::Block block;
+    int tiles[6];
+  };
+  constexpr BlockCase cases[] = {
+      {voxel::Block::grass, {0, 1, 2, 2, 2, 2}},
+      {voxel::Block::wood, {4, 4, 5, 5, 5, 5}},
+  };
+  // kFaces is top/bottom/east/west/south/north. These are hand-derived
+  // RENDER-space corners for the single cell at game (71,72,73), in the
+  // mesher's documented 0,1,2 / 2,3,0 quad order.
+  constexpr float expected_positions[6][4][3] = {
+      {{71, -73, -74}, {72, -73, -74}, {72, -73, -73}, {71, -73, -73}},
+      {{71, -72, -73}, {72, -72, -73}, {72, -72, -74}, {71, -72, -74}},
+      {{72, -72, -74}, {72, -72, -73}, {72, -73, -73}, {72, -73, -74}},
+      {{71, -72, -73}, {71, -72, -74}, {71, -73, -74}, {71, -73, -73}},
+      {{71, -72, -74}, {72, -72, -74}, {72, -73, -74}, {71, -73, -74}},
+      {{72, -72, -73}, {71, -72, -73}, {71, -73, -73}, {72, -73, -73}},
+  };
+  constexpr float expected_normals[6][3] = {
+      {0, -1, 0}, {0, 1, 0}, {1, 0, 0},
+      {-1, 0, 0}, {0, 0, -1}, {0, 0, 1},
+  };
+  constexpr VoxelFace expected_faces[] = {
+      VoxelFace::negative_y, VoxelFace::positive_y,
+      VoxelFace::positive_x, VoxelFace::negative_x,
+      VoxelFace::negative_z, VoxelFace::positive_z,
+  };
+  constexpr int expected_uv[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
+
+  for (const BlockCase& block_case : cases) {
+    voxel::ChunkMeshSnapshot snapshot{};
+    snapshot.cx = 4;
+    snapshot.cy = 1;
+    snapshot.cz = 4;
+    snapshot.blocks[voxel::ChunkMeshSnapshot::index(7, 8, 9)] =
+        block_case.block;
+    std::vector<voxel::CpuMeshData> meshes;
+    voxel::mesh_chunk_snapshot(snapshot, meshes);
+    REQUIRE(meshes.size() == static_cast<std::size_t>(voxel::atlas::kTileCount));
+
+    std::vector<ws::ui::r3d::VoxelMeshData> packed(meshes.size());
+    for (std::size_t tile = 0; tile < meshes.size(); ++tile) {
+      if (meshes[tile].vertices.empty()) continue;
+      auto converted = voxel::pack_voxel_mesh(
+          meshes[tile], {4, 1, 4}, static_cast<std::uint8_t>(tile));
+      REQUIRE(converted.has_value());
+      packed[tile] = std::move(*converted);
+    }
+
+    std::size_t visible_faces = 0;
+    for (int fi = 0; fi < 6; ++fi) {
+      CAPTURE(static_cast<int>(block_case.block));
+      CAPTURE(fi);
+      const int expected_tile = block_case.tiles[fi];
+      const voxel::CpuMeshData* quad_mesh = nullptr;
+      std::size_t quad = 0;
+      for (std::size_t tile = 0; tile < meshes.size(); ++tile) {
+        const auto& mesh = meshes[tile];
+        REQUIRE(mesh.vertices.size() % 4 == 0);
+        for (std::size_t q = 0; q < mesh.vertices.size() / 4; ++q) {
+          const auto& vertex = mesh.vertices[q * 4];
+          bool normal_matches = true;
+          for (int axis = 0; axis < 3; ++axis) {
+            normal_matches &=
+                vertex.normal[axis] == expected_normals[fi][axis];
+          }
+          if (!normal_matches) continue;
+          ++visible_faces;
+          quad_mesh = &mesh;
+          quad = q;
+          CHECK(static_cast<int>(tile) == expected_tile);
+        }
+      }
+      REQUIRE(quad_mesh != nullptr);
+      REQUIRE(quad_mesh->indices.size() == quad_mesh->vertices.size() / 4 * 6);
+      const std::uint32_t base = static_cast<std::uint32_t>(quad * 4);
+      const std::size_t index = quad * 6;
+      const std::uint32_t expected_indices[] = {
+          base, base + 1, base + 2, base + 2, base + 3, base};
+      for (std::size_t i = 0; i < 6; ++i) {
+        CHECK(quad_mesh->indices[index + i] == expected_indices[i]);
+      }
+
+      const auto& packed_mesh = packed[static_cast<std::size_t>(expected_tile)];
+      REQUIRE(packed_mesh.vertices.size() == quad_mesh->vertices.size());
+      CHECK(packed_mesh.indices == quad_mesh->indices);
+      for (std::size_t corner = 0; corner < 4; ++corner) {
+        const auto& source = quad_mesh->vertices[quad * 4 + corner];
+        const auto& output = packed_mesh.vertices[quad * 4 + corner];
+        for (int axis = 0; axis < 3; ++axis) {
+          CHECK(source.pos[axis] == expected_positions[fi][corner][axis]);
+          CHECK(source.normal[axis] == expected_normals[fi][axis]);
+        }
+        CHECK(source.uv[0] == expected_uv[corner][0]);
+        CHECK(source.uv[1] == expected_uv[corner][1]);
+        CHECK(output.uv[0] == expected_uv[corner][0]);
+        CHECK(output.uv[1] == expected_uv[corner][1]);
+        CHECK(output.tile == expected_tile);
+        CHECK(output.face == expected_faces[fi]);
+        CHECK(output.ao == 3);
+        CHECK(output.light == 0);
+
+        // Reproduce the shader's local-position read and the game's draw
+        // translation. The result must be the original render-space vertex.
+        const auto origin = voxel::section_render_min({4, 1, 4});
+        const float restored[] = {
+            origin[0] + static_cast<float>(output.pos[0]),
+            origin[1] + static_cast<float>(output.pos[1]),
+            origin[2] + static_cast<float>(output.pos[2]),
+        };
+        for (int axis = 0; axis < 3; ++axis) {
+          CHECK(restored[axis] == source.pos[axis]);
+        }
+      }
+
+      const auto& p = quad_mesh->vertices;
+      const std::size_t v = quad * 4;
+      float edge1[3], edge2[3], cross[3];
+      for (int axis = 0; axis < 3; ++axis) {
+        edge1[axis] = p[v + 1].pos[axis] - p[v].pos[axis];
+        edge2[axis] = p[v + 2].pos[axis] - p[v].pos[axis];
+      }
+      cross[0] = edge1[1] * edge2[2] - edge1[2] * edge2[1];
+      cross[1] = edge1[2] * edge2[0] - edge1[0] * edge2[2];
+      cross[2] = edge1[0] * edge2[1] - edge1[1] * edge2[0];
+      const float facing = cross[0] * expected_normals[fi][0] +
+                           cross[1] * expected_normals[fi][1] +
+                           cross[2] * expected_normals[fi][2];
+      CHECK(facing > 0.0f);
+    }
+    CHECK(visible_faces == 6);
+  }
+}
+
+TEST_CASE("meshing: every solid neighbor suppresses exactly the shared faces") {
+  constexpr int kCells = voxel::kBlocksPerChunk;
+  for (int fi = 0; fi < 6; ++fi) {
+    CAPTURE(fi);
+    voxel::ChunkMeshSnapshot snapshot{};
+    snapshot.blocks[voxel::ChunkMeshSnapshot::index(7, 8, 9)] =
+        voxel::Block::grass;
+    const auto& face = voxel::meshing::kFaces[fi];
+    snapshot.blocks[voxel::ChunkMeshSnapshot::index(
+        7 + face.dx, 8 + face.dy, 9 + face.dz)] = voxel::Block::stone;
+    const auto classified = voxel::meshing::classify_chunk_faces(snapshot);
+    const std::size_t center = static_cast<std::size_t>(
+        voxel::block_index(7, 8, 9));
+    const std::size_t neighbor = static_cast<std::size_t>(voxel::block_index(
+        7 + face.dx, 8 + face.dy, 9 + face.dz));
+    CHECK(classified[static_cast<std::size_t>(fi) * kCells + center] == -1);
+    CHECK(classified[static_cast<std::size_t>(fi ^ 1) * kCells + neighbor] == -1);
+    for (int other = 0; other < 6; ++other) {
+      if (other == fi) continue;
+      const int expected = voxel::atlas::kTileFor
+          [static_cast<std::size_t>(voxel::Block::grass)][other];
+      CHECK(classified[static_cast<std::size_t>(other) * kCells + center] ==
+            expected);
+    }
+  }
+}
+
+TEST_CASE("packed meshing: lossy or invalid conversion fails before upload") {
+  voxel::CpuMeshData source;
+  source.vertices.resize(1);
+  source.vertices[0].normal[1] = 1.0f;
+  source.indices = {0, 0, 0};
+  CHECK(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+
+  source.vertices[0].pos[0] = 0.5f;
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  source.vertices[0].pos[0] = -1.0f;
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  source.vertices[0].pos[0] = std::numeric_limits<float>::infinity();
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  source.vertices[0].pos[0] = 0.0f;
+  source.vertices[0].pos[1] = -65.0f;  // below the section's render-space minimum
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  source.vertices[0].pos[1] = 0.0f;
+  source.vertices[0].pos[2] = -17.0f;  // render -Z follows the same rule
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  source.vertices[0].pos[2] = 0.0f;
+
+  source.vertices[0].uv[1] = 256.0f;
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  source.vertices[0].uv[1] = -1.0f;
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  source.vertices[0].uv[1] = 0.0f;
+
+  source.vertices[0].normal[0] = 1.0f;
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  source.vertices[0].normal[0] = 0.0f;
+  source.vertices[0].normal[1] = 0.0f;
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+}
+
 TEST_CASE("meshing: CPU chunk geometry has valid indices and finite attributes") {
   voxel::World world;
   world.generate(0x4D455348u);
@@ -1469,6 +1703,11 @@ TEST_CASE("meshing: CPU chunk geometry has valid indices and finite attributes")
     CHECK(chunk.geometry.vertices.size() % 4 == 0);
     CHECK(chunk.geometry.indices.size() % 6 == 0);
     CHECK_FALSE(chunk.geometry.indices.empty());
+    const auto packed = voxel::pack_voxel_mesh(
+        chunk.geometry, {4, 0, 4}, static_cast<std::uint8_t>(chunk.tile));
+    REQUIRE(packed.has_value());
+    CHECK(packed->vertices.size() == chunk.geometry.vertices.size());
+    CHECK(packed->indices == chunk.geometry.indices);
     for (const std::uint32_t index : chunk.geometry.indices)
       CHECK(index < chunk.geometry.vertices.size());
     for (const auto& vertex : chunk.geometry.vertices) {

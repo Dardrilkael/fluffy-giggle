@@ -577,36 +577,50 @@ void Renderer2D::draw_quad(float x, float y, float z, float w, float h,
 
 void Renderer2D::draw_mesh(r3d::Mesh mesh, const r3d::Transform3D& transform,
                            const r3d::MeshMaterial& material) {
+    draw_mesh_entry(mesh, MeshFormat::generic, transform, material,
+                    "r3d::draw_mesh");
+}
+
+void Renderer2D::draw_voxel_mesh(r3d::VoxelMesh mesh,
+                                 const r3d::Transform3D& transform,
+                                 const r3d::MeshMaterial& material) {
+    draw_mesh_entry(r3d::Mesh{mesh.id}, MeshFormat::voxel, transform, material,
+                    "r3d::draw_voxel_mesh");
+}
+
+void Renderer2D::draw_mesh_entry(r3d::Mesh mesh, MeshFormat expected,
+                                 const r3d::Transform3D& transform,
+                                 const r3d::MeshMaterial& material,
+                                 const char* operation) {
     // The 3D billboard rule verbatim, one gate ladder: no active frame,
     // no open block, a 2D block, a dead handle, a degenerate transform -
     // each warns once per frame and records nothing.
-    if (!accept("draw_mesh")) {
+    if (!accept(operation)) {
         return;
     }
     if (!camera_stashed_) {
-        warn_drop("draw_mesh");  // outside any begin()/end() block
+        warn_drop(operation);  // outside any begin()/end() block
         return;
     }
     if (!current_perspective_) {
-        warn_kind("draw_mesh");  // a 2D block is open: the wrong kind
+        warn_kind(operation);  // a 2D block is open: the wrong kind
         return;
     }
-    if (!mesh_alive(mesh)) {
+    if (!mesh_alive(mesh, expected)) {
         if (!(warned_mask_ & kWarnMeshUnknown)) {
             warned_mask_ |= kWarnMeshUnknown;
-            ws::core::warn("ui: r3d::draw_mesh dropped - mesh handle {} "
-                           "names no live mesh (destroyed, stale, or never "
-                           "created)",
-                           mesh.id);
+            ws::core::warn("ui: {} dropped - mesh handle {} names no live "
+                           "mesh of that vertex format (destroyed, stale, "
+                           "wrong family, or never created)",
+                           operation, mesh.id);
         }
         return;
     }
     if (transform.scale <= 0.0f) {
         if (!(warned_mask_ & kWarnMeshTransform)) {
             warned_mask_ |= kWarnMeshTransform;
-            ws::core::warn("ui: r3d::draw_mesh dropped - transform scale "
-                           "{} is not positive",
-                           transform.scale);
+            ws::core::warn("ui: {} dropped - transform scale {} is not positive",
+                           operation, transform.scale);
         }
         return;
     }

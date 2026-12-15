@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <array>
 #include <compare>
 
 #include <ws/world/coords.hpp>
@@ -58,6 +59,17 @@ struct SectionCoord {
   int z = 0;
   [[nodiscard]] auto operator<=>(const SectionCoord&) const = default;
 };
+
+// Minimum render-space corner of a section. game_to_render is (x,-y,-z), so
+// increasing game Y/Z move toward this corner from the section's high edge.
+// Packed vertices and their draw translation share this one origin; bounds
+// and both mesh shaders can therefore use the ordinary origin + local rule.
+[[nodiscard]] constexpr std::array<float, 3> section_render_min(
+    SectionCoord section) noexcept {
+  return {static_cast<float>(section.x * kChunkSizeX),
+          static_cast<float>(-section.y * kChunkSizeY - kChunkSizeY),
+          static_cast<float>(-section.z * kChunkSizeZ - kChunkSizeZ)};
+}
 
 struct SectionCell {
   SectionCoord section{};

@@ -82,9 +82,18 @@ inline ShaderWords mesh_frag_words(bool bindless) {
     }
     return {kMeshFragSpv, sizeof(kMeshFragSpv) / sizeof(kMeshFragSpv[0])};
 }
+// The packed-voxel main vertex stage; mesh.frag is shared with generic meshes.
+inline ShaderWords voxel_vert_words() {
+    return {kVoxelVertSpv, sizeof(kVoxelVertSpv) / sizeof(kVoxelVertSpv[0])};
+}
 // The shadow-map pass's vertex stage (depth-only; no fragment stage).
 inline ShaderWords shadow_vert_words() {
     return {kShadowVertSpv, sizeof(kShadowVertSpv) / sizeof(kShadowVertSpv[0])};
+}
+// The packed-voxel shadow-map vertex stage (depth-only; no fragment stage).
+inline ShaderWords voxel_shadow_vert_words() {
+    return {kVoxelShadowVertSpv,
+            sizeof(kVoxelShadowVertSpv) / sizeof(kVoxelShadowVertSpv[0])};
 }
 
 }  // namespace ws::ui::r2d::spirv

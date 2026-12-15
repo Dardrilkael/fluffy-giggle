@@ -449,6 +449,32 @@ reference host. GPU timestamps cover the completed renderer command buffer,
 not individual render passes. The declared 1080p/60 FPS, 2020-or-newer 6 GB
 GTX 1660 / RX 5600-class target and its frame/hitch gates remain open.
 
+T4.2 adds r3d's packed terrain family: exactly 12-byte `VoxelVertex` (three
+chunk-local `u16` positions, two byte UV repeats, tile/face/AO/light), 32-bit
+indices, typed `VoxelMesh` handles and create/destroy/draw APIs. Registry entries
+and commands carry explicit generic/voxel identity; generic 32-byte `Vertex3D`
+and its crack/target-overlay callers are unchanged. Packed main/no-depth-write/
+shadow pipelines share generic materials, lighting and replay ordering. The
+owner-thread packing conversion and draw translation share `section_render_min`
+(the minimum render-space corner): every local axis is `value-minimum`, and the
+shaders reconstruct `minimum+local` without another reflection. This preserves
+the mesher's `(x,-y,-z)` positions and winding. Vulkan sees RGBA16 position+UV
+and RGBA8 surface integer attributes within the same 12-byte stride. The packed shadow
+pipeline is deferred until a packed caster is submitted, keeping its old-AMD
+compiler fault out of shadows-off startup; shadow-enabled acceptance on that
+reference driver remains unproven. Terrain buffers stay
+host-visible, one allocation per section/tile mesh; render-class batching and
+device-local suballocation remain T4.3/T4.4. Twelve accepted Release captures
+from one corrected build reduced settled-512 identical-topology upload bytes by
+52.63% and peak private process memory from 870.117 to 719.391 MiB. Settled
+update/wall/GPU p95 is 14.007/19.138/6.954 ms versus T4.1's
+13.583/18.721/6.587 ms; the 5.57% GPU p95 regression is outside its tight
+same-build noise band and remains a documented reference-host cost. The
+standard 512 capture is still a streaming transient. Complete measurements,
+CPU conversion costs, startup/conversion fixes and anomalies are in
+`benchmark-results/voxel-t42/` and its task report; declared-target acceptance
+remains open.
+
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the
 background, selects a deterministic safe spawn from final generated content

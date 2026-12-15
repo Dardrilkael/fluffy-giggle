@@ -424,15 +424,30 @@ production-plan task that changes ownership or behavior edits this list
   targetable.
 
 **Rendering**
-- Rendering goes through the generic `ws::ui` r3d path: 32-byte
-  `Vertex3D`, one mesh handle per vertical section per tile, one directional
-  light, one fitted orthographic shadow map (opt-in for benchmark experiments
-  only, disabled in the normal scene), no instancing, indirect draws or
-  LOD (plan Phase 4). T2.5 chose two 16×64×16 sections per 128-high column;
-  its CPU staging/visibility metrics are not GPU frame percentiles. The fixed
-  distance-64 regression still uses the legacy 64-high generator, so its
-  startup/geometry figures are not interchangeable with the production-layout
-  benchmark. No declared-target-GPU p95/p99 or hitch acceptance exists yet.
+- Terrain uses the packed `ws::ui::r3d` voxel path: 12-byte `VoxelVertex`
+  (chunk-local `u16` positions, byte UV repeats, tile, face, AO and reserved
+  light), 32-bit indices and one mesh handle per vertical section per tile.
+  Crack/target overlays still use generic 32-byte `Vertex3D`. Both families
+  share one directional light and one fitted orthographic shadow map (opt-in
+  for benchmark experiments only, disabled in the normal scene). There is no
+  render-class batching, instancing, indirect draw, device-local suballocation
+  or LOD yet (plan Phase 4); mesh buffers remain host-visible, one allocation
+  per mesh. T2.5 chose two 16×64×16 sections per 128-high column; its CPU
+  staging/visibility metrics are not GPU frame percentiles. Packed shadow
+  compilation is lazy, and shadow-enabled correctness on the old-AMD reference
+  driver remains unproven. Windows GPU readback checks packed/generic cube and
+  real-world equivalence plus application-frame horizon/turn behavior, but uses
+  the legacy world at 320×240; it is not production-streamer or target-GPU
+  acceptance. Matching settled-512 Release captures reduced identical-topology
+  upload bytes by 52.63% and peak private process memory from 870.117 to
+  719.391 MiB, but GPU p95 regressed 5.57% to 6.954 ms on the reference host;
+  update/wall p95 is 14.007/19.138 ms. The standard 512 capture remains a
+  streaming transient. See `benchmark-results/voxel-t42/` for all runs and the
+  CPU-conversion/draw-submission costs. The fixed distance-64 regression still
+  uses the legacy 64-high
+  generator, so its startup/geometry figures are not interchangeable with the
+  production-layout benchmark. No declared-target-GPU p95/p99 or hitch
+  acceptance exists yet.
 
 **Input, UI, platforms**
 - Mouse look is free-cursor (window-edge clamped): the shell has no

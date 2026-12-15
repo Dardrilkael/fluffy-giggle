@@ -71,6 +71,13 @@ struct Mesh {
     std::uint32_t id = 0;
 };
 
+// The packed-voxel family's typed handle. It shares Mesh's generation and
+// retirement rules, but is deliberately not convertible to Mesh: packed bytes
+// must never reach the generic float-vertex pipeline.
+struct VoxelMesh {
+    std::uint32_t id = 0;
+};
+
 // --- mesh data ---------------------------------------------------------------------
 
 // One vertex of the mesh layout. pos/normal in the mesh's OWN local
@@ -93,6 +100,53 @@ static_assert(sizeof(Vertex3D) == 32, "mesh vertex layout is load-bearing (the m
 // registry never accepts it, so the GPU never sees it).
 struct MeshData {
     std::vector<Vertex3D> vertices;
+    std::vector<std::uint32_t> indices;  // triangle list, 3k entries
+};
+
+// The six axis-aligned normals available to a packed voxel face. These are
+// RENDER-space directions; an application using another coordinate system
+// performs its conversion before creating the mesh.
+enum class VoxelFace : std::uint8_t {
+    positive_x = 0,
+    negative_x = 1,
+    positive_y = 2,
+    negative_y = 3,
+    positive_z = 4,
+    negative_z = 5,
+};
+
+// Twelve bytes, exactly: three u16 chunk-local integer positions, two u8
+// integer texture-repeat coordinates, then tile/face/AO/light bytes. The first
+// eight bytes are one R16G16B16A16_UINT shader attribute (position.xyz and the
+// UV bytes packed into w); the last four are one R8G8B8A8_UINT attribute.
+// Positions are restored to
+// world space by the draw's Transform3D. UVs are not restricted to [0,1]: the
+// fragment stage preserves greedy-quad repetition. AO 0..3 is darkest to
+// unoccluded; light is reserved for the later propagated-light work. This
+// format carries AO/light but the initial voxel fragment stage does not shade
+// either one.
+struct VoxelVertex {
+    std::uint16_t pos[3] = {0, 0, 0};
+    std::uint8_t uv[2] = {0, 0};
+    std::uint8_t tile = 0;
+    VoxelFace face = VoxelFace::positive_y;
+    std::uint8_t ao = 3;
+    std::uint8_t light = 0;
+};
+static_assert(sizeof(VoxelVertex) == 12,
+              "voxel vertex layout is load-bearing (the voxel pipeline)");
+static_assert(offsetof(VoxelVertex, pos) == 0);
+static_assert(offsetof(VoxelVertex, uv) == 6);
+static_assert(offsetof(VoxelVertex, tile) == 8);
+static_assert(offsetof(VoxelVertex, face) == 9);
+static_assert(offsetof(VoxelVertex, ao) == 10);
+static_assert(offsetof(VoxelVertex, light) == 11);
+
+// The packed mesh's CPU payload. Index and trailing-partial-triangle rules are
+// identical to MeshData; face values outside 0..5 and AO values above 3 are
+// rejected before any registry or GPU state changes.
+struct VoxelMeshData {
+    std::vector<VoxelVertex> vertices;
     std::vector<std::uint32_t> indices;  // triangle list, 3k entries
 };
 
@@ -218,6 +272,15 @@ inline constexpr int kMaxPointLights = 8;
 // on the GPU - stays valid, and the slot may be reused immediately.
 [[nodiscard]] ws::core::Status destroy_mesh(Mesh mesh);
 
+// The packed-voxel registry mirrors create_mesh/destroy_mesh, including
+// synchronous upload, all-or-nothing failure and frames-in-flight retirement.
+// In addition to the errors above, invalid face/AO data returns
+// bad_voxel_vertex (6009). Passing an id copied from the other mesh family's
+// handle returns unknown_mesh and changes nothing.
+[[nodiscard]] ws::core::Result<VoxelMesh> create_voxel_mesh(
+    const VoxelMeshData& data);
+[[nodiscard]] ws::core::Status destroy_voxel_mesh(VoxelMesh mesh);
+
 // --- recording ---------------------------------------------------------------------
 
 // Records one mesh draw against the CURRENT begin(Camera3D) block:
@@ -233,6 +296,13 @@ inline constexpr int kMaxPointLights = 8;
 // return Results, draws never did).
 void draw_mesh(Mesh mesh, const Transform3D& transform,
                const MeshMaterial& material);
+
+// The packed-voxel draw: the same camera/layer/clip, material, lighting,
+// shadow and ordering contract as draw_mesh. The transform must restore the
+// chunk origin. Draw calls remain drop-safe void; stale or wrong-family ids
+// record nothing.
+void draw_voxel_mesh(VoxelMesh mesh, const Transform3D& transform,
+                     const MeshMaterial& material);
 
 // The scene light for every mesh draw of the frame that follows. Not
 // block-scoped: the one light serves the whole frame (the ambient

@@ -126,6 +126,8 @@ inline constexpr std::uint32_t kGenMask = 0xFFFu;  // 12-bit generation
 // their own pipeline (pipeline_mesh_, indexed draws, Vertex3D layout) -
 // the batch's 40-byte Vertex and batch.vert/.frag stay untouched.
 
+enum class MeshFormat : std::uint8_t { generic, voxel };
+
 // One recorded mesh draw (r3d::draw_mesh): the mesh's CONTENT is not
 // copied into the command - the registry entry outlives the frame by the
 // texture-registry contract (destroy kills the handle at once; a draw
@@ -134,6 +136,7 @@ inline constexpr std::uint32_t kGenMask = 0xFFFu;  // 12-bit generation
 // reads them against the registry's storage), the material, the
 // transform, and the same placement keys the quad commands carry.
 struct MeshCommand {
+    MeshFormat format = MeshFormat::generic;
     std::uint32_t sort_layer = 0;    // set_layer(): the explicit z hatch
     std::uint32_t camera_epoch = 0;  // the recording begin(Camera3D) block
     float clip[4] = {0.0f, 0.0f, FLT_MAX, FLT_MAX};
@@ -388,9 +391,15 @@ public:
     // MeshCommand; the gates' warn contract is the billboard rule's.
     [[nodiscard]] ws::core::Result<r3d::Mesh> create_mesh(
         const r3d::MeshData& data);
+    [[nodiscard]] ws::core::Result<r3d::VoxelMesh> create_voxel_mesh(
+        const r3d::VoxelMeshData& data);
     [[nodiscard]] ws::core::Status destroy_mesh(r3d::Mesh mesh);
+    [[nodiscard]] ws::core::Status destroy_voxel_mesh(r3d::VoxelMesh mesh);
     void draw_mesh(r3d::Mesh mesh, const r3d::Transform3D& transform,
                    const r3d::MeshMaterial& material);
+    void draw_voxel_mesh(r3d::VoxelMesh mesh,
+                         const r3d::Transform3D& transform,
+                         const r3d::MeshMaterial& material);
     [[nodiscard]] ws::core::Status set_light(const r3d::Light3D& light);
     [[nodiscard]] const r3d::Light3D& light() const { return light_; }
     // r3d::add_point_light: frame-scoped (cleared by frame_begin / frame_drop).
@@ -481,7 +490,8 @@ private:
     // lifecycle points as create_pipeline: init, format-drift rebake, dev
     // reload). Non-fatal on failure: pipeline_mesh_ stays null and the
     // flush skips mesh draws.
-    bool create_mesh_pipeline(VkRenderPass render_pass, bool depth_write);
+    bool create_mesh_pipeline(VkRenderPass render_pass, MeshFormat format,
+                              bool depth_write);
     // The mesh path's layouts + per-frame scene blocks (once, at init,
     // after the tier's set layout exists) and their teardown.
     bool create_mesh_resources();
@@ -492,6 +502,7 @@ private:
     // Part of create_mesh_resources: any failure disables the whole mesh
     // path, and destroy_shadow_resources tolerates a partial build.
     bool create_shadow_resources();
+    bool create_shadow_pipeline(MeshFormat format);
     void destroy_shadow_resources();
     // The mesh retire queue's drain at flush entry (free_retired_textures'
     // sibling).
@@ -568,7 +579,9 @@ private:
     // Slot 0 is the reserved sentinel (Mesh{}'s id 0), like textures'
     // white row.
     struct MeshEntry {
+        MeshFormat format = MeshFormat::generic;
         std::vector<r3d::Vertex3D> vertices;
+        std::vector<r3d::VoxelVertex> voxel_vertices;
         std::vector<std::uint32_t> indices;  // whole triangles only
         std::uint32_t generation = 0;  // 0 = never used (the sentinel's)
         // The local bounding sphere, computed once at create_mesh.
@@ -584,7 +597,15 @@ private:
     };
     // The generation check (the texture id check's mirror): false for
     // id 0, an out-of-table slot, or a generation mismatch.
-    [[nodiscard]] bool mesh_alive(r3d::Mesh mesh) const;
+    [[nodiscard]] bool mesh_alive(r3d::Mesh mesh, MeshFormat expected) const;
+    [[nodiscard]] ws::core::Result<r3d::Mesh> create_mesh_entry(
+        MeshEntry data, const char* operation);
+    [[nodiscard]] ws::core::Status destroy_mesh_entry(r3d::Mesh mesh,
+                                                      MeshFormat expected);
+    void draw_mesh_entry(r3d::Mesh mesh, MeshFormat expected,
+                         const r3d::Transform3D& transform,
+                         const r3d::MeshMaterial& material,
+                         const char* operation);
     // The record step after draw_mesh's gates passed: snapshots the
     // placement keys (epoch/layer/clip) and the material/transform onto
     // a MeshCommand and appends it. The mesh's own CONTENT stays in the
@@ -710,6 +731,8 @@ private:
     // Alpha-blended mesh variant: retains depth testing but does not write
     // depth, so transparent texture texels cannot occlude later geometry.
     VkPipeline pipeline_mesh_no_depth_write_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_voxel_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_voxel_no_depth_write_ = VK_NULL_HANDLE;
     // One persistently-mapped scene uniform block (the frame's light) +
     // its descriptor set per frame slot: rewritten at that slot's idle
     // flush, so it never races an in-flight submission.
@@ -740,6 +763,10 @@ private:
     VkRenderPass shadow_pass_ = VK_NULL_HANDLE;
     VkPipelineLayout shadow_pipeline_layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_shadow_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_shadow_voxel_ = VK_NULL_HANDLE;
+    // Built on the first frame with a packed caster, not unconditionally at
+    // startup; one failed build disables packed shadows for this lifetime.
+    bool voxel_shadow_pipeline_attempted_ = false;
     VkFormat shadow_format_ = VK_FORMAT_UNDEFINED;
     struct ShadowSlot {
         VkImage image = VK_NULL_HANDLE;

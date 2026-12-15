@@ -95,7 +95,7 @@ class VoxelRenderer {
     int cy = 0;
     int cz = 0;
     int tile = -1;
-    ws::ui::r3d::Mesh mesh{};
+    ws::ui::r3d::VoxelMesh mesh{};
     std::uint32_t index_count = 0;
   };
 
@@ -193,8 +193,8 @@ class VoxelRenderer {
   std::vector<ChunkMesh> chunk_meshes_;
   // CPU worker output stays reusable across completed jobs.
   std::vector<CpuMeshData> cpu_mesh_scratch_;
-  // Reused CPU upload staging; no per-chunk temporary MeshData allocation.
-  ws::ui::r3d::MeshData upload_scratch_;
+  // Reused CPU upload staging; packed conversion output is copied here before creation.
+  ws::ui::r3d::VoxelMeshData upload_scratch_;
   // Atomic replacement staging; capacity is retained between chunk uploads.
   std::vector<ChunkMesh> replacement_scratch_;
   AsyncChunkMesher async_mesher_;

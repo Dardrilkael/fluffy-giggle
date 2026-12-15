@@ -357,6 +357,38 @@ MiB peak private process memory on that reference host. GPU timestamps are not
 per-pass measurements. Later rendering tasks must compare against the matching
 23-second or settled capture and retain the measured same-build noise band.
 
+### 12 — packed voxel vertices (T4.2)
+
+- [x] Add a public ws-only 12-byte `VoxelVertex`, 32-bit `VoxelMeshData`
+  indices, typed generation-counted handles and create/destroy/draw APIs to
+  `ws::ui::r3d`, while retaining the generic 32-byte `Vertex3D` API unchanged.
+- [x] Keep explicit generic/voxel identity in registry entries and commands;
+  validate face/AO/index data, preserve bounds and atomic replacement, and
+  select packed/generic main, no-depth-write and shadow pipelines per command.
+- [x] Convert owner-thread section meshes against one shared minimum render-space
+  corner (`local = input-minimum`), preserve UV repeats and winding, and restore
+  positions with the same origin at draw time; generate committed main/shadow
+  voxel SPIR-V without a build-time compiler.
+- [x] Cover byte layout, invalid data, stale/wrong-family handles, mixed-family
+  commands, exact real-mesher conversion and shader freshness headlessly.
+- [x] Execute real Vulkan readback on the reference host: packed/generic cubes
+  with UV repeats 1/2/16/64/255 and actual culled/ordered world geometry are
+  byte-identical; the application frame's horizon and turn-direction assertions
+  pass. This is not packed-shadow, production-streamer or target-GPU acceptance.
+- [x] Exercise startup and the matching standard/extended Release protocol on
+  the reference host. Twelve accepted captures from one corrected build show
+  settled-512 uploads of 69,839,928 bytes versus 147,439,848 generic-equivalent
+  bytes (52.63% saved) and 719.391 versus 870.117 MiB peak private memory.
+  Update/wall/GPU p95 is 14.007/19.138/6.954 ms versus T4.1's
+  13.583/18.721/6.587 ms. The 5.57% GPU p95 regression is outside its tight
+  same-build noise band and is retained as a reference-host cost; the
+  still-streaming standard 512 update/wall p95 regression is 6.84%. Raw runs,
+  all percentiles, CPU-conversion costs and anomalies are in
+  `benchmark-results/voxel-t42/`.
+- [ ] Execute the declared-target frame-time/hitch gate. AO/light shading,
+  render-class batching, device-local/suballocated buffers and later Phase 4
+  work remain separate tasks.
+
 ## Performance acceptance metrics
 
 | Metric | Purpose |

@@ -24,6 +24,12 @@
 // device SKIPS (message, not failure).
 
 #define _CRT_SECURE_NO_WARNINGS
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define VK_USE_PLATFORM_WIN32_KHR
+#include <windows.h>
+#endif
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
@@ -109,6 +115,38 @@ public:
     Rig() {
         counter_ = std::make_shared<ValidationCounter>();
         ws::core::add_sink(counter_);
+#if defined(_WIN32)
+        // This reference AMD driver has Vulkan but no EXT_headless_surface.
+        // A one-pixel hidden window supplies a real surface without ever
+        // presenting; the test still renders only into its offscreen target.
+        if (!create_native_window()) {
+            return;
+        }
+        static const char* const kExts[] = {"VK_KHR_surface",
+                                            "VK_KHR_win32_surface"};
+        ws::gfx::SurfaceSource source;
+        source.instance_extensions = kExts;
+        source.instance_extension_count = 2;
+        source.user = hwnd_;
+        source.create_surface = [](void* instance, std::uint64_t* out, void* user) {
+            VkWin32SurfaceCreateInfoKHR info{};
+            info.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+            info.hinstance = GetModuleHandleW(nullptr);
+            info.hwnd = static_cast<HWND>(user);
+            VkSurfaceKHR surface = VK_NULL_HANDLE;
+            const auto vk_instance = static_cast<VkInstance>(instance);
+            // volk.lib is intentionally built without platform macros, so
+            // this platform-specific entry point has no volk global symbol.
+            const auto create = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
+                vkGetInstanceProcAddr(vk_instance, "vkCreateWin32SurfaceKHR"));
+            if (create == nullptr ||
+                create(vk_instance, &info, nullptr, &surface) != VK_SUCCESS) {
+                return false;
+            }
+            *out = ws::gfx::handle_to_u64(surface);
+            return true;
+        };
+#else
         static const char* const kExts[] = {"VK_KHR_surface",
                                             "VK_EXT_headless_surface"};
         ws::gfx::SurfaceSource source;
@@ -125,6 +163,7 @@ public:
             *out = ws::gfx::handle_to_u64(surface);
             return true;
         };
+#endif
         ws::gfx::DeviceOptions options;
         options.enable_validation = true;
         options.want_bindless = true;
@@ -163,6 +202,11 @@ public:
         if (device_ != VK_NULL_HANDLE) {
             vkDeviceWaitIdle(device_);
         }
+        for (const Mesh mesh : generic_meshes_) {
+            if (renderer_ && mesh.id != 0) {
+                (void)renderer_->destroy_mesh(mesh);
+            }
+        }
         voxel_renderer_.destroy_all();  // GPU meshes die before Renderer2D
         world_.reset();
         ws::ui::r2d::set_active(nullptr);  // no dangling active pointer
@@ -181,6 +225,11 @@ public:
             vkDestroyRenderPass(device_, pass_, nullptr);
         }
         gpu_.shutdown();
+#if defined(_WIN32)
+        if (hwnd_ != nullptr) {
+            DestroyWindow(hwnd_);
+        }
+#endif
         ws::core::remove_sink(counter_.get());
     }
 
@@ -216,6 +265,130 @@ public:
         submit_and_read(dump_name);
     }
 
+    void submit_recorded(const char* dump_name = nullptr) {
+        submit_and_read(dump_name);
+    }
+
+    bool build_generic_world() {
+        const auto& chunks = voxel_renderer_.chunk_meshes();
+        generic_meshes_.resize(chunks.size());
+        for (std::size_t i = 0; i < chunks.size(); ++i) {
+            const auto& chunk = chunks[i];
+            auto tiles = world_->build_chunk_meshes(chunk.cx, chunk.cy, chunk.cz);
+            const auto found = std::find_if(
+                tiles.begin(), tiles.end(), [&](const voxel::ChunkMeshData& mesh) {
+                    return mesh.tile == chunk.tile;
+                });
+            if (found == tiles.end()) {
+                return false;
+            }
+            MeshData data;
+            data.vertices.resize(found->geometry.vertices.size());
+            data.indices = found->geometry.indices;
+            for (std::size_t v = 0; v < data.vertices.size(); ++v) {
+                const auto& input = found->geometry.vertices[v];
+                auto& output = data.vertices[v];
+                std::copy_n(input.pos, 3, output.pos);
+                std::copy_n(input.normal, 3, output.normal);
+                std::copy_n(input.uv, 2, output.uv);
+            }
+            const auto mesh = renderer_->create_mesh(data);
+            if (!mesh) {
+                return false;
+            }
+            generic_meshes_[i] = *mesh;
+        }
+        return true;
+    }
+
+    // The application's culling, opaque pass and far-to-near alpha pass,
+    // with only the mesh family changed. This avoids asking the A/B to
+    // compare chunks behind the camera or alpha draws in an invented order.
+    void render_world_comparison(bool generic, const char* dump_name) {
+        Renderer2D& r = *renderer_;
+        r.frame_begin(static_cast<float>(kW), static_cast<float>(kH));
+        ws::ui::r2d::begin();
+        ws::ui::r2d::set_layer(0);
+        ws::ui::r2d::draw_quad(0.0f, 0.0f, static_cast<float>(kW),
+                               static_cast<float>(kH),
+                               ws::ui::r2d::rgba(135, 196, 250));
+        ws::ui::r2d::end();
+        const Camera3D camera = voxel::begin_scene(player_);
+        const auto frustum = voxel::culling::extract_frustum(
+            camera.eye, camera.target, camera.up, camera.fov_y,
+            static_cast<float>(kW) / static_cast<float>(kH), camera.near_z,
+            camera.far_z);
+        voxel_renderer_.refresh_frustum(frustum);
+        const auto& visibility = voxel_renderer_.frame_visibility();
+        const auto& chunks = voxel_renderer_.chunk_meshes();
+        REQUIRE(chunks.size() == generic_meshes_.size());
+        const int leaves = voxel::atlas::kTileFor
+            [static_cast<std::size_t>(voxel::Block::leaves)][0];
+        const int glass = voxel::atlas::kTileFor
+            [static_cast<std::size_t>(voxel::Block::glass)][0];
+        const auto is_alpha = [&](int tile) {
+            return tile == leaves || tile == glass;
+        };
+        const auto draw_chunk = [&](std::size_t i, bool alpha) {
+            const auto& chunk = chunks[i];
+            Transform3D transform{};
+            if (!generic) {
+                const auto origin = voxel::section_render_min(
+                    {chunk.cx, chunk.cy, chunk.cz});
+                transform.translation[0] = origin[0];
+                transform.translation[1] = origin[1];
+                transform.translation[2] = origin[2];
+            }
+            MeshMaterial material;
+            material.texture = tiles_[static_cast<std::size_t>(chunk.tile)];
+            material.tint = ws::ui::r2d::rgba(255, 255, 255);
+            material.casts_shadow = false;
+            material.receives_shadow = false;
+            material.depth_write = !alpha;
+            if (generic) {
+                r.draw_mesh(generic_meshes_[i], transform, material);
+            } else {
+                r.draw_voxel_mesh(chunk.mesh, transform, material);
+            }
+        };
+        for (std::size_t i = 0; i < chunks.size(); ++i) {
+            if (chunks[i].index_count != 0 && !is_alpha(chunks[i].tile) &&
+                visibility[i].in_frustum) {
+                draw_chunk(i, false);
+            }
+        }
+        std::vector<voxel::VoxelRenderer::AlphaEntry> alpha;
+        for (std::size_t i = 0; i < chunks.size(); ++i) {
+            if (chunks[i].index_count != 0 && is_alpha(chunks[i].tile) &&
+                visibility[i].in_frustum) {
+                alpha.push_back(voxel::VoxelRenderer::AlphaEntry{&chunks[i], i});
+            }
+        }
+        const auto distance_sq = [&](const voxel::VoxelRenderer::ChunkMesh* chunk) {
+            const float dx = static_cast<float>(chunk->cx * voxel::kChunkSizeX) +
+                             0.5f * static_cast<float>(voxel::kChunkSizeX) -
+                             camera.eye[0];
+            const float dy = -static_cast<float>(chunk->cy * voxel::kChunkSizeY) -
+                             0.5f * static_cast<float>(voxel::kChunkSizeY) -
+                             camera.eye[1];
+            const float dz = -static_cast<float>(chunk->cz * voxel::kChunkSizeZ) -
+                             0.5f * static_cast<float>(voxel::kChunkSizeZ) -
+                             camera.eye[2];
+            return dx * dx + dy * dy + dz * dz;
+        };
+        std::sort(alpha.begin(), alpha.end(),
+                  [&](const voxel::VoxelRenderer::AlphaEntry& a,
+                      const voxel::VoxelRenderer::AlphaEntry& b) {
+                      return distance_sq(a.mesh) > distance_sq(b.mesh);
+                  });
+        for (const auto& entry : alpha) {
+            draw_chunk(entry.index, true);
+        }
+        ws::ui::r2d::end();
+        r.frame_end();
+        submit_and_read(dump_name);
+    }
+
     Rgba px(std::uint32_t x, std::uint32_t y) const {
         const unsigned char* p = &pixels_[(y * kW + x) * 4];
         return {p[0], p[1], p[2]};
@@ -235,6 +408,23 @@ public:
     void load_pixels(const std::vector<unsigned char>& p) { pixels_ = p; }
 
 private:
+#if defined(_WIN32)
+    bool create_native_window() {
+        WNDCLASSA window_class{};
+        window_class.lpfnWndProc = DefWindowProcA;
+        window_class.hInstance = GetModuleHandleA(nullptr);
+        window_class.lpszClassName = "ws_voxel_frame_gpu";
+        if (RegisterClassA(&window_class) == 0 &&
+            GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            return false;
+        }
+        hwnd_ = CreateWindowExA(0, window_class.lpszClassName, "voxel GPU test",
+                                WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+                                window_class.hInstance, nullptr);
+        return hwnd_ != nullptr;
+    }
+#endif
+
     // The scene: world + player, the app's on_setup() spell (no audio,
     // no physics shells). The player's body lives in a throwaway
     // physics world - spawn() needs one to create the body, and the
@@ -443,6 +633,7 @@ private:
     voxel::Player player_{};
     std::array<ws::ui::r2d::Texture, voxel::atlas::kTileCount>
         tiles_{};  // the app's own per-tile loads
+    std::vector<Mesh> generic_meshes_;
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue queue_ = VK_NULL_HANDLE;
     VkPhysicalDevice phys_ = VK_NULL_HANDLE;
@@ -457,6 +648,9 @@ private:
     VkCommandPool pool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
+#if defined(_WIN32)
+    HWND hwnd_ = nullptr;
+#endif
     std::vector<unsigned char> pixels_;
 };
 
@@ -506,6 +700,127 @@ int best_shift(const std::vector<double>& a, const std::vector<double>& b) {
 }
 
 }  // namespace
+
+TEST_CASE("gpu: packed and generic cubes with repeated UVs produce identical pixels") {
+    Rig rig;
+    if (!rig.up) {
+        MESSAGE("no Vulkan device / surface - skipped");
+        return;
+    }
+    Renderer2D& r = rig.r();
+    for (const int uv_repeat : {1, 2, 16, 64, 255}) {
+        CAPTURE(uv_repeat);
+        MeshData source = generate_cube(100.0f);
+        for (Vertex3D& vertex : source.vertices) {
+            vertex.uv[0] *= static_cast<float>(uv_repeat);
+            vertex.uv[1] *= static_cast<float>(uv_repeat);
+        }
+        const auto generic = r.create_mesh(source);
+        REQUIRE(generic.has_value());
+
+        VoxelMeshData packed;
+        packed.vertices.resize(source.vertices.size());
+        packed.indices = source.indices;
+        for (std::size_t i = 0; i < source.vertices.size(); ++i) {
+            const Vertex3D& input = source.vertices[i];
+            VoxelVertex& output = packed.vertices[i];
+            for (int axis = 0; axis < 3; ++axis) {
+                output.pos[axis] =
+                    static_cast<std::uint16_t>(input.pos[axis] + 50.0f);
+            }
+            for (int axis = 0; axis < 2; ++axis) {
+                output.uv[axis] = static_cast<std::uint8_t>(input.uv[axis]);
+            }
+            int normal_axis = 0;
+            for (int axis = 0; axis < 3; ++axis) {
+                if (input.normal[axis] != 0.0f) {
+                    normal_axis = axis;
+                    break;
+                }
+            }
+            output.face = static_cast<VoxelFace>(
+                normal_axis * 2 + (input.normal[normal_axis] < 0.0f ? 1 : 0));
+        }
+        const auto voxel = r.create_voxel_mesh(packed);
+        REQUIRE(voxel.has_value());
+        MeshMaterial material;
+        material.tint = ws::ui::r2d::rgba(220, 180, 120);
+
+        r.frame_begin(kW, kH);
+        r.begin(Camera3D{});
+        r.draw_mesh(*generic, Transform3D{}, material);
+        r.frame_end();
+        rig.submit_recorded("cube_generic");
+        const std::vector<unsigned char> expected = rig.pixels_copy();
+
+        Transform3D origin;
+        origin.translation[0] = -50.0f;
+        origin.translation[1] = -50.0f;
+        origin.translation[2] = -50.0f;
+        r.frame_begin(kW, kH);
+        r.begin(Camera3D{});
+        r.draw_voxel_mesh(*voxel, origin, material);
+        r.frame_end();
+        rig.submit_recorded("cube_packed");
+        const std::vector<unsigned char> actual = rig.pixels_copy();
+
+        std::size_t differing_bytes = 0;
+        int largest_channel_delta = 0;
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            if (expected[i] != actual[i]) {
+                ++differing_bytes;
+            }
+            largest_channel_delta = std::max(
+                largest_channel_delta,
+                std::abs(static_cast<int>(expected[i]) -
+                         static_cast<int>(actual[i])));
+        }
+        const Rgba expected_center{expected[(120 * kW + 160) * 4],
+                                   expected[(120 * kW + 160) * 4 + 1],
+                                   expected[(120 * kW + 160) * 4 + 2]};
+        const Rgba actual_center{actual[(120 * kW + 160) * 4],
+                                 actual[(120 * kW + 160) * 4 + 1],
+                                 actual[(120 * kW + 160) * 4 + 2]};
+        MESSAGE("cube differing bytes: ", differing_bytes,
+                ", max channel delta: ", largest_channel_delta);
+        MESSAGE("generic center: ", expected_center.r, ",", expected_center.g,
+                ",", expected_center.b, "; packed center: ", actual_center.r,
+                ",", actual_center.g, ",", actual_center.b);
+        CHECK(differing_bytes == 0);
+        CHECK(rig.validation_messages() == 0);
+        REQUIRE(r.destroy_mesh(*generic));
+        REQUIRE(r.destroy_voxel_mesh(*voxel));
+    }
+}
+
+TEST_CASE("gpu: packed and generic real-world chunks produce identical pixels") {
+    Rig rig;
+    if (!rig.up) {
+        MESSAGE("no Vulkan device / surface - skipped");
+        return;
+    }
+    REQUIRE(rig.build_generic_world());
+    rig.render_world_comparison(false, "world_packed");
+    const std::vector<unsigned char> packed = rig.pixels_copy();
+    rig.render_world_comparison(true, "world_generic");
+    const std::vector<unsigned char> generic = rig.pixels_copy();
+
+    REQUIRE(packed.size() == generic.size());
+    std::size_t differing_bytes = 0;
+    int largest_channel_delta = 0;
+    for (std::size_t i = 0; i < packed.size(); ++i) {
+        if (packed[i] != generic[i]) {
+            ++differing_bytes;
+        }
+        largest_channel_delta = std::max(
+            largest_channel_delta,
+            std::abs(static_cast<int>(packed[i]) - static_cast<int>(generic[i])));
+    }
+    MESSAGE("real-world differing bytes: ", differing_bytes,
+            ", max channel delta: ", largest_channel_delta);
+    CHECK(differing_bytes == 0);
+    CHECK(rig.validation_messages() == 0);
+}
 
 TEST_CASE("gpu: the app's own frame - terrain, horizon, and the turn's direction") {
     Rig rig;

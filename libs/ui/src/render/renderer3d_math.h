@@ -106,17 +106,21 @@ struct BoundSphere {
 // The bounding sphere of a vertex set: the AABB's center, and the farthest
 // vertex from it (not the minimal sphere, but always enclosing and cheap).
 // An empty set is the zero sphere.
-[[nodiscard]] inline BoundSphere bound_of(const Vertex3D* vertices, std::size_t count) {
+template <typename Vertex>
+[[nodiscard]] inline BoundSphere bound_of(const Vertex* vertices, std::size_t count) {
     BoundSphere out;
     if (count == 0) {
         return out;
     }
-    float lo[3] = {vertices[0].pos[0], vertices[0].pos[1], vertices[0].pos[2]};
+    float lo[3] = {static_cast<float>(vertices[0].pos[0]),
+                   static_cast<float>(vertices[0].pos[1]),
+                   static_cast<float>(vertices[0].pos[2])};
     float hi[3] = {lo[0], lo[1], lo[2]};
     for (std::size_t i = 1; i < count; ++i) {
         for (int k = 0; k < 3; ++k) {
-            lo[k] = std::min(lo[k], vertices[i].pos[k]);
-            hi[k] = std::max(hi[k], vertices[i].pos[k]);
+            const float position = static_cast<float>(vertices[i].pos[k]);
+            lo[k] = std::min(lo[k], position);
+            hi[k] = std::max(hi[k], position);
         }
     }
     for (int k = 0; k < 3; ++k) {
@@ -126,13 +130,18 @@ struct BoundSphere {
     for (std::size_t i = 0; i < count; ++i) {
         float d_sq = 0.0f;
         for (int k = 0; k < 3; ++k) {
-            const float d = vertices[i].pos[k] - out.center[k];
+            const float d = static_cast<float>(vertices[i].pos[k]) - out.center[k];
             d_sq += d * d;
         }
         far_sq = std::max(far_sq, d_sq);
     }
     out.radius = std::sqrt(far_sq);
     return out;
+}
+
+// The original untyped empty probe remains valid beside the typed overload.
+[[nodiscard]] inline BoundSphere bound_of(std::nullptr_t, std::size_t) {
+    return {};
 }
 
 // A mesh's local bounding sphere carried to world space by a draw's
