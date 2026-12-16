@@ -403,6 +403,7 @@ class CircsimApp final : public ws::ui::App {
         shell_->set_menu_specs({
             {"&File", "File"},
             {"&Edit", "Edit"},
+            {"&Arrange", "Arrange"},
             {"&View", "View"},
             {"&Place", "Place"},
             {"&Circuit", "Circuit"},
@@ -1244,6 +1245,85 @@ class CircsimApp final : public ws::ui::App {
             }
         };
         add(std::move(mirror_cmd));
+
+        // Arrange: align / distribute the working set. Enabled when the
+        // set has enough arrangeable members (2 to align, 3 to
+        // distribute); each lands as ONE undo step with the attached
+        // wires re-routed (Editor::align_selection). No declared
+        // chords: the bare keys are the canvas's, and the palette +
+        // menu reach every one.
+        {
+            struct AlignRow {
+                const char* id;
+                const char* label;
+                editor::Editor::AlignMode mode;
+            };
+            static constexpr AlignRow kAlign[] = {
+                {"arrange.align_left", "Align Left",
+                 editor::Editor::AlignMode::Left},
+                {"arrange.align_hcenter", "Align Horizontal Centers",
+                 editor::Editor::AlignMode::HCenter},
+                {"arrange.align_right", "Align Right",
+                 editor::Editor::AlignMode::Right},
+                {"arrange.align_top", "Align Top",
+                 editor::Editor::AlignMode::Top},
+                {"arrange.align_vcenter", "Align Vertical Centers",
+                 editor::Editor::AlignMode::VCenter},
+                {"arrange.align_bottom", "Align Bottom",
+                 editor::Editor::AlignMode::Bottom},
+            };
+            for (const AlignRow& row : kAlign) {
+                Command c;
+                c.id = row.id;
+                c.label = row.label;
+                c.category = "Arrange";
+                c.enabled = [this] {
+                    return editor_.doc != nullptr &&
+                           editor_.arrange_members().size() >= 2u;
+                };
+                c.execute = [this, mode = row.mode,
+                             label = std::string(row.label)](
+                                std::string_view) {
+                    const std::size_t n = editor_.align_selection(mode);
+                    editor_.status(n == 0u ? "Already aligned"
+                                           : label + ": moved " +
+                                                 std::to_string(n) +
+                                                 " objects");
+                };
+                add(std::move(c));
+            }
+            struct DistRow {
+                const char* id;
+                const char* label;
+                editor::Editor::DistributeAxis axis;
+            };
+            static constexpr DistRow kDist[] = {
+                {"arrange.distribute_h", "Distribute Horizontally",
+                 editor::Editor::DistributeAxis::Horizontal},
+                {"arrange.distribute_v", "Distribute Vertically",
+                 editor::Editor::DistributeAxis::Vertical},
+            };
+            for (const DistRow& row : kDist) {
+                Command c;
+                c.id = row.id;
+                c.label = row.label;
+                c.category = "Arrange";
+                c.enabled = [this] {
+                    return editor_.doc != nullptr &&
+                           editor_.arrange_members().size() >= 3u;
+                };
+                c.execute = [this, axis = row.axis,
+                             label = std::string(row.label)](
+                                std::string_view) {
+                    const std::size_t n = editor_.distribute_selection(axis);
+                    editor_.status(n == 0u ? "Already evenly spaced"
+                                           : label + ": moved " +
+                                                 std::to_string(n) +
+                                                 " objects");
+                };
+                add(std::move(c));
+            }
+        }
 
         Command wire_cmd;
         wire_cmd.id = "app.wire";

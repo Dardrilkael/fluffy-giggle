@@ -248,6 +248,29 @@ if(TARGET test_circsim_editor_live_run)
     "${PROJECT_SOURCE_DIR}/libs/audio/include")
 endif()
 
+# Arrange (align / distribute): the pure delta cores on hand-made boxes
+# and the applying half over a real Editor + document (one undo step,
+# wires stay attached and ortho). The live-run link shape: no canvas,
+# no app TU.
+ws_add_test(circsim_editor_arrange
+  SOURCES tests/test_arrange.cpp
+          src/schematic_adapter.cpp
+          src/document.cpp
+          src/editor.cpp
+          ${PROJECT_SOURCE_DIR}/libs/ui/tests/ui_gui_r2d_stub.cpp
+          ${PROJECT_SOURCE_DIR}/libs/ui/src/text/font.cpp
+          ${PROJECT_SOURCE_DIR}/libs/ui/src/text/stb_impl.cpp
+  LINK ws::circsim
+  DEPENDS ws::ui_gui ws::app ws::settings stb ws::schematic
+          ws::gestures ws::audio)
+if(TARGET test_circsim_editor_arrange)
+  target_include_directories(test_circsim_editor_arrange PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}/libs/ui/src"
+    "${PROJECT_SOURCE_DIR}/libs/ui/tests"
+    "${PROJECT_SOURCE_DIR}/libs/audio/include")
+endif()
+
 # The adapter's lift/landing contract: several taps on one wire, a
 # dragged tap junction, and the pin exit directions the router honors.
 ws_add_test(circsim_editor_adapter

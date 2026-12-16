@@ -1513,6 +1513,51 @@ struct Editor {
         const std::vector<Pos>& path);
     std::size_t tidy_selection();
 
+    // Arrange: align / distribute the working set's parts, junctions
+    // and labels (wires follow their ends; they are never members).
+    //
+    //   * align_deltas() / distribute_deltas() are the pure cores: the
+    //     members' boxes in, one translation per member out. Deltas are
+    //     rounded to `step` (the snap grid) so pins that sat on the
+    //     grid stay on it - two parts whose bodies differ by a
+    //     fraction of a cell line up to the nearest cell, never off
+    //     the grid. step <= 0 leaves the deltas exact.
+    //   * Align edges: Left/Right/Top/Bottom meet the set's extreme
+    //     edge (Top is the smaller y, the screen's up); HCenter/VCenter
+    //     meet the centre line of the set's union box.
+    //   * Distribute keeps the two outermost members fixed and spaces
+    //     the rest so the GAPS between neighbouring boxes are equal
+    //     (parts of unequal size look evenly spaced); when the boxes
+    //     overlap (a negative gap) it falls back to equal CENTRE
+    //     spacing instead of inventing an overlap.
+    //   * align_selection() / distribute_selection() apply the result
+    //     as ONE undo step, with the attached wires re-routed through
+    //     the same overlay a group drag lands (no stray crossings, no
+    //     opened connections), and return how many members moved
+    //     (0 = nothing to do: too few members or already arranged;
+    //     align needs 2 members, distribute 3).
+    enum class AlignMode : std::uint8_t {
+        Left, HCenter, Right, Top, VCenter, Bottom
+    };
+    enum class DistributeAxis : std::uint8_t { Horizontal, Vertical };
+    [[nodiscard]] static std::vector<Pos> align_deltas(
+        const std::vector<Bounds>& boxes, AlignMode mode, double step);
+    [[nodiscard]] static std::vector<Pos> distribute_deltas(
+        const std::vector<Bounds>& boxes, DistributeAxis axis, double step);
+    std::size_t align_selection(AlignMode mode);
+    std::size_t distribute_selection(DistributeAxis axis);
+
+    // The arrangeable members of the working set (parts, junctions,
+    // labels) with their boxes, in the working set's stable order.
+    struct ArrangeMember {
+        Selection who;
+        Bounds box;
+    };
+    [[nodiscard]] std::vector<ArrangeMember> arrange_members() const;
+    // Lands one translation per member as ONE undo step (see above).
+    std::size_t apply_arrange(const std::vector<ArrangeMember>& members,
+                              const std::vector<Pos>& deltas);
+
     // Rotate / mirror a placed part to the GIVEN orientation (the caller
     // owns the rot/mirror semantics - this does not guess the units) and
     // keep its ortho wires straight, all as ONE undo step. The part

@@ -442,6 +442,280 @@ bool Editor::transform_part(std::uint32_t id, int rot, bool mirror,
     return true;
 }
 
+// --- arrange: align / distribute ----------------------------------------------
+
+namespace {
+
+[[nodiscard]] double round_to_step(double v, double step) {
+    if (!(step > 0.0)) {
+        return v;
+    }
+    const double r = std::round(v / step) * step;
+    return r == 0.0 ? 0.0 : r;  // never a negative zero
+}
+
+[[nodiscard]] Pos snapped_delta(double dx, double dy, double step) {
+    return Pos{round_to_step(dx, step), round_to_step(dy, step)};
+}
+
+}  // namespace
+
+std::vector<Pos> Editor::align_deltas(const std::vector<Bounds>& boxes,
+                                      AlignMode mode, double step) {
+    std::vector<Pos> out(boxes.size(), Pos{0.0, 0.0});
+    if (boxes.size() < 2u) {
+        return out;
+    }
+    double lo_x = boxes[0].min_x, hi_x = boxes[0].max_x;
+    double lo_y = boxes[0].min_y, hi_y = boxes[0].max_y;
+    for (const Bounds& b : boxes) {
+        lo_x = std::min(lo_x, b.min_x);
+        hi_x = std::max(hi_x, b.max_x);
+        lo_y = std::min(lo_y, b.min_y);
+        hi_y = std::max(hi_y, b.max_y);
+    }
+    for (std::size_t i = 0; i < boxes.size(); ++i) {
+        const Bounds& b = boxes[i];
+        double dx = 0.0;
+        double dy = 0.0;
+        switch (mode) {
+            case AlignMode::Left:
+                dx = lo_x - b.min_x;
+                break;
+            case AlignMode::Right:
+                dx = hi_x - b.max_x;
+                break;
+            case AlignMode::HCenter:
+                dx = (lo_x + hi_x) * 0.5 - (b.min_x + b.max_x) * 0.5;
+                break;
+            case AlignMode::Top:
+                dy = lo_y - b.min_y;
+                break;
+            case AlignMode::Bottom:
+                dy = hi_y - b.max_y;
+                break;
+            case AlignMode::VCenter:
+                dy = (lo_y + hi_y) * 0.5 - (b.min_y + b.max_y) * 0.5;
+                break;
+        }
+        out[i] = snapped_delta(dx, dy, step);
+    }
+    return out;
+}
+
+std::vector<Pos> Editor::distribute_deltas(const std::vector<Bounds>& boxes,
+                                           DistributeAxis axis, double step) {
+    const std::size_t n = boxes.size();
+    std::vector<Pos> out(n, Pos{0.0, 0.0});
+    if (n < 3u) {
+        return out;
+    }
+    const bool horiz = axis == DistributeAxis::Horizontal;
+    const auto lo = [&](const Bounds& b) { return horiz ? b.min_x : b.min_y; };
+    const auto hi = [&](const Bounds& b) { return horiz ? b.max_x : b.max_y; };
+    std::vector<std::size_t> order(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        order[i] = i;
+    }
+    // By centre along the axis; ties keep the working set's order.
+    std::stable_sort(order.begin(), order.end(),
+                     [&](std::size_t a, std::size_t b) {
+                         return lo(boxes[a]) + hi(boxes[a]) <
+                                lo(boxes[b]) + hi(boxes[b]);
+                     });
+    const Bounds& first = boxes[order.front()];
+    const Bounds& last = boxes[order.back()];
+    double total = 0.0;
+    for (const Bounds& b : boxes) {
+        total += hi(b) - lo(b);
+    }
+    const double span = hi(last) - lo(first);
+    const double gap = (span - total) / static_cast<double>(n - 1u);
+    // Wanted min edge per member, in order. Overlapping boxes (gap < 0)
+    // fall back to equal centre spacing between the outer centres.
+    std::vector<double> want(n, 0.0);
+    if (gap >= 0.0) {
+        double cursor = lo(first);
+        for (std::size_t k = 0; k < n; ++k) {
+            const Bounds& b = boxes[order[k]];
+            want[k] = cursor;
+            cursor += (hi(b) - lo(b)) + gap;
+        }
+    } else {
+        const double c0 = (lo(first) + hi(first)) * 0.5;
+        const double c1 = (lo(last) + hi(last)) * 0.5;
+        for (std::size_t k = 0; k < n; ++k) {
+            const Bounds& b = boxes[order[k]];
+            const double c =
+                c0 + (c1 - c0) * static_cast<double>(k) /
+                         static_cast<double>(n - 1u);
+            want[k] = c - (hi(b) - lo(b)) * 0.5;
+        }
+    }
+    for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t i = order[k];
+        const double d = want[k] - lo(boxes[i]);
+        out[i] = horiz ? snapped_delta(d, 0.0, step)
+                       : snapped_delta(0.0, d, step);
+    }
+    // The outermost two never move (snapping must not nudge the anchors).
+    out[order.front()] = Pos{0.0, 0.0};
+    out[order.back()] = Pos{0.0, 0.0};
+    return out;
+}
+
+std::vector<Editor::ArrangeMember> Editor::arrange_members() const {
+    std::vector<ArrangeMember> out;
+    const ws::circsim::Schematic* s = schem();
+    if (s == nullptr) {
+        return out;
+    }
+    for (const Selection& m : selection_set()) {
+        switch (m.kind) {
+            case Selection::Kind::Part:
+                if (const std::optional<Bounds> b = part_bounds(m.id)) {
+                    out.push_back({m, *b});
+                }
+                break;
+            case Selection::Kind::Junction:
+                if (const ws::circsim::Junction* j =
+                        s->find_junction(m.id)) {
+                    out.push_back({m, Bounds{j->pos.x, j->pos.y, j->pos.x,
+                                             j->pos.y}});
+                }
+                break;
+            case Selection::Kind::Label:
+                for (const ws::circsim::Label& l : s->labels()) {
+                    if (l.id == m.id) {
+                        out.push_back({m, Bounds{l.pos.x, l.pos.y, l.pos.x,
+                                                 l.pos.y}});
+                        break;
+                    }
+                }
+                break;
+            case Selection::Kind::Wire:  // follow their ends
+            case Selection::Kind::None:
+                break;
+        }
+    }
+    return out;
+}
+
+std::size_t Editor::apply_arrange(const std::vector<ArrangeMember>& members,
+                                  const std::vector<Pos>& deltas) {
+    ws::circsim::Schematic* s = schem();
+    if (s == nullptr || doc == nullptr || members.size() != deltas.size()) {
+        return 0;
+    }
+    std::vector<EntityMove> moves;
+    std::vector<editor::SchematicAdapter::MemberMove> landings;
+    for (std::size_t i = 0; i < members.size(); ++i) {
+        const Pos& d = deltas[i];
+        if (d.x == 0.0 && d.y == 0.0) {
+            continue;
+        }
+        const Selection& who = members[i].who;
+        EntityMove mv;
+        mv.id = who.id;
+        bool found = false;
+        switch (who.kind) {
+            case Selection::Kind::Part:
+                if (const ws::circsim::Part* p = s->find_part(who.id)) {
+                    mv.kind = EntityMove::Kind::Part;
+                    mv.from = p->pos;
+                    found = true;
+                }
+                break;
+            case Selection::Kind::Junction:
+                if (const ws::circsim::Junction* j =
+                        s->find_junction(who.id)) {
+                    mv.kind = EntityMove::Kind::Junction;
+                    mv.from = j->pos;
+                    found = true;
+                }
+                break;
+            case Selection::Kind::Label:
+                for (const ws::circsim::Label& l : s->labels()) {
+                    if (l.id == who.id) {
+                        mv.kind = EntityMove::Kind::Label;
+                        mv.from = l.pos;
+                        found = true;
+                        break;
+                    }
+                }
+                break;
+            case Selection::Kind::Wire:
+            case Selection::Kind::None:
+                break;
+        }
+        if (!found) {
+            continue;
+        }
+        mv.to = Pos{mv.from.x + d.x, mv.from.y + d.y};
+        if (who.kind != Selection::Kind::Label) {
+            // Labels carry no attachment: only parts and junctions
+            // steer the wire overlay (the group drag's own rule).
+            landings.push_back({who.kind == Selection::Kind::Part ? 1u : 3u,
+                                who.id, mv.to});
+        }
+        moves.push_back(mv);
+    }
+    if (moves.empty()) {
+        return 0;
+    }
+    // The ONE routing answer, as the group drag lands it: the view
+    // holds the CURRENT (press) geometry, the session carries every
+    // member's landing, resolve_move answers the wires, landing() is
+    // exactly what the command writes.
+    std::vector<WireRoute> routes;
+    if (!landings.empty()) {
+        adapter_.build(*s, library);
+        view_valid_ = false;  // the drag-view cache must not outlive this
+        const ws::sch::MoveSession session = adapter_.group_session(landings);
+        const ws::sch::Overlay ov =
+            ws::sch::resolve_move(adapter_.doc, session);
+        const auto landing = adapter_.landing(ov);
+        routes.reserve(landing.wires.size());
+        for (const auto& [wire_id, waypoints] : landing.wires) {
+            WireRoute r;
+            r.wire = wire_id;
+            r.waypoints = waypoints;
+            routes.push_back(std::move(r));
+        }
+    }
+    const std::size_t count = moves.size();
+    push_move_set(*doc, std::move(moves), std::move(routes), {});
+    return count;
+}
+
+std::size_t Editor::align_selection(AlignMode mode) {
+    const std::vector<ArrangeMember> members = arrange_members();
+    if (members.size() < 2u) {
+        return 0;
+    }
+    std::vector<Bounds> boxes;
+    boxes.reserve(members.size());
+    for (const ArrangeMember& m : members) {
+        boxes.push_back(m.box);
+    }
+    return apply_arrange(members,
+                         align_deltas(boxes, mode, grid_spec().base));
+}
+
+std::size_t Editor::distribute_selection(DistributeAxis axis) {
+    const std::vector<ArrangeMember> members = arrange_members();
+    if (members.size() < 3u) {
+        return 0;
+    }
+    std::vector<Bounds> boxes;
+    boxes.reserve(members.size());
+    for (const ArrangeMember& m : members) {
+        boxes.push_back(m.box);
+    }
+    return apply_arrange(members,
+                         distribute_deltas(boxes, axis, grid_spec().base));
+}
+
 std::vector<std::size_t> Editor::annotation_order(const std::vector<Pos>& at,
                                                   double row_tol) {
     return ws::circsim::annotation_order(at, row_tol);
