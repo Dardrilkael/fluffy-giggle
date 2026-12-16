@@ -21,7 +21,8 @@
 //
 // WS_GPU_TEST_DUMP=<dir> dumps each frame as a .ppm for inspection.
 // Opt-in like ui_mesh_gpu: WS_VOXEL_GPU_TESTS=ON; a missing Vulkan
-// device SKIPS (message, not failure).
+// device SKIPS (message, not failure). Set WS_VOXEL_GPU_FORCE_CHUNKED=1
+// to exercise the 32-slot descriptor tier instead of the device default.
 
 #define _CRT_SECURE_NO_WARNINGS
 #if defined(_WIN32)
@@ -45,6 +46,7 @@
 #include <ws/physics/3d/world.hpp>
 
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -166,7 +168,9 @@ public:
 #endif
         ws::gfx::DeviceOptions options;
         options.enable_validation = true;
-        options.want_bindless = true;
+        const char* const force_chunked = std::getenv("WS_VOXEL_GPU_FORCE_CHUNKED");
+        options.want_bindless = force_chunked == nullptr ||
+                                std::string_view(force_chunked) != "1";
         options.bindless_descriptor_limit = 1024;
         if (!gpu_.init(source, options) || !gpu_.attach_surface()) {
             return;
@@ -181,6 +185,14 @@ public:
         TextureTier tier{};
         tier.bindless = gpu_.descriptor_indexing().bindless;
         tier.update_after_bind = gpu_.descriptor_indexing().update_after_bind;
+        if (!options.want_bindless) {
+            // The opt-in run must genuinely cover chunked atlas sampling;
+            // silently accepting the device's bindless tier would not do so.
+            REQUIRE_FALSE(tier.bindless);
+            if (tier.bindless) {
+                return;
+            }
+        }
         renderer_ = std::make_unique<Renderer2D>();
         if (!renderer_->init(device_, phys_, gpu_, queue_, family_, pass_,
                              VK_FORMAT_R8G8B8A8_UNORM, tier)) {
@@ -202,9 +214,11 @@ public:
         if (device_ != VK_NULL_HANDLE) {
             vkDeviceWaitIdle(device_);
         }
-        for (const Mesh mesh : generic_meshes_) {
-            if (renderer_ && mesh.id != 0) {
-                (void)renderer_->destroy_mesh(mesh);
+        for (const auto& chunk : generic_chunks_) {
+            for (const GenericRun& run : chunk) {
+                if (renderer_ && run.mesh.id != 0) {
+                    (void)renderer_->destroy_mesh(run.mesh);
+                }
             }
         }
         voxel_renderer_.destroy_all();  // GPU meshes die before Renderer2D
@@ -242,10 +256,18 @@ public:
     }
     voxel::World& world() { return *world_; }
     voxel::Player& player() { return player_; }
+    const std::vector<voxel::VoxelRenderer::ChunkMesh>& chunks() const {
+        return voxel_renderer_.chunk_meshes();
+    }
+    ws::ui::r2d::Texture tile_texture(int tile) const {
+        return tiles_[static_cast<std::size_t>(tile)];
+    }
+    ws::ui::r2d::Texture terrain_atlas() const { return atlas_; }
 
     // The app's own frame spell, verbatim from main.cpp's on_update()
     // (minus the HUD): sky, then begin_scene + draw_world.
-    void render_frame(const char* dump_name) {
+    void render_frame(const char* dump_name,
+                      voxel::perf::Counters* counters = nullptr) {
         Renderer2D& r = *renderer_;
         r.frame_begin(static_cast<float>(kW), static_cast<float>(kH));
 
@@ -257,8 +279,9 @@ public:
         ws::ui::r2d::end();
 
         const auto cam = voxel::begin_scene(player_);
-        voxel::draw_world(voxel_renderer_, tiles_, cam,
-                          static_cast<float>(kW) / static_cast<float>(kH));
+        voxel::draw_world(voxel_renderer_, atlas_, cam,
+                          static_cast<float>(kW) / static_cast<float>(kH),
+                          counters);
         ws::ui::r2d::end();
 
         r.frame_end();
@@ -271,32 +294,64 @@ public:
 
     bool build_generic_world() {
         const auto& chunks = voxel_renderer_.chunk_meshes();
-        generic_meshes_.resize(chunks.size());
+        generic_chunks_.clear();
+        generic_chunks_.resize(chunks.size());
         for (std::size_t i = 0; i < chunks.size(); ++i) {
             const auto& chunk = chunks[i];
-            auto tiles = world_->build_chunk_meshes(chunk.cx, chunk.cy, chunk.cz);
+            const auto classes = world_->build_chunk_meshes(
+                chunk.cx, chunk.cy, chunk.cz);
             const auto found = std::find_if(
-                tiles.begin(), tiles.end(), [&](const voxel::ChunkMeshData& mesh) {
-                    return mesh.tile == chunk.tile;
+                classes.begin(), classes.end(),
+                [&](const voxel::ChunkMeshData& mesh) {
+                    return mesh.render_class == chunk.render_class;
                 });
-            if (found == tiles.end()) {
+            if (found == classes.end()) {
                 return false;
             }
+
+            // Generic vertices have no tile channel. Split ONLY the reference
+            // into maximal same-tile quad runs, preserving the packed mesh's
+            // exact geometry and draw order (including alpha within a section).
             MeshData data;
-            data.vertices.resize(found->geometry.vertices.size());
-            data.indices = found->geometry.indices;
-            for (std::size_t v = 0; v < data.vertices.size(); ++v) {
-                const auto& input = found->geometry.vertices[v];
-                auto& output = data.vertices[v];
-                std::copy_n(input.pos, 3, output.pos);
-                std::copy_n(input.normal, 3, output.normal);
-                std::copy_n(input.uv, 2, output.uv);
+            int run_tile = -1;
+            const auto flush_run = [&]() -> bool {
+                if (data.vertices.empty()) {
+                    return true;
+                }
+                const auto mesh = renderer_->create_mesh(data);
+                if (!mesh) {
+                    return false;
+                }
+                generic_chunks_[i].push_back(GenericRun{*mesh, run_tile});
+                data = {};
+                return true;
+            };
+            const auto& source = found->geometry;
+            for (std::size_t quad = 0; quad < source.vertices.size() / 4;
+                 ++quad) {
+                const int tile = source.vertices[quad * 4].tile;
+                if (tile != run_tile) {
+                    if (!flush_run()) {
+                        return false;
+                    }
+                    run_tile = tile;
+                }
+                const auto base = static_cast<std::uint32_t>(data.vertices.size());
+                for (std::size_t corner = 0; corner < 4; ++corner) {
+                    const auto& input = source.vertices[quad * 4 + corner];
+                    Vertex3D output{};
+                    std::copy_n(input.pos, 3, output.pos);
+                    std::copy_n(input.normal, 3, output.normal);
+                    std::copy_n(input.uv, 2, output.uv);
+                    data.vertices.push_back(output);
+                }
+                for (const std::uint32_t offset : {0u, 1u, 2u, 2u, 3u, 0u}) {
+                    data.indices.push_back(base + offset);
+                }
             }
-            const auto mesh = renderer_->create_mesh(data);
-            if (!mesh) {
+            if (!flush_run()) {
                 return false;
             }
-            generic_meshes_[i] = *mesh;
         }
         return true;
     }
@@ -321,68 +376,62 @@ public:
         voxel_renderer_.refresh_frustum(frustum);
         const auto& visibility = voxel_renderer_.frame_visibility();
         const auto& chunks = voxel_renderer_.chunk_meshes();
-        REQUIRE(chunks.size() == generic_meshes_.size());
-        const int leaves = voxel::atlas::kTileFor
-            [static_cast<std::size_t>(voxel::Block::leaves)][0];
-        const int glass = voxel::atlas::kTileFor
-            [static_cast<std::size_t>(voxel::Block::glass)][0];
-        const auto is_alpha = [&](int tile) {
-            return tile == leaves || tile == glass;
-        };
-        const auto draw_chunk = [&](std::size_t i, bool alpha) {
+        REQUIRE(chunks.size() == generic_chunks_.size());
+        const auto draw_chunk = [&](std::size_t i) {
             const auto& chunk = chunks[i];
-            Transform3D transform{};
-            if (!generic) {
-                const auto origin = voxel::section_render_min(
-                    {chunk.cx, chunk.cy, chunk.cz});
-                transform.translation[0] = origin[0];
-                transform.translation[1] = origin[1];
-                transform.translation[2] = origin[2];
+            if (generic) {
+                for (const GenericRun& run : generic_chunks_[i]) {
+                    MeshMaterial material;
+                    material.texture = tiles_[static_cast<std::size_t>(run.tile)];
+                    material.voxel_atlas = voxel::terrain_atlas_layout();
+                    material.tint = ws::ui::r2d::rgba(255, 255, 255);
+                    material.casts_shadow = false;
+                    material.receives_shadow = false;
+                    material.depth_write =
+                        chunk.render_class == voxel::RenderClass::opaque;
+                    r.draw_mesh(run.mesh, Transform3D{}, material);
+                }
+                return;
             }
+            Transform3D transform{};
+            const auto origin = voxel::section_render_min(
+                {chunk.cx, chunk.cy, chunk.cz});
+            transform.translation[0] = origin[0];
+            transform.translation[1] = origin[1];
+            transform.translation[2] = origin[2];
             MeshMaterial material;
-            material.texture = tiles_[static_cast<std::size_t>(chunk.tile)];
+            material.texture = atlas_;
+            material.voxel_atlas = voxel::terrain_atlas_layout();
             material.tint = ws::ui::r2d::rgba(255, 255, 255);
             material.casts_shadow = false;
             material.receives_shadow = false;
-            material.depth_write = !alpha;
-            if (generic) {
-                r.draw_mesh(generic_meshes_[i], transform, material);
-            } else {
-                r.draw_voxel_mesh(chunk.mesh, transform, material);
-            }
+            material.depth_write =
+                chunk.render_class == voxel::RenderClass::opaque;
+            r.draw_voxel_mesh(chunk.mesh, transform, material);
         };
         for (std::size_t i = 0; i < chunks.size(); ++i) {
-            if (chunks[i].index_count != 0 && !is_alpha(chunks[i].tile) &&
+            if (chunks[i].index_count != 0 &&
+                chunks[i].render_class == voxel::RenderClass::opaque &&
                 visibility[i].in_frustum) {
-                draw_chunk(i, false);
+                draw_chunk(i);
             }
         }
-        std::vector<voxel::VoxelRenderer::AlphaEntry> alpha;
-        for (std::size_t i = 0; i < chunks.size(); ++i) {
-            if (chunks[i].index_count != 0 && is_alpha(chunks[i].tile) &&
-                visibility[i].in_frustum) {
-                alpha.push_back(voxel::VoxelRenderer::AlphaEntry{&chunks[i], i});
+        std::vector<voxel::VoxelRenderer::AlphaEntry> ordered;
+        for (const voxel::RenderClass render_class :
+             {voxel::RenderClass::cutout, voxel::RenderClass::liquid}) {
+            ordered.clear();
+            for (std::size_t i = 0; i < chunks.size(); ++i) {
+                if (chunks[i].index_count != 0 &&
+                    chunks[i].render_class == render_class &&
+                    visibility[i].in_frustum) {
+                    ordered.push_back(
+                        voxel::VoxelRenderer::AlphaEntry{&chunks[i], i});
+                }
             }
-        }
-        const auto distance_sq = [&](const voxel::VoxelRenderer::ChunkMesh* chunk) {
-            const float dx = static_cast<float>(chunk->cx * voxel::kChunkSizeX) +
-                             0.5f * static_cast<float>(voxel::kChunkSizeX) -
-                             camera.eye[0];
-            const float dy = -static_cast<float>(chunk->cy * voxel::kChunkSizeY) -
-                             0.5f * static_cast<float>(voxel::kChunkSizeY) -
-                             camera.eye[1];
-            const float dz = -static_cast<float>(chunk->cz * voxel::kChunkSizeZ) -
-                             0.5f * static_cast<float>(voxel::kChunkSizeZ) -
-                             camera.eye[2];
-            return dx * dx + dy * dy + dz * dz;
-        };
-        std::sort(alpha.begin(), alpha.end(),
-                  [&](const voxel::VoxelRenderer::AlphaEntry& a,
-                      const voxel::VoxelRenderer::AlphaEntry& b) {
-                      return distance_sq(a.mesh) > distance_sq(b.mesh);
-                  });
-        for (const auto& entry : alpha) {
-            draw_chunk(entry.index, true);
+            voxel::order_back_to_front(ordered, camera);
+            for (const auto& entry : ordered) {
+                draw_chunk(entry.index);
+            }
         }
         ws::ui::r2d::end();
         r.frame_end();
@@ -447,7 +496,8 @@ private:
         // The tiles: the app's own load path (the generated header's
         // per-tile PNGs through the engine's memory decoder).
         tiles_ = voxel::load_tile_textures();
-        return true;
+        atlas_ = voxel::load_terrain_atlas();
+        return atlas_.id != 0;
     }
 
     void submit_and_read(const char* dump_name) {
@@ -631,9 +681,14 @@ private:
     ws::jobs::JobSystem jobs_;
     voxel::VoxelRenderer voxel_renderer_{jobs_};
     voxel::Player player_{};
+    struct GenericRun {
+        Mesh mesh{};
+        int tile = 0;
+    };
     std::array<ws::ui::r2d::Texture, voxel::atlas::kTileCount>
-        tiles_{};  // the app's own per-tile loads
-    std::vector<Mesh> generic_meshes_;
+        tiles_{};  // generic reference and HUD tile loads
+    ws::ui::r2d::Texture atlas_{};
+    std::vector<std::vector<GenericRun>> generic_chunks_;
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue queue_ = VK_NULL_HANDLE;
     VkPhysicalDevice phys_ = VK_NULL_HANDLE;
@@ -793,7 +848,108 @@ TEST_CASE("gpu: packed and generic cubes with repeated UVs produce identical pix
     }
 }
 
-TEST_CASE("gpu: packed and generic real-world chunks produce identical pixels") {
+TEST_CASE("gpu: one mixed-tile atlas mesh matches six standalone-tile draws") {
+    Rig rig;
+    if (!rig.up) {
+        MESSAGE("no Vulkan device / surface - skipped");
+        return;
+    }
+    Renderer2D& r = rig.r();
+    constexpr int face_tiles[6] = {0, 3, 8, 9, 10, 18};
+    for (const int uv_repeat : {1, 2, 16}) {
+        CAPTURE(uv_repeat);
+        MeshData source = generate_cube(100.0f);
+        REQUIRE(source.vertices.size() == 24);
+        for (Vertex3D& vertex : source.vertices) {
+            vertex.uv[0] *= static_cast<float>(uv_repeat);
+            vertex.uv[1] *= static_cast<float>(uv_repeat);
+        }
+
+        std::array<Mesh, 6> generic{};
+        r.frame_begin(kW, kH);
+        r.begin(Camera3D{});
+        for (std::size_t face = 0; face < 6; ++face) {
+            MeshData data;
+            data.vertices.insert(data.vertices.end(),
+                                 source.vertices.begin() + face * 4,
+                                 source.vertices.begin() + face * 4 + 4);
+            data.indices = {0, 1, 2, 2, 3, 0};
+            const auto mesh = r.create_mesh(data);
+            REQUIRE(mesh.has_value());
+            generic[face] = *mesh;
+            MeshMaterial material;
+            material.texture = rig.tile_texture(face_tiles[face]);
+            material.voxel_atlas = voxel::terrain_atlas_layout();
+            material.tint = ws::ui::r2d::rgba(220, 180, 120);
+            r.draw_mesh(*mesh, Transform3D{}, material);
+        }
+        r.frame_end();
+        rig.submit_recorded("mixed_tile_generic");
+        const std::vector<unsigned char> expected = rig.pixels_copy();
+
+        VoxelMeshData packed;
+        packed.vertices.resize(source.vertices.size());
+        packed.indices = source.indices;
+        for (std::size_t i = 0; i < source.vertices.size(); ++i) {
+            const Vertex3D& input = source.vertices[i];
+            VoxelVertex& output = packed.vertices[i];
+            for (int axis = 0; axis < 3; ++axis) {
+                output.pos[axis] =
+                    static_cast<std::uint16_t>(input.pos[axis] + 50.0f);
+            }
+            for (int axis = 0; axis < 2; ++axis) {
+                output.uv[axis] = static_cast<std::uint8_t>(input.uv[axis]);
+            }
+            int normal_axis = 0;
+            for (int axis = 0; axis < 3; ++axis) {
+                if (input.normal[axis] != 0.0f) {
+                    normal_axis = axis;
+                    break;
+                }
+            }
+            output.face = static_cast<VoxelFace>(
+                normal_axis * 2 + (input.normal[normal_axis] < 0.0f ? 1 : 0));
+            output.tile = static_cast<std::uint8_t>(face_tiles[i / 4]);
+        }
+        const auto voxel = r.create_voxel_mesh(packed);
+        REQUIRE(voxel.has_value());
+        Transform3D origin;
+        origin.translation[0] = -50.0f;
+        origin.translation[1] = -50.0f;
+        origin.translation[2] = -50.0f;
+        MeshMaterial material;
+        material.texture = rig.terrain_atlas();
+        material.voxel_atlas = voxel::terrain_atlas_layout();
+        material.tint = ws::ui::r2d::rgba(220, 180, 120);
+        r.frame_begin(kW, kH);
+        r.begin(Camera3D{});
+        r.draw_voxel_mesh(*voxel, origin, material);
+        r.frame_end();
+        rig.submit_recorded("mixed_tile_atlas");
+        const std::vector<unsigned char> actual = rig.pixels_copy();
+
+        REQUIRE(actual.size() == expected.size());
+        std::size_t differing_bytes = 0;
+        int largest_channel_delta = 0;
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            if (expected[i] != actual[i]) ++differing_bytes;
+            largest_channel_delta = std::max(
+                largest_channel_delta,
+                std::abs(static_cast<int>(expected[i]) -
+                         static_cast<int>(actual[i])));
+        }
+        MESSAGE("mixed-tile differing bytes: ", differing_bytes,
+                ", max channel delta: ", largest_channel_delta);
+        CHECK(largest_channel_delta <= 1);
+        CHECK(rig.validation_messages() == 0);
+        REQUIRE(r.destroy_voxel_mesh(*voxel));
+        for (const Mesh mesh : generic) {
+            REQUIRE(r.destroy_mesh(mesh));
+        }
+    }
+}
+
+TEST_CASE("gpu: packed atlas and standalone real-world chunks match within one-LSB rounding") {
     Rig rig;
     if (!rig.up) {
         MESSAGE("no Vulkan device / surface - skipped");
@@ -818,7 +974,10 @@ TEST_CASE("gpu: packed and generic real-world chunks produce identical pixels") 
     }
     MESSAGE("real-world differing bytes: ", differing_bytes,
             ", max channel delta: ", largest_channel_delta);
-    CHECK(differing_bytes == 0);
+    // Atlas-space interpolation and standalone UV interpolation can round
+    // adjacent texture taps by one output-channel LSB. Tile selection,
+    // geometry and LOD must nevertheless agree everywhere.
+    CHECK(largest_channel_delta <= 1);
     CHECK(rig.validation_messages() == 0);
 }
 
@@ -831,7 +990,31 @@ TEST_CASE("gpu: the app's own frame - terrain, horizon, and the turn's direction
     voxel::Player& player = rig.player();
 
     // --- frame 1: spawn pose, looking north -------------------------------
-    rig.render_frame("voxel_north");
+    voxel::perf::Counters counters;
+    rig.render_frame("voxel_north", &counters);
+
+    // Every section owns at most one mesh in each render class, and the
+    // submitted visible workload obeys the same three-draw upper bound.
+    const auto& chunk_meshes = rig.chunks();
+    REQUIRE_FALSE(chunk_meshes.empty());
+    for (std::size_t i = 0; i < chunk_meshes.size(); ++i) {
+        const auto& section = chunk_meshes[i];
+        std::size_t class_count = 0;
+        unsigned class_mask = 0;
+        for (const auto& other : chunk_meshes) {
+            if (other.cx != section.cx || other.cy != section.cy ||
+                other.cz != section.cz) {
+                continue;
+            }
+            ++class_count;
+            class_mask |= 1u << voxel::render_class_index(other.render_class);
+        }
+        CHECK(class_count <= 3);
+        CHECK(class_count == std::popcount(class_mask));
+    }
+    CHECK(counters.chunk_vis > 0);
+    CHECK(counters.draw_calls > 0);
+    CHECK(counters.draw_calls <= 3u * counters.chunk_vis);
 
     // Terrain must exist: a healthy chunk of the frame is NOT sky (a
     // blank all-sky frame and an all-terrain frame are each a different

@@ -267,6 +267,21 @@ struct ShadowFit {
     return strength | (exponent << 8);
 }
 
+// Voxel atlas columns/tile size occupy the surface word's upper bytes. The
+// gutter travels in flag bits 8-15; bits 0-7 retain their original meanings.
+// A zero layout produces exactly the old surface and flag words.
+[[nodiscard]] inline std::uint32_t pack_surface(
+    float specular, float shininess, const VoxelAtlasLayout& atlas) {
+    return pack_surface(specular, shininess) |
+           (static_cast<std::uint32_t>(atlas.columns) << 16) |
+           (static_cast<std::uint32_t>(atlas.tile_pixels) << 24);
+}
+
+[[nodiscard]] constexpr std::uint32_t pack_voxel_atlas_flags(
+    const VoxelAtlasLayout& atlas) noexcept {
+    return static_cast<std::uint32_t>(atlas.gutter) << 8;
+}
+
 // The mesh pipeline's push constants: ONE range over all 128 bytes (the
 // minimum every Vulkan device guarantees), visible to both stages. The
 // vertex shader reads [0, 96); the fragment shader [96, 128).

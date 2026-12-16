@@ -61,14 +61,17 @@ void draw_target_outline(
                                                    float render_distance = 260.0f,
                                                     bool cast_shadows = false);
 
-// The per-tile block textures (the generated texture_atlas.hpp's
-// atlas::kTileCount PNGs through the engine's memory decoder - one per tile:
-// greedy-merged quads carry tile-unit UVs and the engine shader wraps
-// them, so each draw samples its own tile's full [0,1]). Call from
-// on_setup onward; a dead decode answers the white-fallback contract
-// (id 0 - that tile's draw then shades the flat tint alone).
+// The per-tile block textures remain available for generic reference meshes
+// and focused comparisons. Terrain draws use the one padded combined sheet.
 [[nodiscard]] std::array<ws::ui::r2d::Texture, atlas::kTileCount>
 load_tile_textures();
+[[nodiscard]] ws::ui::r2d::Texture load_terrain_atlas();
+[[nodiscard]] constexpr ws::ui::r3d::VoxelAtlasLayout
+terrain_atlas_layout() noexcept {
+  return {static_cast<std::uint8_t>(atlas::kAtlasColumns),
+          static_cast<std::uint8_t>(atlas::kTilePixels),
+          static_cast<std::uint8_t>(atlas::kAtlasGutter)};
+}
 
 // The crack overlay's assets (crack_atlas.hpp's destroy-stage PNGs):
 // one texture per stage plus the slightly-oversized unit cube the
@@ -94,7 +97,7 @@ class VoxelRenderer {
     int cx = 0;
     int cy = 0;
     int cz = 0;
-    int tile = -1;
+    RenderClass render_class = RenderClass::opaque;
     ws::ui::r3d::VoxelMesh mesh{};
     std::uint32_t index_count = 0;
   };
@@ -157,7 +160,7 @@ class VoxelRenderer {
   // --- draw_world's per-frame scratch -----------------------------------
   // The fixed world addressed a chunk by a slot index into a fixed array;
   // a sparse loaded set has no such index, so each mesh carries its own
-  // chunk's answer instead. A chunk's tile meshes stay in one contiguous
+  // chunk's answer instead. A section's class meshes stay in one contiguous
   // run (an upload replaces the run in place), so one AABB test still
   // covers them all and `run` identifies the chunk. Capacity is retained
   // between frames. The members are mutable because draw_world works on
@@ -177,9 +180,7 @@ class VoxelRenderer {
   [[nodiscard]] std::vector<bool>& counted_scratch() const noexcept {
     return counted_;
   }
-  // Retained alpha-pass buffer. Its old bound was two meshes per chunk
-  // times a fixed chunk count; the loaded set is unbounded, so the bound
-  // goes and the capacity stays.
+  // Retained cutout/liquid pass buffer. One class at a time reuses its capacity.
   struct AlphaEntry { const ChunkMesh* mesh; std::size_t index; };
   [[nodiscard]] std::vector<AlphaEntry>& alpha_scratch() const noexcept {
     return alpha_scratch_;
@@ -187,7 +188,7 @@ class VoxelRenderer {
 
  private:
   bool upload_result(int cx, int cy, int cz,
-                     const std::vector<CpuMeshData>& tiles,
+                     const std::vector<CpuMeshData>& classes,
                      perf::FrameTimings* timings = nullptr);
 
   std::vector<ChunkMesh> chunk_meshes_;
@@ -211,9 +212,13 @@ class VoxelRenderer {
       crack_overlay_textures_{};
 };
 
+// Far-to-near cutout/liquid order with deterministic section, mesh and source
+// index tie-breakers. The helper is renderer-independent and directly testable.
+void order_back_to_front(std::vector<VoxelRenderer::AlphaEntry>& entries,
+                         const ws::ui::r2d::Camera3D& camera);
+
 void draw_world(const VoxelRenderer& renderer,
-                const std::array<ws::ui::r2d::Texture, atlas::kTileCount>&
-                    tile_textures,
+                ws::ui::r2d::Texture terrain_atlas,
                 const ws::ui::r2d::Camera3D& camera, float aspect,
                 perf::Counters* counters = nullptr,
                 bool cast_shadows = true, bool receive_shadows = true);

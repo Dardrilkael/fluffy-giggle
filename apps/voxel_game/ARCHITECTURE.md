@@ -273,6 +273,80 @@ mean draw submission from 3.186 to 3.409 ms. Full p50/p95/p99, raw runs, memory,
 noise bands and anomalies are in `benchmark-results/voxel-t42/`; no target-GPU
 acceptance is inferred.
 
+## Render-class meshes and atlas sampling (T4.3)
+
+`CpuMeshData` now belongs to one renderer-independent `RenderClass`: opaque,
+cutout or liquid. Water is liquid; glass, leaves and ice are cutout; ordinary
+solid terrain is opaque. The owning block classifies each exposed face. Greedy
+masks are keyed by `(render class, tile)`, so different materials never merge
+into one quad, and each emitted `CpuMeshVertex` and packed `VoxelVertex` retains
+its exact tile. The mesher returns three class-indexed outputs, including empty
+classes; world/upload ownership retains only nonempty classes. One section
+therefore owns at most three terrain meshes. All of them must pack and create
+before the previous complete section is replaced. Buffers remain host-visible,
+one allocation per mesh: T4.4 staging, device-local storage and suballocation
+are not part of this task.
+
+The combined embedded sheet has 16 columns of 64-pixel source tiles, a
+four-pixel replicated gutter on every side, 72×72 cells and a 1152×144 extent
+for 25 tiles. Individual embedded tiles remain for HUD icons and reference
+draws. `MeshMaterial::voxel_atlas` carries columns, mip-zero tile pixels and
+gutter through recorded commands into `MeshPush`; zero metadata preserves the
+old standalone-texture path. The voxel vertex stage forwards the tile as a flat
+integer. Shared `mesh.frag` source supplies both ordinary generic variants and
+`WS_VOXEL_ATLAS` packed variants, with chunked and bindless descriptors.
+
+The atlas shader calculates LOD from the continuous, unwrapped UVs scaled into
+atlas dimensions, clamps it to `floor(log2(gutter))` (level 2 for the game's
+four-pixel gutter), then uses explicit-LOD sampling at the selected wrapped
+cell. This avoids derivative spikes from wrapping greedy UVs and prevents high
+mips from crossing cell gutters. The generic standalone reference can opt into
+only the same gutter-derived LOD ceiling. Other generic draws retain automatic
+LOD. Cutout and liquid passes depth-test without writing depth; opaque geometry
+writes depth and is the only terrain shadow caster because the shadow pass has
+no alpha test. Cutout precedes liquid, and both are stably ordered far-to-near
+with section-coordinate, mesh-ID and source-index tie-breakers. This remains
+explicit painter's ordering, not order-independent transparency.
+
+Direct CPU verification executes 78 cases / 581,408 assertions, including exact
+per-vertex tiles, mixed classes, cutout occlusion, empty classes, real-mesher
+geometry/winding and the actual total-order alpha helper. Direct Windows GPU
+verification runs four cases with no device skips: 1,204 bindless assertions
+and 1,208 genuinely forced chunked assertions. Repeated-UV packed/generic cubes
+remain byte-exact. One mixed-tile atlas mesh matches six standalone-tile draws
+byte-for-byte at UV repeats 1, 2 and 16 in both tiers. Real-world readback has
+42 differing bytes, maximum channel delta 1, from normalized atlas-address
+rounding; its assertion is specifically `delta <= 1`, not a general visual
+threshold. Application-frame assertions pin class uniqueness, at most three
+terrain draws per visible section, the horizon and turn direction. The
+`WS_VOXEL_GPU_FORCE_CHUNKED=1` run fails rather than silently accepting the
+host's default bindless tier. No images were inspected; Khronos validation,
+packed shadows, the production streamer and declared-target acceptance remain
+open as in T4.2.
+
+Twelve accepted Release captures from the final executable compare against the
+matching T4.2 protocol. Settled 512 draws fall from 7,988 to 2,740 (-65.70%),
+2.07 per visible section, and mesh records from 25,823 to 8,792. Update/wall p95
+improves from 14.007/19.138 to 12.322/14.476 ms (-12.03%/-24.36%), tail draw
+submission falls 37.52%, and GPU p95 is effectively unchanged at 6.954 -> 6.972
+ms (+0.26%). Peak private process memory falls from 719.391 to 711.180 MiB;
+packed same-topology upload savings remain the T4.2 52.63% benefit rather than
+a new class-batching byte reduction.
+
+This is not a uniform timing win. Settled 128 update/wall/GPU p95 regresses
+10.04%/16.18%/52.89%, and settled 256 regresses 122.11%/73.20%/37.23%. The
+small/medium GPU ranges are tightly above T4.2. Added atlas cell/LOD fragment
+work is consistent with a small-scene cost that batching offsets at long
+distance, but the whole-command-buffer timestamps do not prove that cause. At
+256, the settled tail has no mesh/upload work and draw submission improves, so
+its update-tail regression remains unresolved rather than being attributed to
+the mesher. Standard 512 also retains a 14.17% GPU p95 regression, but it is a
+different transient workload: T4.3 integrates 20.18% more mesh jobs and reaches
+16.48% more final triangles in 23 seconds. The settled comparison above is the
+steady-state result. Full p50/p95/p99, ranges, uploads, memory and the rejected
+incomplete extended launch are in `benchmark-results/voxel-t43/`; declared-target
+acceptance remains open.
+
 ## Staged, versioned production generation (T2.6)
 
 `ProductionTerrainGenerator` validates one typed sample and collapses it into a

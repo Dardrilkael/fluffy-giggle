@@ -17,7 +17,7 @@
 namespace voxel {
 
 [[nodiscard]] inline ws::core::Result<ws::ui::r3d::VoxelMeshData> pack_voxel_mesh(
-    const CpuMeshData& source, SectionCoord section, std::uint8_t tile) {
+    const CpuMeshData& source, SectionCoord section) {
   constexpr int kBadPackedVertex = 4200;
   const auto invalid = [] {
     return ws::core::fail(kBadPackedVertex, "voxel",
@@ -59,7 +59,7 @@ namespace voxel {
         return invalid();
       }
     }
-    output.tile = tile;
+    output.tile = input.tile;
     output.ao = 3;
     output.light = 0;
 

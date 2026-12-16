@@ -49,8 +49,6 @@ namespace voxel {
          static_cast<std::uint32_t>(a);
 }
 
-enum class RenderClass : std::uint8_t { opaque, cutout, liquid };
-
 // Material sound families; the app synthesizes one tock per family, so no
 // audio assets are involved. break/place share a family per block but stay
 // separate fields so a future block can differ.

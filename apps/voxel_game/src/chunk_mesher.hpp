@@ -41,8 +41,8 @@ inline constexpr float kUVB[6][2][3] = {
     {{-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}},
 };
 
-inline void emit_quad(CpuMeshData& out, int fi, int ox, int oy, int oz,
-                      int sa, int pu, int pv, int w, int h, int u_len,
+inline void emit_quad(CpuMeshData& out, int fi, int tile, int ox, int oy,
+                      int oz, int sa, int pu, int pv, int w, int h, int u_len,
                       int v_len) {
   const FaceDir& face = kFaces[fi];
   const int ux = static_cast<int>(kUVB[fi][0][0]);
@@ -113,6 +113,7 @@ inline void emit_quad(CpuMeshData& out, int fi, int ox, int oy, int oz,
     vertex.normal[2] = -nrm[2];
     vertex.uv[0] = signs[ci][0] * eu;
     vertex.uv[1] = (1.0f - signs[ci][1]) * ev;
+    vertex.tile = static_cast<std::uint8_t>(tile);
     out.vertices.push_back(vertex);
   }
   out.indices.push_back(base + 0);
@@ -140,10 +141,21 @@ using FaceTileCache =
                6u * static_cast<std::size_t>(kChunkSizeX * SizeY * kChunkSizeZ)>;
 
 template <int SizeY>
-[[nodiscard]] FaceTileCache<SizeY> classify_chunk_faces(
+struct ClassifiedChunkFaces {
+  FaceTileCache<SizeY> tiles{};
+  FaceTileCache<SizeY> render_classes{};
+
+  [[nodiscard]] const std::int8_t& operator[](std::size_t index) const {
+    return tiles[index];
+  }
+};
+
+template <int SizeY>
+[[nodiscard]] ClassifiedChunkFaces<SizeY> classify_chunk_faces(
     const BasicChunkMeshSnapshot<SizeY>& snapshot) {
-  FaceTileCache<SizeY> face_tiles{};
-  face_tiles.fill(static_cast<std::int8_t>(-1));
+  ClassifiedChunkFaces<SizeY> classified{};
+  classified.tiles.fill(static_cast<std::int8_t>(-1));
+  classified.render_classes.fill(static_cast<std::int8_t>(-1));
   constexpr int kCells = kChunkSizeX * SizeY * kChunkSizeZ;
 
   for (int y = 0; y < SizeY; ++y) {
@@ -170,17 +182,20 @@ template <int SizeY>
           } else if (hides_face(type, neighbor)) {
             continue;
           }
-          face_tiles[static_cast<std::size_t>(fi) * kCells + cell] =
-              static_cast<std::int8_t>(tile);
+          const std::size_t face_index =
+              static_cast<std::size_t>(fi) * kCells + cell;
+          classified.tiles[face_index] = static_cast<std::int8_t>(tile);
+          classified.render_classes[face_index] =
+              static_cast<std::int8_t>(block_def(type).render_class);
         }
       }
     }
   }
-  return face_tiles;
+  return classified;
 }
 
 template <int SizeY>
-void greedy_faces(const FaceTileCache<SizeY>& face_tiles, int fi, int cx,
+void greedy_faces(const ClassifiedChunkFaces<SizeY>& faces, int fi, int cx,
                   int cy, int cz, std::vector<CpuMeshData>& outputs) {
   const FaceDir& face = kFaces[fi];
   const int ox = cx * kChunkSizeX;
@@ -214,31 +229,37 @@ void greedy_faces(const FaceTileCache<SizeY>& face_tiles, int fi, int cx,
 
   constexpr std::size_t kMaxPlaneArea =
       static_cast<std::size_t>(SizeY) * kChunkSizeX;
-  std::array<std::array<std::uint8_t, kMaxPlaneArea>, atlas::kTileCount>
-      masks{};
+  constexpr std::size_t kMaskCount = atlas::kTileCount * kRenderClassCount;
+  std::array<std::array<std::uint8_t, kMaxPlaneArea>, kMaskCount> masks{};
   constexpr int kCells = kChunkSizeX * SizeY * kChunkSizeZ;
   const std::size_t face_offset = static_cast<std::size_t>(fi) * kCells;
 
   for (int sa = 0; sa < a_len; ++sa) {
-    std::array<bool, atlas::kTileCount> active_tiles{};
+    std::array<bool, kMaskCount> active_masks{};
     for (int pu = 0; pu < u_len; ++pu) {
       for (int pv = 0; pv < v_len; ++pv) {
         const auto cell = cell_of(sa, pu, pv);
         const std::size_t source_index =
             face_offset + static_cast<std::size_t>(
                               block_index_for<SizeY>(cell[0], cell[1], cell[2]));
-        const std::int8_t tile_id = face_tiles[source_index];
+        const std::int8_t tile_id = faces.tiles[source_index];
         if (tile_id < 0) continue;
         const std::size_t tile = static_cast<std::size_t>(tile_id);
+        const std::size_t render_class = static_cast<std::size_t>(
+            faces.render_classes[source_index]);
+        if (render_class >= kRenderClassCount) continue;
+        const std::size_t mask = render_class * atlas::kTileCount + tile;
         const std::size_t mask_index = static_cast<std::size_t>(pu) * v_len + pv;
-        masks[tile][mask_index] = 1;
-        active_tiles[tile] = true;
+        masks[mask][mask_index] = 1;
+        active_masks[mask] = true;
       }
     }
 
-    for (int tile = 0; tile < atlas::kTileCount; ++tile) {
-      if (!active_tiles[static_cast<std::size_t>(tile)]) continue;
-      auto& mask = masks[static_cast<std::size_t>(tile)];
+    for (std::size_t mask_index = 0; mask_index < kMaskCount; ++mask_index) {
+      if (!active_masks[mask_index]) continue;
+      const std::size_t render_class = mask_index / atlas::kTileCount;
+      const int tile = static_cast<int>(mask_index % atlas::kTileCount);
+      auto& mask = masks[mask_index];
       for (int pu = 0; pu < u_len; ++pu) {
         for (int pv = 0; pv < v_len; ++pv) {
           const std::size_t idx = static_cast<std::size_t>(pu) * v_len + pv;
@@ -268,8 +289,9 @@ void greedy_faces(const FaceTileCache<SizeY>& face_tiles, int fi, int cx,
                    static_cast<std::size_t>(pv + dh)] = 0;
             }
           }
-          emit_quad(outputs[static_cast<std::size_t>(tile)], fi, ox, oy, oz,
-                    sa, pu, pv, w, h, u_len, v_len);
+          if (render_class >= outputs.size()) continue;
+          emit_quad(outputs[render_class], fi, tile, ox, oy, oz, sa, pu, pv,
+                    w, h, u_len, v_len);
         }
       }
     }
@@ -282,18 +304,19 @@ namespace voxel {
 
 template <int SizeY>
 void mesh_chunk_snapshot_for(const BasicChunkMeshSnapshot<SizeY>& snapshot,
-                             std::vector<CpuMeshData>& tile_meshes) {
-  tile_meshes.resize(atlas::kTileCount);
-  for (auto& geometry : tile_meshes) {
+                             std::vector<CpuMeshData>& class_meshes) {
+  class_meshes.resize(kRenderClassCount);
+  for (std::size_t i = 0; i < class_meshes.size(); ++i) {
+    auto& geometry = class_meshes[i];
+    geometry.render_class = static_cast<RenderClass>(i);
     geometry.vertices.clear();
     geometry.indices.clear();
   }
-  const meshing::FaceTileCache<SizeY> cache =
+  const meshing::ClassifiedChunkFaces<SizeY> cache =
       meshing::classify_chunk_faces(snapshot);
   for (int fi = 0; fi < 6; ++fi) {
     meshing::greedy_faces<SizeY>(cache, fi, snapshot.cx, snapshot.cy,
-                                 snapshot.cz,
-                          tile_meshes);
+                                 snapshot.cz, class_meshes);
   }
 }
 

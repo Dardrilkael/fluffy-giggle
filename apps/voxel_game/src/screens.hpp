@@ -42,6 +42,7 @@ struct Context {
   game::StateMachine* state = nullptr;
   bench::ShadowFlags* shadow_flags = nullptr;
   std::array<r2d::Texture, atlas::kTileCount>* tiles = nullptr;
+  r2d::Texture* terrain_atlas = nullptr;
   r2d::Font* font = nullptr;
   r3d::Mesh* target_outline = nullptr;
   // The entry screen's own state.

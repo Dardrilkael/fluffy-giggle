@@ -277,6 +277,10 @@ class VoxelApp final : public ws::ui::App {
         ws::core::warn("voxel: tile {} fell back to white - flat tint", i);
       }
     }
+    terrain_atlas_ = voxel::load_terrain_atlas();
+    if (terrain_atlas_.id == 0) {
+      ws::core::warn("voxel: combined terrain atlas fell back to white");
+    }
 
     // --- audio: reusable DSP + geometry-derived early reflections ----------
     (void)audio_.init();
@@ -760,6 +764,7 @@ class VoxelApp final : public ws::ui::App {
             &state_,
             &benchmark_shadow_flags_,
             &tile_textures_,
+            &terrain_atlas_,
             &font_,
             &target_outline_,
             &world_loaded_,
@@ -909,6 +914,7 @@ class VoxelApp final : public ws::ui::App {
 
   r3d::Mesh target_outline_{};
   std::array<r2d::Texture, voxel::atlas::kTileCount> tile_textures_{};
+  r2d::Texture terrain_atlas_{};
   r2d::Font font_{};
 
   std::optional<std::chrono::steady_clock::time_point> last_time_{};

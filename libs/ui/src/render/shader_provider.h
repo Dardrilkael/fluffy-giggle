@@ -82,7 +82,15 @@ inline ShaderWords mesh_frag_words(bool bindless) {
     }
     return {kMeshFragSpv, sizeof(kMeshFragSpv) / sizeof(kMeshFragSpv[0])};
 }
-// The packed-voxel main vertex stage; mesh.frag is shared with generic meshes.
+// The packed-voxel main stages. Its fragment variant shares mesh.frag's
+// lighting but adds per-vertex tile selection from a padded combined sheet.
+inline ShaderWords voxel_frag_words(bool bindless) {
+    if (bindless) {
+        return {kVoxelFragBindlessSpv,
+                sizeof(kVoxelFragBindlessSpv) / sizeof(kVoxelFragBindlessSpv[0])};
+    }
+    return {kVoxelFragSpv, sizeof(kVoxelFragSpv) / sizeof(kVoxelFragSpv[0])};
+}
 inline ShaderWords voxel_vert_words() {
     return {kVoxelVertSpv, sizeof(kVoxelVertSpv) / sizeof(kVoxelVertSpv[0])};
 }

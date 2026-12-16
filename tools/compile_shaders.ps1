@@ -181,10 +181,16 @@ Compile-Spv $compiler (Join-Path $shaderDir "batch.frag") $fragBindlessSpv `
 $meshVertSpv = Join-Path $tmp "mesh.vert.spv"
 $meshFragSpv = Join-Path $tmp "mesh.frag.spv"
 $meshFragBindlessSpv = Join-Path $tmp "mesh.frag-bindless.spv"
+$voxelFragSpv = Join-Path $tmp "voxel.frag.spv"
+$voxelFragBindlessSpv = Join-Path $tmp "voxel.frag-bindless.spv"
 Compile-Spv $compiler (Join-Path $shaderDir "mesh.vert") $meshVertSpv
 Compile-Spv $compiler (Join-Path $shaderDir "mesh.frag") $meshFragSpv
 Compile-Spv $compiler (Join-Path $shaderDir "mesh.frag") $meshFragBindlessSpv `
     -TargetEnv "vulkan1.1" -Defines @("WS_BINDLESS")
+Compile-Spv $compiler (Join-Path $shaderDir "mesh.frag") $voxelFragSpv `
+    -Defines @("WS_VOXEL_ATLAS")
+Compile-Spv $compiler (Join-Path $shaderDir "mesh.frag") $voxelFragBindlessSpv `
+    -TargetEnv "vulkan1.1" -Defines @("WS_BINDLESS", "WS_VOXEL_ATLAS")
 # The shadow-map pass's vertex stage (depth-only: no fragment shader).
 $shadowVertSpv = Join-Path $tmp "shadow.vert.spv"
 $voxelVertSpv = Join-Path $tmp "voxel.vert.spv"
@@ -201,6 +207,8 @@ $fragBindlessLines = [string[]](Emit-SpvArray $fragBindlessSpv)
 $meshVertLines = [string[]](Emit-SpvArray $meshVertSpv)
 $meshFragLines = [string[]](Emit-SpvArray $meshFragSpv)
 $meshFragBindlessLines = [string[]](Emit-SpvArray $meshFragBindlessSpv)
+$voxelFragLines = [string[]](Emit-SpvArray $voxelFragSpv)
+$voxelFragBindlessLines = [string[]](Emit-SpvArray $voxelFragBindlessSpv)
 $shadowVertLines = [string[]](Emit-SpvArray $shadowVertSpv)
 $voxelVertLines = [string[]](Emit-SpvArray $voxelVertSpv)
 $voxelShadowVertLines = [string[]](Emit-SpvArray $voxelShadowVertSpv)
@@ -257,6 +265,14 @@ $meshHeader.Add("};")
 $meshHeader.Add("")
 $meshHeader.Add("inline constexpr std::uint32_t kShadowVertSpv[] = {")
 $meshHeader.AddRange($shadowVertLines)
+$meshHeader.Add("};")
+$meshHeader.Add("")
+$meshHeader.Add("inline constexpr std::uint32_t kVoxelFragSpv[] = {")
+$meshHeader.AddRange($voxelFragLines)
+$meshHeader.Add("};")
+$meshHeader.Add("")
+$meshHeader.Add("inline constexpr std::uint32_t kVoxelFragBindlessSpv[] = {")
+$meshHeader.AddRange($voxelFragBindlessLines)
 $meshHeader.Add("};")
 $meshHeader.Add("")
 $meshHeader.Add("inline constexpr std::uint32_t kVoxelVertSpv[] = {")

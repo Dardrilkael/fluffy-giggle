@@ -90,7 +90,7 @@ class AsyncChunkMesher {
     Entry& entry = found->second;
     const std::uint64_t revision = ++entry.revision;
     Job input{world.snapshot_chunk(cx, cy, cz, revision)};
-    input.result.tiles.swap(entry.scratch);
+    input.result.classes.swap(entry.scratch);
     const ws::jobs::Priority priority = priority_for(distance_sq(cx, cz));
     entry.job = jobs_.submit<MeshResult>(
         [input = std::move(input)](ws::jobs::JobContext& context) mutable
@@ -99,14 +99,14 @@ class AsyncChunkMesher {
           MeshResult& result = input.result;
           result.revision = input.snapshot.revision;
           const auto mesh_start = std::chrono::steady_clock::now();
-          mesh_chunk_snapshot(input.snapshot, result.tiles);
+          mesh_chunk_snapshot(input.snapshot, result.classes);
           result.mesh_ms = std::chrono::duration<float, std::milli>(
               std::chrono::steady_clock::now() - mesh_start).count();
-          for (const CpuMeshData& tile : result.tiles) {
+          for (const CpuMeshData& geometry : result.classes) {
             result.vertex_count +=
-                static_cast<std::uint32_t>(tile.vertices.size());
+                static_cast<std::uint32_t>(geometry.vertices.size());
             result.index_count +=
-                static_cast<std::uint32_t>(tile.indices.size());
+                static_cast<std::uint32_t>(geometry.indices.size());
           }
           WS_TRY(context.check_cancel());
           return std::move(result);
@@ -141,13 +141,13 @@ class AsyncChunkMesher {
       ++stale_discarded_;
       return false;
     }
-    out.swap(result->tiles);
+    out.swap(result->classes);
     mesh_ms = result->mesh_ms;
     vertex_count = result->vertex_count;
     index_count = result->index_count;
-    // The consumer handed its previous tile vectors back through `out`;
+    // The consumer handed its previous class vectors back through `out`;
     // retain them for this chunk's next job instead of allocating per edit.
-    entry.scratch.swap(result->tiles);
+    entry.scratch.swap(result->classes);
     return true;
   }
 
@@ -214,7 +214,7 @@ class AsyncChunkMesher {
     float mesh_ms = 0.0f;
     std::uint32_t vertex_count = 0;
     std::uint32_t index_count = 0;
-    std::vector<CpuMeshData> tiles;
+    std::vector<CpuMeshData> classes;
   };
   struct Job {
     ChunkMeshSnapshot snapshot{};

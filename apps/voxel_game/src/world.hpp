@@ -11,7 +11,8 @@
 //     x=0, and loading/unloading a chunk is a directory operation, not a
 //     reallocation of everything. (T2.2: this used to be one fixed
 //     256x256 chunk-major volume addressed by array index.)
-//   - Meshing: CPU-only per-chunk/tile snapshots with greedy face merging.
+//   - Meshing: CPU-only per-section/render-class snapshots with greedy face
+//     merging. Every vertex retains its atlas tile; class owns pass ordering.
 //     A face between two occluding solid block never emits. The result
 //     contains ordinary vertex/index arrays; VoxelRenderer owns GPU upload,
 //     mesh replacement and draw handles.
@@ -238,11 +239,11 @@ struct BasicChunkMeshSnapshot {
 using ChunkMeshSnapshot = BasicChunkMeshSnapshot<kChunkSizeY>;
 
 void mesh_chunk_snapshot(const ChunkMeshSnapshot& snapshot,
-                         std::vector<CpuMeshData>& tile_meshes);
+                         std::vector<CpuMeshData>& class_meshes);
 
 template <int SizeY>
 void mesh_chunk_snapshot_for(const BasicChunkMeshSnapshot<SizeY>& snapshot,
-                             std::vector<CpuMeshData>& tile_meshes);
+                             std::vector<CpuMeshData>& class_meshes);
 
 // --- the world ---------------------------------------------------------------------
 
@@ -324,11 +325,11 @@ class World {
       int cx, int cz, std::uint64_t revision) const;
   [[nodiscard]] ChunkMeshSnapshot snapshot_chunk(
       int cx, int cy, int cz, std::uint64_t revision) const;
-  // Reusable tile-indexed output for synchronous builds and worker scratch.
+  // Reusable render-class output for synchronous builds and worker scratch.
   void build_chunk_meshes(int cx, int cz,
-                          std::vector<CpuMeshData>& tile_meshes) const;
+                          std::vector<CpuMeshData>& class_meshes) const;
   void build_chunk_meshes(int cx, int cy, int cz,
-                          std::vector<CpuMeshData>& tile_meshes) const;
+                          std::vector<CpuMeshData>& class_meshes) const;
 
   // Direct read-only access to contiguous storage. The three-argument form
   // returns one section; the compatibility form returns the whole column.

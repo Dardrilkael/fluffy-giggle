@@ -475,6 +475,25 @@ CPU conversion costs, startup/conversion fixes and anomalies are in
 `benchmark-results/voxel-t42/` and its task report; declared-target acceptance
 remains open.
 
+T4.3 replaces per-tile terrain ownership with one mesh per nonempty
+opaque/cutout/liquid class per section (at most three). The mesher keys greedy
+masks by class and tile and stamps every vertex with its exact tile. One
+embedded 16-column sheet combines the 64-pixel tiles with four-pixel replicated
+gutters; HUD icons retain the individual tile images. `voxel_atlas` material
+metadata selects the cell, while continuous-UV LOD calculation and a
+gutter-derived LOD ceiling prevent seam derivatives and cross-tile mip bleed.
+Opaque writes depth, cutout then liquid depth-test without depth writes, and
+alpha classes use far-to-near order plus section/mesh/source tie-breakers. Both
+chunked and bindless GPU readback cover mixed tiles, repeated UVs, actual world
+geometry and the three-draw section budget. Twelve accepted Release captures
+reduce settled-512 draws 65.70% and update/wall p95 12.03%/24.36%, with GPU p95
++0.26%. They also retain substantial settled 128/256 update/wall/GPU regressions
+and a transient-512 GPU regression: the small-scene GPU cost is consistent with
+added atlas fragment work, but whole-command-buffer timestamps prove no stage
+attribution, and the 256 update-tail cause remains unresolved. Complete numbers
+and anomalies are in `benchmark-results/voxel-t43/`. Host-visible per-mesh buffers
+and external rendering acceptance remain unchanged; T4.4 has not started.
+
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the
 background, selects a deterministic safe spawn from final generated content

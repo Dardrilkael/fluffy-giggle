@@ -146,6 +146,7 @@ struct MeshCommand {
     bool casts_shadow = true;     // r3d::MeshMaterial's shadow flags
     bool receives_shadow = true;
     bool depth_write = true;      // false for alpha-blended foliage surfaces
+    r3d::VoxelAtlasLayout voxel_atlas{};  // zero = standalone texture
     // The mesh's LOCAL bounding sphere, snapshotted from its registry entry
     // (the shadow fit places it with the draw's transform).
     float bound_center[3] = {0.0f, 0.0f, 0.0f};

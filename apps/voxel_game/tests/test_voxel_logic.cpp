@@ -34,6 +34,7 @@
 #include "hotbar.hpp"
 #include "settings_menu.hpp"
 #include "player.hpp"
+#include "renderer.hpp"
 #include "game_state.hpp"
 #include "texture_atlas.hpp"
 #include "world.hpp"
@@ -1474,11 +1475,12 @@ TEST_CASE("packed meshing: section origins, faces, UVs and winding are exact") {
     source.vertices[i].pos[2] = origin[2] - 16.0f;
     source.vertices[i].uv[0] = static_cast<float>(i);
     source.vertices[i].uv[1] = 255.0f;
+    source.vertices[i].tile = static_cast<std::uint8_t>(i);
     for (int axis = 0; axis < 3; ++axis)
       source.vertices[i].normal[axis] = normals[i][axis];
   }
   source.indices = {0, 1, 2, 2, 3, 0, 4, 5, 0};
-  const auto packed = voxel::pack_voxel_mesh(source, {-2, 1, 3}, 7);
+  const auto packed = voxel::pack_voxel_mesh(source, {-2, 1, 3});
   REQUIRE(packed.has_value());
   REQUIRE(packed->vertices.size() == source.vertices.size());
   CHECK(packed->indices == source.indices);
@@ -1488,7 +1490,7 @@ TEST_CASE("packed meshing: section origins, faces, UVs and winding are exact") {
     CHECK(packed->vertices[i].pos[2] == 0);
     CHECK(packed->vertices[i].uv[0] == i);
     CHECK(packed->vertices[i].uv[1] == 255);
-    CHECK(packed->vertices[i].tile == 7);
+    CHECK(packed->vertices[i].tile == i);
     CHECK(packed->vertices[i].face == static_cast<VoxelFace>(i));
     CHECK(packed->vertices[i].ao == 3);
     CHECK(packed->vertices[i].light == 0);
@@ -1536,15 +1538,23 @@ TEST_CASE("packed meshing: real mesher pins every face, tile and supplied vertex
         block_case.block;
     std::vector<voxel::CpuMeshData> meshes;
     voxel::mesh_chunk_snapshot(snapshot, meshes);
-    REQUIRE(meshes.size() == static_cast<std::size_t>(voxel::atlas::kTileCount));
+    REQUIRE(meshes.size() == voxel::kRenderClassCount);
+    for (std::size_t i = 0; i < meshes.size(); ++i) {
+      CHECK(meshes[i].render_class == static_cast<voxel::RenderClass>(i));
+    }
+    CHECK_FALSE(meshes[voxel::render_class_index(
+        voxel::RenderClass::opaque)].vertices.empty());
+    CHECK(meshes[voxel::render_class_index(
+        voxel::RenderClass::cutout)].vertices.empty());
+    CHECK(meshes[voxel::render_class_index(
+        voxel::RenderClass::liquid)].vertices.empty());
 
     std::vector<ws::ui::r3d::VoxelMeshData> packed(meshes.size());
-    for (std::size_t tile = 0; tile < meshes.size(); ++tile) {
-      if (meshes[tile].vertices.empty()) continue;
-      auto converted = voxel::pack_voxel_mesh(
-          meshes[tile], {4, 1, 4}, static_cast<std::uint8_t>(tile));
+    for (std::size_t mesh_index = 0; mesh_index < meshes.size(); ++mesh_index) {
+      if (meshes[mesh_index].vertices.empty()) continue;
+      auto converted = voxel::pack_voxel_mesh(meshes[mesh_index], {4, 1, 4});
       REQUIRE(converted.has_value());
-      packed[tile] = std::move(*converted);
+      packed[mesh_index] = std::move(*converted);
     }
 
     std::size_t visible_faces = 0;
@@ -1554,8 +1564,8 @@ TEST_CASE("packed meshing: real mesher pins every face, tile and supplied vertex
       const int expected_tile = block_case.tiles[fi];
       const voxel::CpuMeshData* quad_mesh = nullptr;
       std::size_t quad = 0;
-      for (std::size_t tile = 0; tile < meshes.size(); ++tile) {
-        const auto& mesh = meshes[tile];
+      for (std::size_t mesh_index = 0; mesh_index < meshes.size(); ++mesh_index) {
+        const auto& mesh = meshes[mesh_index];
         REQUIRE(mesh.vertices.size() % 4 == 0);
         for (std::size_t q = 0; q < mesh.vertices.size() / 4; ++q) {
           const auto& vertex = mesh.vertices[q * 4];
@@ -1568,7 +1578,7 @@ TEST_CASE("packed meshing: real mesher pins every face, tile and supplied vertex
           ++visible_faces;
           quad_mesh = &mesh;
           quad = q;
-          CHECK(static_cast<int>(tile) == expected_tile);
+          CHECK(static_cast<int>(vertex.tile) == expected_tile);
         }
       }
       REQUIRE(quad_mesh != nullptr);
@@ -1581,7 +1591,8 @@ TEST_CASE("packed meshing: real mesher pins every face, tile and supplied vertex
         CHECK(quad_mesh->indices[index + i] == expected_indices[i]);
       }
 
-      const auto& packed_mesh = packed[static_cast<std::size_t>(expected_tile)];
+      const auto& packed_mesh =
+          packed[voxel::render_class_index(quad_mesh->render_class)];
       REQUIRE(packed_mesh.vertices.size() == quad_mesh->vertices.size());
       CHECK(packed_mesh.indices == quad_mesh->indices);
       for (std::size_t corner = 0; corner < 4; ++corner) {
@@ -1664,33 +1675,33 @@ TEST_CASE("packed meshing: lossy or invalid conversion fails before upload") {
   source.vertices.resize(1);
   source.vertices[0].normal[1] = 1.0f;
   source.indices = {0, 0, 0};
-  CHECK(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  CHECK(voxel::pack_voxel_mesh(source, {}).has_value());
 
   source.vertices[0].pos[0] = 0.5f;
-  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}).has_value());
   source.vertices[0].pos[0] = -1.0f;
-  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}).has_value());
   source.vertices[0].pos[0] = std::numeric_limits<float>::infinity();
-  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}).has_value());
   source.vertices[0].pos[0] = 0.0f;
   source.vertices[0].pos[1] = -65.0f;  // below the section's render-space minimum
-  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}).has_value());
   source.vertices[0].pos[1] = 0.0f;
   source.vertices[0].pos[2] = -17.0f;  // render -Z follows the same rule
-  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}).has_value());
   source.vertices[0].pos[2] = 0.0f;
 
   source.vertices[0].uv[1] = 256.0f;
-  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}).has_value());
   source.vertices[0].uv[1] = -1.0f;
-  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}).has_value());
   source.vertices[0].uv[1] = 0.0f;
 
   source.vertices[0].normal[0] = 1.0f;
-  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}).has_value());
   source.vertices[0].normal[0] = 0.0f;
   source.vertices[0].normal[1] = 0.0f;
-  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}, 0).has_value());
+  CHECK_FALSE(voxel::pack_voxel_mesh(source, {}).has_value());
 }
 
 TEST_CASE("meshing: CPU chunk geometry has valid indices and finite attributes") {
@@ -1699,12 +1710,12 @@ TEST_CASE("meshing: CPU chunk geometry has valid indices and finite attributes")
   const auto meshes = world.build_chunk_meshes(4, 4);
   REQUIRE_FALSE(meshes.empty());
   for (const auto& chunk : meshes) {
-    CHECK(chunk.tile >= 0);
+    CHECK(voxel::render_class_index(chunk.render_class) <
+          voxel::kRenderClassCount);
     CHECK(chunk.geometry.vertices.size() % 4 == 0);
     CHECK(chunk.geometry.indices.size() % 6 == 0);
     CHECK_FALSE(chunk.geometry.indices.empty());
-    const auto packed = voxel::pack_voxel_mesh(
-        chunk.geometry, {4, 0, 4}, static_cast<std::uint8_t>(chunk.tile));
+    const auto packed = voxel::pack_voxel_mesh(chunk.geometry, {4, 0, 4});
     REQUIRE(packed.has_value());
     CHECK(packed->vertices.size() == chunk.geometry.vertices.size());
     CHECK(packed->indices == chunk.geometry.indices);
@@ -1717,6 +1728,7 @@ TEST_CASE("meshing: CPU chunk geometry has valid indices and finite attributes")
       }
       CHECK(std::isfinite(vertex.uv[0]));
       CHECK(std::isfinite(vertex.uv[1]));
+      CHECK(vertex.tile < voxel::atlas::kTileCount);
     }
   }
   CHECK(world.build_chunk_meshes(-1, 4).empty());
@@ -1740,6 +1752,7 @@ TEST_CASE("meshing: immutable worker snapshots match live-world output") {
     world.build_chunk_meshes(cx, cz, direct_tiles);
     REQUIRE(snapshot_tiles.size() == direct_tiles.size());
     for (std::size_t tile = 0; tile < direct_tiles.size(); ++tile) {
+      CHECK(snapshot_tiles[tile].render_class == direct_tiles[tile].render_class);
       CHECK(snapshot_tiles[tile].vertices.size() == direct_tiles[tile].vertices.size());
       CHECK(snapshot_tiles[tile].indices == direct_tiles[tile].indices);
       REQUIRE(snapshot_tiles[tile].vertices.size() == direct_tiles[tile].vertices.size());
@@ -1754,6 +1767,8 @@ TEST_CASE("meshing: immutable worker snapshots match live-world output") {
               doctest::Approx(direct_tiles[tile].vertices[v].uv[0]));
         CHECK(snapshot_tiles[tile].vertices[v].uv[1] ==
               doctest::Approx(direct_tiles[tile].vertices[v].uv[1]));
+        CHECK(snapshot_tiles[tile].vertices[v].tile ==
+              direct_tiles[tile].vertices[v].tile);
       }
     }
   }
@@ -1811,22 +1826,31 @@ TEST_CASE("meshing: exposed faces are classified once and greedily grouped by te
   CHECK(world.set_block(x + 1, y, z, voxel::Block::dirt));
   const auto mixed = world.build_chunk_meshes(cx, cz);
 
-  const voxel::ChunkMeshData* tile1 = nullptr;
+  const voxel::ChunkMeshData* opaque = nullptr;
   for (const auto& mesh : mixed) {
-    if (mesh.tile == 1) tile1 = &mesh;
+    if (mesh.render_class == voxel::RenderClass::opaque) opaque = &mesh;
   }
-  REQUIRE(tile1 != nullptr);
-  CHECK(tile1->geometry.vertices.size() == 5u * 4u);
-  CHECK(tile1->geometry.indices.size() == 5u * 6u);
+  REQUIRE(opaque != nullptr);
+  CHECK(opaque->geometry.vertices.size() == 9u * 4u);
+  CHECK(opaque->geometry.indices.size() == 9u * 6u);
+  std::size_t tile1_quads = 0;
+  for (std::size_t quad = 0; quad < opaque->geometry.vertices.size() / 4;
+       ++quad) {
+    if (opaque->geometry.vertices[quad * 4].tile == 1) ++tile1_quads;
+  }
+  CHECK(tile1_quads == 5u);
 
   // Water emits its top and exposed side faces, but not its underside.
   clear_chunk();
   CHECK(world.set_block(x, y, z, voxel::Block::water));
   const auto water = world.build_chunk_meshes(cx, cz);
   REQUIRE(water.size() == 1u);
-  CHECK(water[0].tile == 7);
+  CHECK(water[0].render_class == voxel::RenderClass::liquid);
   CHECK(water[0].geometry.vertices.size() == 5u * 4u);
   CHECK(water[0].geometry.indices.size() == 5u * 6u);
+  for (const auto& vertex : water[0].geometry.vertices) {
+    CHECK(vertex.tile == 7);
+  }
 }
 
 TEST_CASE("meshing: cut-out blocks preserve opaque neighbor faces") {
@@ -1842,10 +1866,14 @@ TEST_CASE("meshing: cut-out blocks preserve opaque neighbor faces") {
         (void)world.set_block(ox + xx, yy, oz + zz, voxel::Block::air);
 
   const auto face_count = [&](int tile) {
-    std::size_t indices = 0;
-    for (const auto& mesh : world.build_chunk_meshes(cx, cz))
-      if (mesh.tile == tile) indices += mesh.geometry.indices.size();
-    return indices / 6u;
+    std::size_t faces = 0;
+    for (const auto& mesh : world.build_chunk_meshes(cx, cz)) {
+      for (std::size_t quad = 0; quad < mesh.geometry.vertices.size() / 4;
+           ++quad) {
+        if (mesh.geometry.vertices[quad * 4].tile == tile) ++faces;
+      }
+    }
+    return faces;
   };
 
   // Opaque stone keeps its interface face; the cut-out block's hidden
@@ -1873,6 +1901,69 @@ TEST_CASE("meshing: cut-out blocks preserve opaque neighbor faces") {
   CHECK(ice_tile == 18);
   CHECK(face_count(3) == 6u);
   CHECK(face_count(ice_tile) == 5u);
+}
+
+TEST_CASE("meshing: mixed materials produce one exact mesh per render class") {
+  voxel::ChunkMeshSnapshot snapshot{};
+  const std::size_t center = voxel::ChunkMeshSnapshot::index(7, 8, 9);
+  snapshot.blocks[center] = voxel::Block::stone;
+  snapshot.blocks[voxel::ChunkMeshSnapshot::index(8, 8, 9)] =
+      voxel::Block::glass;
+  snapshot.blocks[voxel::ChunkMeshSnapshot::index(7, 9, 9)] =
+      voxel::Block::water;
+
+  std::vector<voxel::CpuMeshData> meshes;
+  voxel::mesh_chunk_snapshot(snapshot, meshes);
+  REQUIRE(meshes.size() == voxel::kRenderClassCount);
+  constexpr int expected_tiles[] = {3, 11, 7};
+  for (std::size_t i = 0; i < meshes.size(); ++i) {
+    CAPTURE(i);
+    CHECK(meshes[i].render_class == static_cast<voxel::RenderClass>(i));
+    REQUIRE_FALSE(meshes[i].vertices.empty());
+    CHECK(meshes[i].vertices.size() % 4 == 0);
+    CHECK(meshes[i].indices.size() == meshes[i].vertices.size() / 4 * 6);
+    for (const auto& vertex : meshes[i].vertices) {
+      CHECK(vertex.tile == expected_tiles[i]);
+    }
+  }
+}
+
+TEST_CASE("meshing: liquid and cutout ordering is far-to-near with total tie breaks") {
+  using ChunkMesh = voxel::VoxelRenderer::ChunkMesh;
+  using Entry = voxel::VoxelRenderer::AlphaEntry;
+  std::array<ChunkMesh, 7> meshes{};
+  meshes[0] = {0, 0, 0, voxel::RenderClass::liquid, {90}, 6};
+  meshes[1] = {2, 0, 0, voxel::RenderClass::liquid, {80}, 6};
+  meshes[2] = {-1, 0, 0, voxel::RenderClass::liquid, {70}, 6};
+  meshes[3] = {0, 0, 0, voxel::RenderClass::liquid, {10}, 6};
+  meshes[4] = {0, 0, 0, voxel::RenderClass::liquid, {10}, 6};
+  meshes[5] = {0, 0, 0, voxel::RenderClass::liquid, {20}, 6};
+  meshes[6] = {1, 0, 0, voxel::RenderClass::cutout, {60}, 6};
+  std::vector<Entry> entries{
+      {&meshes[0], 0}, {&meshes[1], 1}, {&meshes[2], 2},
+      {&meshes[3], 4}, {&meshes[4], 3}, {&meshes[5], 5},
+      {&meshes[6], 6}};
+  ws::ui::r2d::Camera3D camera{};
+  voxel::order_back_to_front(entries, camera);
+
+  // cx=2 is farthest, then cx=1. cx=-1 and cx=0 have equal squared
+  // distance about the section centers, so signed section X breaks the tie.
+  REQUIRE(entries.size() == 7);
+  CHECK(entries[0].mesh == &meshes[1]);
+  CHECK(entries[1].mesh == &meshes[6]);
+  CHECK(entries[2].mesh == &meshes[2]);
+  // The remaining same-section entries sort by mesh id, then source index.
+  CHECK(entries[3].mesh == &meshes[4]);
+  CHECK(entries[4].mesh == &meshes[3]);
+  CHECK(entries[5].mesh == &meshes[5]);
+  CHECK(entries[6].mesh == &meshes[0]);
+
+  const auto expected = entries;
+  voxel::order_back_to_front(entries, camera);
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    CHECK(entries[i].mesh == expected[i].mesh);
+    CHECK(entries[i].index == expected[i].index);
+  }
 }
 
 TEST_CASE("worldgen: tree crowns extend across chunk boundaries") {

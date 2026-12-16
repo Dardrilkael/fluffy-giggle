@@ -150,6 +150,17 @@ struct VoxelMeshData {
     std::vector<std::uint32_t> indices;  // triangle list, 3k entries
 };
 
+// Optional layout for a packed voxel draw's combined tile sheet. Zeroed
+// metadata preserves the original standalone-texture behavior. Otherwise each
+// VoxelVertex::tile selects a cell in row-major order; tile_pixels and gutter
+// are texels at mip zero. Generic Vertex3D meshes ignore columns/tile_pixels;
+// a nonzero gutter opts a standalone-texture reference into the same LOD cap.
+struct VoxelAtlasLayout {
+    std::uint8_t columns = 0;
+    std::uint8_t tile_pixels = 0;
+    std::uint8_t gutter = 0;
+};
+
 // The material a mesh draw carries. tint is 0xRRGGBBAA (rgba()'s
 // packing, the r2d convention); texture {} (id 0) means untextured -
 // the draw shades the tint alone (the pipeline's white-texture
@@ -181,6 +192,9 @@ struct MeshMaterial {
     // opaque geometry; transparent texels then reveal the opaque depth
     // buffer instead of hiding blocks behind the texture.
     bool depth_write = true;
+    // Set only on packed voxel draws. The texture then contains the padded
+    // tile sheet and each vertex's tile byte chooses its material.
+    VoxelAtlasLayout voxel_atlas{};
 };
 
 // The placement of one draw: translation, UNIFORM scale, and a

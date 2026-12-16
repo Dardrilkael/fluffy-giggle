@@ -17,8 +17,12 @@
 //   tint      0xAABBGGRR packed so unpackUnorm4x8 yields (r, g, b, a)
 //   tex_slot  see above
 //   surface   bits 0-7 the highlight strength (unorm), bits 8-15 the
-//             shininess exponent (renderer3d_math.h pack_surface)
-//   flags     bit 0: this draw RECEIVES shadows
+//             shininess exponent; WS_VOXEL_ATLAS adds bits 16-23 atlas
+//             columns and bits 24-31 tile pixels (renderer3d_math.h)
+//   flags     bit 0: this draw RECEIVES shadows; bits 8-15 the optional
+//             voxel-atlas gutter. In the generic shader a nonzero gutter
+//             only applies the matching standalone-texture LOD ceiling;
+//             zero metadata preserves the original automatic-LOD path.
 //   eye       the block's camera position in world space (for the view
 //             vector the highlight needs)
 // Set 1 is the frame slot's scene: binding 0 the block (the lights and the
@@ -32,6 +36,9 @@
 layout(location = 0) in vec3 v_normal;
 layout(location = 1) in vec2 v_uv;
 layout(location = 2) in vec3 v_world;
+#ifdef WS_VOXEL_ATLAS
+layout(location = 3) flat in uint v_tile;
+#endif
 
 layout(location = 0) out vec4 out_color;
 
@@ -127,6 +134,41 @@ vec2 wrap_tiled(vec2 uv) {
     return r;
 }
 
+vec4 sample_material(sampler2D tex, vec2 wuv, vec2 grad_x, vec2 grad_y) {
+#ifdef WS_VOXEL_ATLAS
+    // Zero metadata is the old standalone-tile material. With a combined
+    // sheet, query LOD from CONTINUOUS tile-unit coordinates in atlas space,
+    // then wrap only the final address. This keeps repeat seams smooth and
+    // avoids feeding discontinuous fract() derivatives to textureQueryLod.
+    const uint columns = (pc.surface >> 16) & 0xFFu;
+    const uint tile_pixels = (pc.surface >> 24) & 0xFFu;
+    const uint gutter = (pc.flags >> 8) & 0xFFu;
+    if (columns == 0u || tile_pixels == 0u || gutter == 0u) {
+        return textureGrad(tex, wuv, grad_x, grad_y);
+    }
+    const float cell_pixels = float(tile_pixels + 2u * gutter);
+    const vec2 atlas_pixels = vec2(textureSize(tex, 0));
+    const vec2 lod_uv = v_uv * float(tile_pixels) / atlas_pixels;
+    const float max_lod = floor(log2(float(gutter)));
+    const float lod = clamp(textureQueryLod(tex, lod_uv).y, 0.0, max_lod);
+    const vec2 cell = vec2(float(v_tile % columns), float(v_tile / columns));
+    const vec2 atlas_uv = (cell * cell_pixels + float(gutter) +
+                           wuv * float(tile_pixels)) / atlas_pixels;
+    return textureLod(tex, atlas_uv, lod);
+#else
+    // A standalone-texture reference can opt into the same gutter-derived
+    // LOD ceiling as its packed atlas counterpart. Zero metadata preserves
+    // the original automatic-LOD path for every ordinary generic mesh.
+    const uint gutter = (pc.flags >> 8) & 0xFFu;
+    if (gutter == 0u) {
+        return textureGrad(tex, wuv, grad_x, grad_y);
+    }
+    const float max_lod = floor(log2(float(gutter)));
+    const float lod = clamp(textureQueryLod(tex, v_uv).y, 0.0, max_lod);
+    return textureLod(tex, wuv, lod);
+#endif
+}
+
 void main() {
     const vec3 n = normalize(v_normal);
     const vec3 view = normalize(pc.eye.xyz - v_world);
@@ -170,10 +212,10 @@ void main() {
     const vec2 grad_x = dFdx(v_uv);
     const vec2 grad_y = dFdy(v_uv);
 #ifdef WS_BINDLESS
-    const vec4 texel = textureGrad(
+    const vec4 texel = sample_material(
         u_textures[nonuniformEXT(int(pc.tex_slot))], wuv, grad_x, grad_y);
 #else
-    const vec4 texel = textureGrad(u_textures[0], wuv, grad_x, grad_y);
+    const vec4 texel = sample_material(u_textures[0], wuv, grad_x, grad_y);
 #endif
     const vec4 albedo = unpackUnorm4x8(pc.tint) * texel;
     // The highlight is the lights' own color, added on top of the albedo.

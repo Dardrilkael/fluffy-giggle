@@ -24,11 +24,7 @@ namespace voxel {
 
 std::array<ws::ui::r2d::Texture, atlas::kTileCount>
 load_tile_textures() {
-  // One GPU texture per tile: the generated header's per-tile PNG bytes
-  // through the engine's own memory decoder (no filesystem seam - the
-  // same bytes on every host, Android included). The white fallback on
-  // a dead decode is the load's own contract; the app checks the id
-  // and warns (that tile shades its flat tint alone).
+  // Generic reference meshes still use one standalone texture per tile.
   std::array<ws::ui::r2d::Texture, atlas::kTileCount> out{};
   for (int i = 0; i < atlas::kTileCount; ++i) {
     std::size_t bytes = 0;
@@ -36,6 +32,12 @@ load_tile_textures() {
     out[i] = ws::ui::r2d::load_texture_from_memory(png, bytes);
   }
   return out;
+}
+
+ws::ui::r2d::Texture load_terrain_atlas() {
+  std::size_t bytes = 0;
+  const std::uint8_t* png = atlas::atlas_png(bytes);
+  return ws::ui::r2d::load_texture_from_memory(png, bytes);
 }
 
 std::array<ws::ui::r2d::Texture, crack_atlas::kStageCount>
@@ -348,7 +350,7 @@ std::size_t VoxelRenderer::request_dirty(World& world, std::size_t max_jobs) {
 }
 
 bool VoxelRenderer::upload_result(
-    int cx, int cy, int cz, const std::vector<CpuMeshData>& tiles,
+    int cx, int cy, int cz, const std::vector<CpuMeshData>& classes,
     perf::FrameTimings* timings) {
   const auto upload_start = std::chrono::steady_clock::now();
   std::uint64_t upload_bytes = 0;
@@ -364,17 +366,17 @@ bool VoxelRenderer::upload_result(
 
   // Keep both the CPU conversion buffers and the atomic GPU replacement
   // staging alive across edits. create_voxel_mesh consumes/copies this data
-  // before returning, so one reusable buffer is sufficient for each tile.
-  if (replacement_scratch_.capacity() < tiles.size()) {
-    replacement_scratch_.reserve(tiles.size());
+  // before returning, so one reusable buffer is sufficient for each class.
+  if (replacement_scratch_.capacity() < classes.size()) {
+    replacement_scratch_.reserve(classes.size());
     note_growth();
   }
   replacement_scratch_.clear();
 
   // Reserve the final destination before creating GPU resources. Once all
   // creates succeed, committing the replacement cannot reallocate.
-  if (chunk_meshes_.capacity() < chunk_meshes_.size() + tiles.size()) {
-    chunk_meshes_.reserve(chunk_meshes_.size() + tiles.size());
+  if (chunk_meshes_.capacity() < chunk_meshes_.size() + classes.size()) {
+    chunk_meshes_.reserve(chunk_meshes_.size() + classes.size());
     note_growth();
   }
 
@@ -386,8 +388,7 @@ bool VoxelRenderer::upload_result(
     replacement_scratch_.clear();
   };
 
-  for (std::size_t tile = 0; tile < tiles.size(); ++tile) {
-    const CpuMeshData& cpu = tiles[tile];
+  for (const CpuMeshData& cpu : classes) {
     if (cpu.vertices.empty()) continue;
 
     upload_scratch_.vertices.clear();
@@ -401,8 +402,7 @@ bool VoxelRenderer::upload_result(
       note_growth();
     }
 
-    auto packed = pack_voxel_mesh(cpu, {cx, cy, cz},
-                                  static_cast<std::uint8_t>(tile));
+    auto packed = pack_voxel_mesh(cpu, {cx, cy, cz});
     if (!packed.has_value()) {
       ws::core::log_error(packed.error());
       discard_replacement();
@@ -428,7 +428,7 @@ bool VoxelRenderer::upload_result(
     }
 
     replacement_scratch_.push_back(ChunkMesh{
-        cx, cy, cz, static_cast<int>(tile), *mesh,
+        cx, cy, cz, cpu.render_class, *mesh,
         static_cast<std::uint32_t>(upload_scratch_.indices.size())});
   }
 
@@ -511,9 +511,9 @@ void VoxelRenderer::rebuild_chunk(World& world, int cx, int cy, int cz,
   world.build_chunk_meshes(cx, cy, cz, cpu_mesh_scratch_);
   if (timings != nullptr) {
     timings->cpu_mesh_ms += perf::ms_since(mesh_start);
-    for (const CpuMeshData& tile : cpu_mesh_scratch_) {
-      timings->mesh_vertices += tile.vertices.size();
-      timings->mesh_indices += tile.indices.size();
+    for (const CpuMeshData& geometry : cpu_mesh_scratch_) {
+      timings->mesh_vertices += geometry.vertices.size();
+      timings->mesh_indices += geometry.indices.size();
     }
     ++timings->mesh_jobs;
   }
@@ -561,8 +561,8 @@ void VoxelRenderer::destroy_all() {
 // Rebuilds the per-frame visibility scratch. There is no fixed slot grid
 // any more (the loaded set is sparse and unbounded), so instead of
 // indexing an array by chunk slot each mesh records its own chunk's
-// answer. A chunk's tile meshes occupy one contiguous run, so one AABB
-// test still covers them all.
+// answer. A section's at-most-three class meshes occupy one contiguous
+// run, so one AABB test still covers them all.
 void VoxelRenderer::refresh_frustum(const culling::Frustum& frustum) const {
   visibility_.assign(chunk_meshes_.size(), FrameVisibility{});
   counted_.assign(chunk_meshes_.size(), false);
@@ -595,27 +595,52 @@ void VoxelRenderer::refresh_frustum(const culling::Frustum& frustum) const {
   }
 }
 
+void order_back_to_front(
+    std::vector<VoxelRenderer::AlphaEntry>& entries,
+    const ws::ui::r2d::Camera3D& camera) {
+  const auto distance_sq = [&](const VoxelRenderer::ChunkMesh* chunk) {
+    const float dx = static_cast<float>(chunk->cx * kChunkSizeX) +
+                     0.5f * static_cast<float>(kChunkSizeX) - camera.eye[0];
+    const float dy = -static_cast<float>(chunk->cy * kChunkSizeY) -
+                     0.5f * static_cast<float>(kChunkSizeY) - camera.eye[1];
+    const float dz = -static_cast<float>(chunk->cz * kChunkSizeZ) -
+                     0.5f * static_cast<float>(kChunkSizeZ) - camera.eye[2];
+    return dx * dx + dy * dy + dz * dz;
+  };
+  std::stable_sort(
+      entries.begin(), entries.end(),
+      [&](const VoxelRenderer::AlphaEntry& left,
+          const VoxelRenderer::AlphaEntry& right) {
+        const float left_distance = distance_sq(left.mesh);
+        const float right_distance = distance_sq(right.mesh);
+        if (left_distance != right_distance) {
+          return left_distance > right_distance;
+        }
+        if (left.mesh->cx != right.mesh->cx) {
+          return left.mesh->cx < right.mesh->cx;
+        }
+        if (left.mesh->cy != right.mesh->cy) {
+          return left.mesh->cy < right.mesh->cy;
+        }
+        if (left.mesh->cz != right.mesh->cz) {
+          return left.mesh->cz < right.mesh->cz;
+        }
+        if (left.mesh->mesh.id != right.mesh->mesh.id) {
+          return left.mesh->mesh.id < right.mesh->mesh.id;
+        }
+        return left.index < right.index;
+      });
+}
+
 void draw_world(const VoxelRenderer& renderer,
-                const std::array<ws::ui::r2d::Texture, atlas::kTileCount>&
-                    tile_textures,
+                ws::ui::r2d::Texture terrain_atlas,
                 const ws::ui::r2d::Camera3D& camera, float aspect,
                 perf::Counters* counters, bool cast_shadows,
-                 bool receive_shadows) {
-  // Leaves use binary cut-out alpha; glass and ice share a cut-out
-  // resource-pack tile. Draw opaque geometry first, then these materials
-  // with depth testing enabled but depth writes disabled.
-  const int leaves_tile =
-      atlas::kTileFor[static_cast<std::size_t>(Block::leaves)][0];
-  const int glass_tile =
-      atlas::kTileFor[static_cast<std::size_t>(Block::glass)][0];
-  const auto is_alpha_tile = [&](int tile) {
-    return tile == leaves_tile || tile == glass_tile;
-  };
+                bool receive_shadows) {
   const culling::Frustum fr = culling::extract_frustum(
       camera.eye, camera.target, camera.up, camera.fov_y, aspect,
       camera.near_z, camera.far_z);
-  // Compute frustum visibility once per chunk, not once per material mesh.
-  // A chunk may own several tile meshes, all sharing the same AABB test.
+  // One section AABB covers its at-most-three class meshes.
   renderer.refresh_frustum(fr);
 
   if (counters != nullptr) {
@@ -629,20 +654,14 @@ void draw_world(const VoxelRenderer& renderer,
   const std::vector<VoxelRenderer::FrameVisibility>& visibility =
       renderer.frame_visibility();
   std::vector<bool>& counted = renderer.counted_scratch();
+  const std::vector<VoxelRenderer::ChunkMesh>& meshes =
+      renderer.chunk_meshes();
 
-  const auto chunk_visible = [&](std::size_t index) {
-    return visibility[index].in_frustum;
-  };
-
-  const auto draw_chunk = [&](const VoxelRenderer::ChunkMesh& chunk,
-                              std::size_t index, bool foliage) {
-    if (chunk.index_count == 0) {
-      return;
-    }
+  const auto draw_chunk = [&](std::size_t index) {
+    const VoxelRenderer::ChunkMesh& chunk = meshes[index];
     if (counters != nullptr) {
       ++counters->draw_calls;
       counters->triangles += chunk.index_count / 3;
-      // One count per chunk, across both draw passes.
       const std::size_t run = visibility[index].run;
       if (!counted[run]) {
         counted[run] = true;
@@ -656,63 +675,44 @@ void draw_world(const VoxelRenderer& renderer,
     transform.translation[1] = origin[1];
     transform.translation[2] = origin[2];
     ws::ui::r3d::MeshMaterial material;
-    material.texture =
-        chunk.tile >= 0 && chunk.tile < atlas::kTileCount
-            ? tile_textures[static_cast<std::size_t>(chunk.tile)]
-            : ws::ui::r2d::Texture{};
+    material.texture = terrain_atlas;
+    material.voxel_atlas = terrain_atlas_layout();
     material.tint = ws::ui::r2d::rgba(255, 255, 255);
-    material.casts_shadow = cast_shadows;
+    material.casts_shadow =
+        cast_shadows && chunk.render_class == RenderClass::opaque;
     material.receives_shadow = receive_shadows;
-    if (foliage) {
-      material.depth_write = false;
-      // The shadow pass has no alpha-tested fragment stage; don't cast
-      // solid rectangular cut-out cards' shadows.
-      material.casts_shadow = false;
-    }
+    // Depth testing stays on. Only opaque geometry writes depth; the shadow
+    // pass has no alpha-tested fragment stage, so cutouts do not cast cards.
+    material.depth_write = chunk.render_class == RenderClass::opaque;
     ws::ui::r3d::draw_voxel_mesh(chunk.mesh, transform, material);
   };
 
-  const std::vector<VoxelRenderer::ChunkMesh>& meshes =
-      renderer.chunk_meshes();
-
-  // Pass 1: all opaque terrain, in its normal chunk order.
+  // Pass 1: opaque terrain retains storage order.
   for (std::size_t index = 0; index < meshes.size(); ++index) {
     const VoxelRenderer::ChunkMesh& chunk = meshes[index];
-    if (chunk.index_count != 0 && !is_alpha_tile(chunk.tile) &&
-        chunk_visible(index)) {
-      draw_chunk(chunk, index, false);
+    if (chunk.index_count != 0 &&
+        chunk.render_class == RenderClass::opaque &&
+        visibility[index].in_frustum) {
+      draw_chunk(index);
     }
   }
 
-  // Pass 2: cut-out materials, far-to-near by chunk center. At most two
-  // alpha tile meshes (leaves and glass/ice) can belong to each chunk,
-  // but the loaded set has no fixed size, so the bound is gone and the
-  // buffer's capacity is what survives between frames.
-  std::vector<VoxelRenderer::AlphaEntry>& alpha = renderer.alpha_scratch();
-  alpha.clear();
-  for (std::size_t index = 0; index < meshes.size(); ++index) {
-    const VoxelRenderer::ChunkMesh& chunk = meshes[index];
-    if (chunk.index_count != 0 && is_alpha_tile(chunk.tile) &&
-        chunk_visible(index)) {
-      alpha.push_back(VoxelRenderer::AlphaEntry{&chunk, index});
+  // Passes 2 and 3 reuse one retained buffer. Sorting is far-to-near with
+  // explicit section/mesh/source ties, so completion order cannot affect a frame.
+  std::vector<VoxelRenderer::AlphaEntry>& ordered = renderer.alpha_scratch();
+  for (RenderClass render_class : {RenderClass::cutout, RenderClass::liquid}) {
+    ordered.clear();
+    for (std::size_t index = 0; index < meshes.size(); ++index) {
+      const VoxelRenderer::ChunkMesh& chunk = meshes[index];
+      if (chunk.index_count != 0 && chunk.render_class == render_class &&
+          visibility[index].in_frustum) {
+        ordered.push_back(VoxelRenderer::AlphaEntry{&chunk, index});
+      }
     }
-  }
-  const auto distance_sq = [&](const VoxelRenderer::ChunkMesh* chunk) {
-    const float dx = static_cast<float>(chunk->cx * kChunkSizeX) +
-                     0.5f * static_cast<float>(kChunkSizeX) - camera.eye[0];
-    const float dy = -static_cast<float>(chunk->cy * kChunkSizeY) -
-                     0.5f * static_cast<float>(kChunkSizeY) - camera.eye[1];
-    const float dz = -static_cast<float>(chunk->cz * kChunkSizeZ) -
-                     0.5f * static_cast<float>(kChunkSizeZ) - camera.eye[2];
-    return dx * dx + dy * dy + dz * dz;
-  };
-  std::sort(alpha.begin(), alpha.end(),
-            [&](const VoxelRenderer::AlphaEntry& a,
-                const VoxelRenderer::AlphaEntry& b) {
-              return distance_sq(a.mesh) > distance_sq(b.mesh);
-            });
-  for (const VoxelRenderer::AlphaEntry& entry : alpha) {
-    draw_chunk(*entry.mesh, entry.index, true);
+    order_back_to_front(ordered, camera);
+    for (const VoxelRenderer::AlphaEntry& entry : ordered) {
+      draw_chunk(entry.index);
+    }
   }
 }
 

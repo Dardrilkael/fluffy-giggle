@@ -1330,7 +1330,9 @@ bool Renderer2D::create_mesh_pipeline(VkRenderPass render_pass,
         : (depth_write ? pipeline_mesh_ : pipeline_mesh_no_depth_write_);
     const spirv::ShaderWords vert_words = format == MeshFormat::voxel
         ? spirv::voxel_vert_words() : spirv::mesh_vert_words();
-    const spirv::ShaderWords frag_words = spirv::mesh_frag_words(tier_.bindless);
+    const spirv::ShaderWords frag_words = format == MeshFormat::voxel
+        ? spirv::voxel_frag_words(tier_.bindless)
+        : spirv::mesh_frag_words(tier_.bindless);
     std::uint64_t vert_raw = 0;
     const ws::core::Status vert_module = gpu_->create_shader_module(
         vert_words.words, vert_words.count, &vert_raw);
@@ -2652,8 +2654,11 @@ void Renderer2D::flush(VkCommandBuffer cmd, uint32_t frame_slot,
         push.translation_scale[3] = m.transform.scale;
         push.tint = r3d::detail::pack_tint(m.tint);
         push.tex_slot = tier_.bindless ? mesh_texture_slot(m) : 0u;
-        push.surface = r3d::detail::pack_surface(m.specular, m.shininess);
+        push.surface = m.format == MeshFormat::voxel
+            ? r3d::detail::pack_surface(m.specular, m.shininess, m.voxel_atlas)
+            : r3d::detail::pack_surface(m.specular, m.shininess);
         push.flags = m.receives_shadow ? r3d::detail::kMeshFlagReceivesShadow : 0u;
+        push.flags |= r3d::detail::pack_voxel_atlas_flags(m.voxel_atlas);
         // The block's camera position, for the highlight's view vector.
         const Camera3D& camera = frame_cameras_[m.camera_epoch - 1].camera3d;
         for (int k = 0; k < 3; ++k) {

@@ -408,15 +408,14 @@ bool World::set_block(int x, int y, int z, Block block) {
 
 std::vector<ChunkMeshData> World::build_chunk_meshes(
     int cx, int cy, int cz) const {
-  std::vector<CpuMeshData> tile_meshes;
-  build_chunk_meshes(cx, cy, cz, tile_meshes);
+  std::vector<CpuMeshData> class_meshes;
+  build_chunk_meshes(cx, cy, cz, class_meshes);
   std::vector<ChunkMeshData> out;
-  out.reserve(tile_meshes.size());
-  for (std::size_t tile = 0; tile < tile_meshes.size(); ++tile) {
-    auto& geometry = tile_meshes[tile];
+  out.reserve(class_meshes.size());
+  for (auto& geometry : class_meshes) {
     if (!geometry.vertices.empty()) {
-      out.push_back(ChunkMeshData{static_cast<int>(tile),
-                                  std::move(geometry)});
+      const RenderClass render_class = geometry.render_class;
+      out.push_back(ChunkMeshData{render_class, std::move(geometry)});
     }
   }
   return out;
@@ -472,18 +471,18 @@ ChunkMeshSnapshot World::snapshot_chunk(
 }
 
 void mesh_chunk_snapshot(const ChunkMeshSnapshot& snapshot,
-                         std::vector<CpuMeshData>& tile_meshes) {
-  mesh_chunk_snapshot_for(snapshot, tile_meshes);
+                         std::vector<CpuMeshData>& class_meshes) {
+  mesh_chunk_snapshot_for(snapshot, class_meshes);
 }
 
 void World::build_chunk_meshes(
-    int cx, int cy, int cz, std::vector<CpuMeshData>& tile_meshes) const {
-  mesh_chunk_snapshot(snapshot_chunk(cx, cy, cz, 0), tile_meshes);
+    int cx, int cy, int cz, std::vector<CpuMeshData>& class_meshes) const {
+  mesh_chunk_snapshot(snapshot_chunk(cx, cy, cz, 0), class_meshes);
 }
 
 void World::build_chunk_meshes(
-    int cx, int cz, std::vector<CpuMeshData>& tile_meshes) const {
-  build_chunk_meshes(cx, 0, cz, tile_meshes);
+    int cx, int cz, std::vector<CpuMeshData>& class_meshes) const {
+  build_chunk_meshes(cx, 0, cz, class_meshes);
 }
 
 int World::surface_height(int x, int z) const {

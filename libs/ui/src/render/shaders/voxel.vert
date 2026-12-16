@@ -3,7 +3,7 @@
 // integer chunk-local positions, two integer UV repeats, and the surface
 // bytes (tile, face, AO, light). The draw transform restores the chunk origin.
 // AO/light travel in the vertex format but are not shaded until their later
-// meshing/lighting tasks; tile selection remains the material's texture slot.
+// meshing/lighting tasks; the tile byte travels flat to the fragment stage.
 
 layout(push_constant) uniform PushConstants {
     mat4 vp;
@@ -19,6 +19,7 @@ layout(location = 1) in uvec4 a_surface;
 layout(location = 0) out vec3 v_normal;
 layout(location = 1) out vec2 v_uv;
 layout(location = 2) out vec3 v_world;
+layout(location = 3) flat out uint v_tile;
 
 vec3 rotate(vec4 q, vec3 v) {
     const vec3 t = 2.0 * cross(q.xyz, v);
@@ -39,4 +40,5 @@ void main() {
     v_normal = rotate(pc.rotation, normals[a_surface.y]);
     v_uv = vec2(uvec2(a_pos_uv.w & 255u, a_pos_uv.w >> 8u));
     v_world = world;
+    v_tile = a_surface.x;
 }

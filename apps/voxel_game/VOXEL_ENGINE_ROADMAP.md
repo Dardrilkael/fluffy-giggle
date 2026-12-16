@@ -389,6 +389,41 @@ per-pass measurements. Later rendering tasks must compare against the matching
   render-class batching, device-local/suballocated buffers and later Phase 4
   work remain separate tasks.
 
+### 13 — render-class meshes and atlas sampling (T4.3)
+
+- [x] Replace per-tile section ownership with exactly three class-indexed mesher
+  outputs (opaque/cutout/liquid), retain only nonempty GPU classes, and keep the
+  exact tile on every CPU and packed vertex. Greedy merge keys include both
+  class and tile; all class replacements succeed before old geometry retires.
+- [x] Generate one embedded 16-column atlas with four-pixel replicated gutters
+  and carry its layout through material commands/push constants. Voxel shaders
+  select the flat per-vertex tile in both descriptor tiers, derive LOD from
+  continuous UVs, cap it from the gutter and sample the selected cell explicitly.
+- [x] Keep opaque depth writes and shadow casting; draw cutout then liquid with
+  depth testing but no depth writes, ordered far-to-near with stable section,
+  mesh-ID and source-index tie-breakers. Generic standalone reference draws can
+  opt into the same LOD cap without changing ordinary generic texture behavior.
+- [x] Cover exact tiles, mixed materials, empty classes, cutout occlusion and
+  total liquid/cutout ordering headlessly. Real Vulkan readback passes in both
+  bindless and genuinely forced chunked tiers; mixed-tile draws are byte-exact,
+  real-world atlas/reference rounding is bounded to one channel LSB, and the
+  application-frame counter enforces at most three draws per visible section.
+- [x] Repeat the standard/extended Release protocol. Settled-512 draws fall
+  7,988 -> 2,740 (-65.70%), update/wall p95 improves 12.03%/24.36%, GPU p95
+  changes +0.26%, and peak private process memory falls 1.14%. Settled 128/256
+  GPU p95 instead regresses 52.89%/37.23%; their update/wall regressions and
+  transient-512 GPU regression are retained and analyzed rather than hidden.
+- [ ] Isolate the unresolved reference-host 256 update-tail regression and
+  execute declared-target frame/hitch acceptance. The atlas's added fragment
+  work is consistent with the measured small-scene GPU cost, but whole-command-
+  buffer timestamps do not prove per-stage causation. Buffers remain host-visible;
+  T4.4 device-local/staging/suballocation work has not started.
+
+The twelve accepted captures, all percentiles/ranges, upload accounting and the
+failed-then-repeated extended launch are recorded in
+`benchmark-results/voxel-t43/` and
+`AGENT_TASKS/reports/2026-12-15-voxel-t43-render-classes/REPORT.md`.
+
 ## Performance acceptance metrics
 
 | Metric | Purpose |

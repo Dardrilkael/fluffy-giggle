@@ -31,7 +31,7 @@ void draw_world_behind_ui(const Context& context, float frame_width,
   const auto cam = voxel::begin_scene(
       context.session->player(), context.settings->fov_degrees,
       context.settings->render_distance, context.shadow_flags->cast);
-  voxel::draw_world(*context.renderer, *context.tiles, cam,
+  voxel::draw_world(*context.renderer, *context.terrain_atlas, cam,
                     frame_width / frame_height, nullptr,
                     context.shadow_flags->cast,
                     context.shadow_flags->receive);
@@ -392,7 +392,7 @@ float draw_world_frame(const Context& context, float frame_width,
       context.session->player(), context.settings->fov_degrees,
       context.settings->render_distance, context.shadow_flags->cast);
   const auto draw_t0 = std::chrono::steady_clock::now();
-  voxel::draw_world(*context.renderer, *context.tiles, cam,
+  voxel::draw_world(*context.renderer, *context.terrain_atlas, cam,
                     frame_width / frame_height, counters,
                     context.shadow_flags->cast,
                     context.shadow_flags->receive);

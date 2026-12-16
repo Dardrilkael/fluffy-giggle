@@ -261,6 +261,7 @@ void Renderer2D::record_mesh(const r3d::MeshMaterial& material,
     cmd.casts_shadow = material.casts_shadow;
     cmd.receives_shadow = material.receives_shadow;
     cmd.depth_write = material.depth_write;
+    cmd.voxel_atlas = material.voxel_atlas;
     for (int i = 0; i < 3; ++i) {
         cmd.bound_center[i] = entry.bound_center[i];
     }
