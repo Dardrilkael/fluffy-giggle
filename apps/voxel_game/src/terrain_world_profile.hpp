@@ -10,6 +10,12 @@
 // Shared configuration for the authoritative voxel-game terrain pipeline.
 // Feature scales are absolute game-space units (one block = one unit), not
 // ratios recomputed from requested PNG dimensions.
+//
+// Persistence stores the generator version and seed, not a serialized
+// WorldPlan. Treat each generator-version profile as immutable: changing any
+// scale, hydrology setting, default biome/ecosystem definition, terrain pass,
+// or authored coast/shelf requires a new generator version and a retained
+// factory for older saves. Never silently change the meaning of v2 or v3.
 namespace voxel::terrain_world_profile {
 
 inline constexpr float kMinimumHeight = 0.0f;
