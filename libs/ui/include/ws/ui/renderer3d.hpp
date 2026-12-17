@@ -122,9 +122,9 @@ enum class VoxelFace : std::uint8_t {
 // Positions are restored to
 // world space by the draw's Transform3D. UVs are not restricted to [0,1]: the
 // fragment stage preserves greedy-quad repetition. AO 0..3 is darkest to
-// unoccluded; light is reserved for the later propagated-light work. This
-// format carries AO/light but the initial voxel fragment stage does not shade
-// either one.
+// unoccluded; the packed fragment stage attenuates albedo lighting by
+// 0.45 + 0.55 * AO/3, leaving AO3 unchanged. Light is reserved for the later
+// propagated-light work and is not shaded yet.
 struct VoxelVertex {
     std::uint16_t pos[3] = {0, 0, 0};
     std::uint8_t uv[2] = {0, 0};
@@ -153,8 +153,8 @@ struct VoxelMeshData {
 // Optional layout for a packed voxel draw's combined tile sheet. Zeroed
 // metadata preserves the original standalone-texture behavior. Otherwise each
 // VoxelVertex::tile selects a cell in row-major order; tile_pixels and gutter
-// are texels at mip zero. Generic Vertex3D meshes ignore columns/tile_pixels;
-// a nonzero gutter opts a standalone-texture reference into the same LOD cap.
+// are texels at mip zero. With zero columns/tile_pixels, both mesh families
+// use standalone addressing; a nonzero gutter then applies the same LOD cap.
 struct VoxelAtlasLayout {
     std::uint8_t columns = 0;
     std::uint8_t tile_pixels = 0;

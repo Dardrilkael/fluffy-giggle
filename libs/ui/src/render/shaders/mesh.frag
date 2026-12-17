@@ -33,7 +33,11 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #endif
 
+#ifdef WS_VOXEL_ATLAS
+layout(location = 0) in vec4 v_normal_ao;
+#else
 layout(location = 0) in vec3 v_normal;
+#endif
 layout(location = 1) in vec2 v_uv;
 layout(location = 2) in vec3 v_world;
 #ifdef WS_VOXEL_ATLAS
@@ -143,7 +147,17 @@ vec4 sample_material(sampler2D tex, vec2 wuv, vec2 grad_x, vec2 grad_y) {
     const uint columns = (pc.surface >> 16) & 0xFFu;
     const uint tile_pixels = (pc.surface >> 24) & 0xFFu;
     const uint gutter = (pc.flags >> 8) & 0xFFu;
-    if (columns == 0u || tile_pixels == 0u || gutter == 0u) {
+    if (columns == 0u || tile_pixels == 0u) {
+        // Standalone packed tiles can request the same gutter-derived LOD
+        // ceiling as generic references without inventing atlas addressing.
+        if (gutter == 0u) {
+            return textureGrad(tex, wuv, grad_x, grad_y);
+        }
+        const float max_lod = floor(log2(float(gutter)));
+        const float lod = clamp(textureQueryLod(tex, v_uv).y, 0.0, max_lod);
+        return textureLod(tex, wuv, lod);
+    }
+    if (gutter == 0u) {
         return textureGrad(tex, wuv, grad_x, grad_y);
     }
     const float cell_pixels = float(tile_pixels + 2u * gutter);
@@ -170,7 +184,11 @@ vec4 sample_material(sampler2D tex, vec2 wuv, vec2 grad_x, vec2 grad_y) {
 }
 
 void main() {
+#ifdef WS_VOXEL_ATLAS
+    const vec3 n = normalize(v_normal_ao.xyz);
+#else
     const vec3 n = normalize(v_normal);
+#endif
     const vec3 view = normalize(pc.eye.xyz - v_world);
     const float strength = float(pc.surface & 0xFFu) / 255.0;
     const float shininess = float((pc.surface >> 8) & 0xFFu);
@@ -218,6 +236,15 @@ void main() {
     const vec4 texel = sample_material(u_textures[0], wuv, grad_x, grad_y);
 #endif
     const vec4 albedo = unpackUnorm4x8(pc.tint) * texel;
+#ifdef WS_VOXEL_ATLAS
+    // Four-corner CPU occlusion: AO3 preserves the pre-T4.5 surface exactly;
+    // AO0 retains 45% so enclosed creases do not become absolute black. The
+    // linear curve is interpolated after per-vertex evaluation, not quantized
+    // per fragment. Reserved propagated light is deliberately not consumed.
+    const float ao = 0.45 + 0.55 * clamp(v_normal_ao.w, 0.0, 3.0) / 3.0;
+#else
+    const float ao = 1.0;
+#endif
     // The highlight is the lights' own color, added on top of the albedo.
-    out_color = vec4(albedo.rgb * light + highlight * strength, albedo.a);
+    out_color = vec4(albedo.rgb * light * ao + highlight * strength, albedo.a);
 }

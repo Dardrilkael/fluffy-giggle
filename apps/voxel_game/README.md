@@ -485,6 +485,28 @@ production-plan task that changes ownership or behavior edits this list
   attribution, dedicated VRAM, moving/edit workloads and declared-target
   acceptance remain open. See `benchmark-results/voxel-t44/` for every
   percentile, range, upload and process-memory value.
+- T4.5 bakes four-corner AO from each visible face's exterior side/diagonal
+  probes and preserves it through the packed vertices. AO and reserved-light
+  signatures join the greedy keys: nonuniform faces stay 1×1, equal uniform
+  signatures merge, and flat AO3 planes retain their old geometry. Edits dirty
+  the deduplicated resident sections in a 27-cell neighborhood so diagonal and
+  vertical AO seams update. Packed terrain shades AO as
+  `0.45 + 0.55 * AO/3`; AO0 retains 45%, AO3 is unchanged, generic meshes retain
+  their old behavior and propagated light remains unshaded until Phase 5.
+  Headless tests cover occlusion, halos, exact merging and invalidation;
+  both-tier Vulkan readback checks numeric attenuation, light inertness and
+  AO-aware atlas/standalone equivalence. AO rides the existing normal varying's
+  `w` component; four extended attempts with a separate location-4 varying lost
+  the old-AMD reference device, while the final shared-varying executable
+  completed all twelve accepted captures. Settled 512 retains 2,740 draws but
+  rises from 682,486 to 1,404,392 triangles and from 6.990 to 9.528 ms GPU p95
+  (+36.31%). Startup common-region packed bytes rise 112.07%, meshing time rises
+  24.16%, and settled peak private process memory reaches 1,289.0 MiB (+73.52%).
+  The standard 512 capture remains a streaming transient. Every p95 regression,
+  rejected capture and the controlled shader-interface investigation is recorded
+  in `benchmark-results/voxel-t45/`; this is not a uniform performance win.
+  Khronos validation, native visual review, declared-target performance and
+  other external acceptance remain open.
 
 **Input, UI, platforms**
 - Mouse look is free-cursor (window-edge clamped): the shell has no

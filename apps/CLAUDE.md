@@ -513,6 +513,29 @@ transient-512 update/wall also regress. The causes are unresolved, not inferred
 from whole-buffer timestamps. Full data is in `benchmark-results/voxel-t44/`;
 declared-target and external acceptance remain open.
 
+T4.5 bakes four-corner AO from each visible face's exterior side/diagonal
+probes (`BlockDef::occludes`) and preserves CPU AO/reserved-light bytes through
+the unchanged packed vertex layout. The one-cell snapshot halo is sufficient.
+Complete AO/light signatures join class/tile greedy keys: nonuniform source
+faces stay 1x1, equal uniform signatures merge and flat AO3/light0 planes keep
+exact old geometry. Edits dirty the deterministic deduplicated resident
+sections in their 27-cell neighborhood, covering diagonal and vertical seams;
+unloaded neighbors mesh on load. Packed shaders alone interpolate AO in the
+existing location-0 normal varying's `w` component and scale albedo light by
+`0.45 + 0.55 * AO/3`, leaving AO3 unchanged, highlights separate and light inert
+until Phase 5. Generic meshes retain their old interface and behavior.
+Standalone packed references can share the generic gutter-derived LOD ceiling.
+Headless tests cover known occlusion, corner halos, exact flat/golden merging
+and edit dependencies; numeric real-GPU readback covers AO0-AO3 and reserved
+light in both tiers, while the AO-aware packed atlas/standalone world comparison
+remains within one channel LSB. Final Release captures retain 2,740 settled-512
+draws but AO-aware geometry raises triangles from 682,486 to 1,404,392 and GPU
+p95 from 6.990 to 9.528 ms (+36.31%); startup common-region packed bytes rise
+112.07% and meshing time 24.16%. All >5% p95 regressions, transient/memory
+limits and the resolved separate-varying device-loss investigation are in
+`benchmark-results/voxel-t45/`. Khronos validation, native visual review and
+declared-target acceptance remain open.
+
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the
 background, selects a deterministic safe spawn from final generated content

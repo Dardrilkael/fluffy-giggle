@@ -22,6 +22,9 @@ struct CpuMeshVertex {
   float normal[3]{};
   float uv[2]{};
   std::uint8_t tile = 0;
+  std::uint8_t ao = 3;
+  // Reserved for Phase 5's propagated light; T4.5 carries zero throughout.
+  std::uint8_t light = 0;
 };
 
 struct CpuMeshData {

@@ -31,6 +31,7 @@
 #include "frustum.hpp"
 #include "perf.hpp"
 #include "menu.hpp"
+#include "mesh_edit_sections.hpp"
 #include "hotbar.hpp"
 #include "settings_menu.hpp"
 #include "player.hpp"
@@ -1476,6 +1477,8 @@ TEST_CASE("packed meshing: section origins, faces, UVs and winding are exact") {
     source.vertices[i].uv[0] = static_cast<float>(i);
     source.vertices[i].uv[1] = 255.0f;
     source.vertices[i].tile = static_cast<std::uint8_t>(i);
+    source.vertices[i].ao = static_cast<std::uint8_t>(i % 4);
+    source.vertices[i].light = static_cast<std::uint8_t>(17 + i);
     for (int axis = 0; axis < 3; ++axis)
       source.vertices[i].normal[axis] = normals[i][axis];
   }
@@ -1492,8 +1495,8 @@ TEST_CASE("packed meshing: section origins, faces, UVs and winding are exact") {
     CHECK(packed->vertices[i].uv[1] == 255);
     CHECK(packed->vertices[i].tile == i);
     CHECK(packed->vertices[i].face == static_cast<VoxelFace>(i));
-    CHECK(packed->vertices[i].ao == 3);
-    CHECK(packed->vertices[i].light == 0);
+    CHECK(packed->vertices[i].ao == i % 4);
+    CHECK(packed->vertices[i].light == 17 + i);
   }
 }
 
@@ -1604,6 +1607,8 @@ TEST_CASE("packed meshing: real mesher pins every face, tile and supplied vertex
         }
         CHECK(source.uv[0] == expected_uv[corner][0]);
         CHECK(source.uv[1] == expected_uv[corner][1]);
+        CHECK(source.ao == 3);
+        CHECK(source.light == 0);
         CHECK(output.uv[0] == expected_uv[corner][0]);
         CHECK(output.uv[1] == expected_uv[corner][1]);
         CHECK(output.tile == expected_tile);
@@ -1769,6 +1774,10 @@ TEST_CASE("meshing: immutable worker snapshots match live-world output") {
               doctest::Approx(direct_tiles[tile].vertices[v].uv[1]));
         CHECK(snapshot_tiles[tile].vertices[v].tile ==
               direct_tiles[tile].vertices[v].tile);
+        CHECK(snapshot_tiles[tile].vertices[v].ao ==
+              direct_tiles[tile].vertices[v].ao);
+        CHECK(snapshot_tiles[tile].vertices[v].light ==
+              direct_tiles[tile].vertices[v].light);
       }
     }
   }
@@ -1851,6 +1860,206 @@ TEST_CASE("meshing: exposed faces are classified once and greedily grouped by te
   for (const auto& vertex : water[0].geometry.vertices) {
     CHECK(vertex.tile == 7);
   }
+}
+
+TEST_CASE("meshing AO: known four-corner occlusion and reserved light") {
+  using voxel::meshing::face_lighting;
+  voxel::ChunkMeshSnapshot snapshot{};
+  const auto put = [&](int x, int y, int z, voxel::Block block = voxel::Block::stone) {
+    snapshot.blocks[voxel::ChunkMeshSnapshot::index(x, y, z)] = block;
+  };
+  put(7, 8, 9);
+
+  auto lighting = face_lighting(snapshot, 0, 7, 8, 9);
+  CHECK(lighting.ao == std::array<std::uint8_t, 4>{3, 3, 3, 3});
+  CHECK(lighting.light == std::array<std::uint8_t, 4>{0, 0, 0, 0});
+
+  // Top-face U is +X and V is -Z. One -U side darkens corners 00/01.
+  put(6, 9, 9);
+  lighting = face_lighting(snapshot, 0, 7, 8, 9);
+  CHECK(lighting.ao == std::array<std::uint8_t, 4>{2, 3, 3, 2});
+
+  // The diagonal adds one more occlusion at 00, independently of the -V side.
+  put(6, 9, 10);
+  lighting = face_lighting(snapshot, 0, 7, 8, 9);
+  CHECK(lighting.ao == std::array<std::uint8_t, 4>{1, 3, 3, 2});
+
+  // With both sides present the corner is zero even without the diagonal.
+  snapshot.blocks[voxel::ChunkMeshSnapshot::index(6, 9, 10)] = voxel::Block::air;
+  put(7, 9, 10);
+  lighting = face_lighting(snapshot, 0, 7, 8, 9);
+  CHECK(lighting.ao == std::array<std::uint8_t, 4>{0, 2, 3, 2});
+  put(6, 9, 10);
+  CHECK(face_lighting(snapshot, 0, 7, 8, 9).ao ==
+        std::array<std::uint8_t, 4>{0, 2, 3, 2});
+
+  // Diagonal-only occlusion is AO2, not the forced-zero two-side case.
+  snapshot.blocks[voxel::ChunkMeshSnapshot::index(6, 9, 9)] = voxel::Block::air;
+  snapshot.blocks[voxel::ChunkMeshSnapshot::index(7, 9, 10)] = voxel::Block::air;
+  CHECK(face_lighting(snapshot, 0, 7, 8, 9).ao ==
+        std::array<std::uint8_t, 4>{2, 3, 3, 3});
+
+  for (const voxel::Block block : {voxel::Block::glass, voxel::Block::leaves,
+                                   voxel::Block::ice, voxel::Block::water}) {
+    snapshot.blocks[voxel::ChunkMeshSnapshot::index(6, 9, 10)] = block;
+    CAPTURE(static_cast<int>(block));
+    CHECK(face_lighting(snapshot, 0, 7, 8, 9).ao ==
+          std::array<std::uint8_t, 4>{3, 3, 3, 3});
+  }
+}
+
+TEST_CASE("meshing AO: section corners use exactly the copied border halo") {
+  for (const auto& source : {std::array<int, 3>{0, 0, 0},
+                             std::array<int, 3>{15, 0, 15},
+                             std::array<int, 3>{15, 63, 15}}) {
+    for (const int fi : {0, 1}) {
+      CAPTURE(source[0]);
+      CAPTURE(source[1]);
+      CAPTURE(source[2]);
+      CAPTURE(fi);
+      voxel::ChunkMeshSnapshot snapshot{};
+      snapshot.cx = -2;
+      snapshot.cy = source[1] == 63 ? 1 : 0;
+      snapshot.cz = -3;
+      const auto put = [&](int x, int y, int z) {
+        snapshot.blocks[voxel::ChunkMeshSnapshot::index(x, y, z)] =
+            voxel::Block::stone;
+      };
+      put(source[0], source[1], source[2]);
+      const auto& face = voxel::meshing::kFaces[fi];
+      const int exterior[3] = {source[0] + face.dx, source[1] + face.dy,
+                               source[2] + face.dz};
+      // Corner 00 is (-U,-V). All three probes are on the exterior plane;
+      // at a source-section corner they exercise both negative/positive halo
+      // axes, including the diagonal cell.
+      const int u[3] = {static_cast<int>(voxel::meshing::kUVB[fi][0][0]),
+                        static_cast<int>(voxel::meshing::kUVB[fi][0][1]),
+                        static_cast<int>(voxel::meshing::kUVB[fi][0][2])};
+      const int v[3] = {static_cast<int>(voxel::meshing::kUVB[fi][1][0]),
+                        static_cast<int>(voxel::meshing::kUVB[fi][1][1]),
+                        static_cast<int>(voxel::meshing::kUVB[fi][1][2])};
+      for (int probe = 0; probe < 3; ++probe) {
+        const int du = probe == 1 ? 0 : -1;
+        const int dv = probe == 0 ? 0 : -1;
+        put(exterior[0] + du * u[0] + dv * v[0],
+            exterior[1] + du * u[1] + dv * v[1],
+            exterior[2] + du * u[2] + dv * v[2]);
+      }
+      const auto lighting =
+          voxel::meshing::face_lighting(snapshot, fi, source[0], source[1], source[2]);
+      CHECK(lighting.ao[0] == 0);
+      CHECK(lighting.light == std::array<std::uint8_t, 4>{0, 0, 0, 0});
+    }
+  }
+}
+
+TEST_CASE("meshing AO: greedy keys preserve flat planes and split gradients") {
+  const auto top_quads = [](const std::vector<voxel::CpuMeshData>& meshes,
+                            float render_y) {
+    std::vector<std::array<voxel::CpuMeshVertex, 4>> quads;
+    for (const auto& mesh : meshes) {
+      REQUIRE(mesh.vertices.size() % 4 == 0);
+      for (std::size_t q = 0; q < mesh.vertices.size() / 4; ++q) {
+        const auto* vertices = &mesh.vertices[q * 4];
+        if (vertices[0].normal[1] == -1.0f && vertices[0].pos[1] == render_y) {
+          std::array<voxel::CpuMeshVertex, 4> quad{};
+          std::copy_n(vertices, 4, quad.begin());
+          quads.push_back(quad);
+        }
+      }
+    }
+    return quads;
+  };
+  const auto plane = [](int occluders) {
+    voxel::ChunkMeshSnapshot snapshot{};
+    const auto put = [&](int x, int y, int z) {
+      snapshot.blocks[voxel::ChunkMeshSnapshot::index(x, y, z)] =
+          voxel::Block::stone;
+    };
+    for (int x = 6; x <= 7; ++x) put(x, 8, 9);
+    if (occluders == 1) put(5, 9, 9);
+    if (occluders == 2) {
+      for (int x = 5; x <= 8; ++x) {
+        put(x, 9, 8);
+        put(x, 9, 10);
+      }
+    }
+    std::vector<voxel::CpuMeshData> meshes;
+    voxel::mesh_chunk_snapshot(snapshot, meshes);
+    return meshes;
+  };
+
+  const auto flat = top_quads(plane(0), -9.0f);
+  REQUIRE(flat.size() == 1);
+  constexpr float expected[4][3] = {
+      {6, -9, -10}, {8, -9, -10}, {8, -9, -9}, {6, -9, -9}};
+  constexpr float expected_uv[4][2] = {{0, 1}, {2, 1}, {2, 0}, {0, 0}};
+  for (int corner = 0; corner < 4; ++corner) {
+    for (int axis = 0; axis < 3; ++axis)
+      CHECK(flat[0][corner].pos[axis] == expected[corner][axis]);
+    for (int axis = 0; axis < 2; ++axis)
+      CHECK(flat[0][corner].uv[axis] == expected_uv[corner][axis]);
+    CHECK(flat[0][corner].ao == 3);
+    CHECK(flat[0][corner].light == 0);
+  }
+
+  const auto split = top_quads(plane(1), -9.0f);
+  REQUIRE(split.size() == 2);
+  CHECK(split[0][0].ao == 2);
+  CHECK(split[0][1].ao == 3);
+  CHECK(split[0][2].ao == 3);
+  CHECK(split[0][3].ao == 2);
+  for (int corner = 0; corner < 4; ++corner) CHECK(split[1][corner].ao == 3);
+
+  // Parallel walls give both source faces uniform AO1 (one V side plus its
+  // diagonal at every corner). Equal non-default signatures still merge.
+  const auto shaded = top_quads(plane(2), -9.0f);
+  REQUIRE(shaded.size() == 1);
+  for (int corner = 0; corner < 4; ++corner) CHECK(shaded[0][corner].ao == 1);
+
+  voxel::meshing::FaceLighting left;
+  left.ao = {2, 2, 2, 2};
+  left.light = {7, 7, 7, 7};
+  auto right = left;
+  CHECK(voxel::meshing::uniform_lighting(left));
+  CHECK(voxel::meshing::same_lighting(left, right));
+  right.ao[2] = 1;
+  CHECK_FALSE(voxel::meshing::same_lighting(left, right));
+  CHECK_FALSE(voxel::meshing::uniform_lighting(right));
+  right = left;
+  right.light[3] = 8;
+  CHECK_FALSE(voxel::meshing::same_lighting(left, right));
+  CHECK_FALSE(voxel::meshing::uniform_lighting(right));
+}
+
+TEST_CASE("meshing AO: edits invalidate diagonal and vertical resident sections") {
+  voxel::World world;
+  for (int cz = -1; cz <= 1; ++cz)
+    for (int cx = -1; cx <= 1; ++cx) (void)world.load_chunk(cx, cz);
+
+  const auto contains = [](const std::vector<voxel::SectionCoord>& sections,
+                           int x, int y, int z) {
+    for (const auto& section : sections)
+      if (section.x == x && section.y == y && section.z == z) return true;
+    return false;
+  };
+  auto sections = voxel::mesh_sections_for_edit(world, 0, 64, 0);
+  REQUIRE(sections.size() == 8);
+  for (int cy = 0; cy <= 1; ++cy)
+    for (int cz = -1; cz <= 0; ++cz)
+      for (int cx = -1; cx <= 0; ++cx) CHECK(contains(sections, cx, cy, cz));
+
+  sections = voxel::mesh_sections_for_edit(world, -1, 63, -1);
+  REQUIRE(sections.size() == 8);
+  CHECK(contains(sections, -1, 0, -1));
+  CHECK(contains(sections, 0, 1, 0));
+  CHECK(contains(sections, -1, 1, 0));
+  CHECK(contains(sections, 0, 0, -1));
+
+  CHECK(voxel::mesh_sections_for_edit(world, 5, 70, 6).size() == 1);
+  CHECK(voxel::mesh_sections_for_edit(world, 0, 70, 5).size() == 2);
+  REQUIRE(world.unload_chunk(-1, -1));
+  CHECK(voxel::mesh_sections_for_edit(world, 0, 64, 0).size() == 6);
 }
 
 TEST_CASE("meshing: cut-out blocks preserve opaque neighbor faces") {

@@ -37,6 +37,7 @@
 #include "renderer.hpp"
 
 #include <array>
+#include "voxel_packing.hpp"
 #include "world.hpp"
 
 #include "render/renderer2d.h"
@@ -214,10 +215,10 @@ public:
         if (device_ != VK_NULL_HANDLE) {
             vkDeviceWaitIdle(device_);
         }
-        for (const auto& chunk : generic_chunks_) {
-            for (const GenericRun& run : chunk) {
+        for (const auto& chunk : standalone_chunks_) {
+            for (const StandaloneRun& run : chunk) {
                 if (renderer_ && run.mesh.id != 0) {
-                    (void)renderer_->destroy_mesh(run.mesh);
+                    (void)renderer_->destroy_voxel_mesh(run.mesh);
                 }
             }
         }
@@ -295,10 +296,10 @@ public:
         submit_and_read(dump_name);
     }
 
-    bool build_generic_world() {
+    bool build_standalone_world() {
         const auto& chunks = voxel_renderer_.chunk_meshes();
-        generic_chunks_.clear();
-        generic_chunks_.resize(chunks.size());
+        standalone_chunks_.clear();
+        standalone_chunks_.resize(chunks.size());
         for (std::size_t i = 0; i < chunks.size(); ++i) {
             const auto& chunk = chunks[i];
             const auto classes = world_->build_chunk_meshes(
@@ -312,27 +313,30 @@ public:
                 return false;
             }
 
-            // Generic vertices have no tile channel. Split ONLY the reference
-            // into maximal same-tile quad runs, preserving the packed mesh's
-            // exact geometry and draw order (including alpha within a section).
-            MeshData data;
+            // Split ONLY the reference into maximal same-tile quad runs,
+            // preserving the packed mesh's exact geometry, AO/light and draw
+            // order (including alpha within a section). Generic Vertex3D has
+            // no AO channel, so it is no longer a valid real-world reference.
+            const auto packed = voxel::pack_voxel_mesh(
+                found->geometry, {chunk.cx, chunk.cy, chunk.cz});
+            if (!packed) return false;
+            VoxelMeshData data;
             int run_tile = -1;
             const auto flush_run = [&]() -> bool {
                 if (data.vertices.empty()) {
                     return true;
                 }
-                const auto mesh = renderer_->create_mesh(data);
+                const auto mesh = renderer_->create_voxel_mesh(data);
                 if (!mesh) {
                     return false;
                 }
-                generic_chunks_[i].push_back(GenericRun{*mesh, run_tile});
+                standalone_chunks_[i].push_back(StandaloneRun{*mesh, run_tile});
                 data = {};
                 return true;
             };
-            const auto& source = found->geometry;
-            for (std::size_t quad = 0; quad < source.vertices.size() / 4;
+            for (std::size_t quad = 0; quad < packed->vertices.size() / 4;
                  ++quad) {
-                const int tile = source.vertices[quad * 4].tile;
+                const int tile = packed->vertices[quad * 4].tile;
                 if (tile != run_tile) {
                     if (!flush_run()) {
                         return false;
@@ -341,12 +345,7 @@ public:
                 }
                 const auto base = static_cast<std::uint32_t>(data.vertices.size());
                 for (std::size_t corner = 0; corner < 4; ++corner) {
-                    const auto& input = source.vertices[quad * 4 + corner];
-                    Vertex3D output{};
-                    std::copy_n(input.pos, 3, output.pos);
-                    std::copy_n(input.normal, 3, output.normal);
-                    std::copy_n(input.uv, 2, output.uv);
-                    data.vertices.push_back(output);
+                    data.vertices.push_back(packed->vertices[quad * 4 + corner]);
                 }
                 for (const std::uint32_t offset : {0u, 1u, 2u, 2u, 3u, 0u}) {
                     data.indices.push_back(base + offset);
@@ -360,9 +359,9 @@ public:
     }
 
     // The application's culling, opaque pass and far-to-near alpha pass,
-    // with only the mesh family changed. This avoids asking the A/B to
+    // with only the atlas/splitting changed. This avoids asking the A/B to
     // compare chunks behind the camera or alpha draws in an invented order.
-    void render_world_comparison(bool generic, const char* dump_name) {
+    void render_world_comparison(bool standalone, const char* dump_name) {
         Renderer2D& r = *renderer_;
         r.frame_begin(static_cast<float>(kW), static_cast<float>(kH));
         ws::ui::r2d::begin();
@@ -379,29 +378,30 @@ public:
         voxel_renderer_.refresh_frustum(frustum);
         const auto& visibility = voxel_renderer_.frame_visibility();
         const auto& chunks = voxel_renderer_.chunk_meshes();
-        REQUIRE(chunks.size() == generic_chunks_.size());
+        REQUIRE(chunks.size() == standalone_chunks_.size());
         const auto draw_chunk = [&](std::size_t i) {
             const auto& chunk = chunks[i];
-            if (generic) {
-                for (const GenericRun& run : generic_chunks_[i]) {
-                    MeshMaterial material;
-                    material.texture = tiles_[static_cast<std::size_t>(run.tile)];
-                    material.voxel_atlas = voxel::terrain_atlas_layout();
-                    material.tint = ws::ui::r2d::rgba(255, 255, 255);
-                    material.casts_shadow = false;
-                    material.receives_shadow = false;
-                    material.depth_write =
-                        chunk.render_class == voxel::RenderClass::opaque;
-                    r.draw_mesh(run.mesh, Transform3D{}, material);
-                }
-                return;
-            }
             Transform3D transform{};
             const auto origin = voxel::section_render_min(
                 {chunk.cx, chunk.cy, chunk.cz});
             transform.translation[0] = origin[0];
             transform.translation[1] = origin[1];
             transform.translation[2] = origin[2];
+            if (standalone) {
+                for (const StandaloneRun& run : standalone_chunks_[i]) {
+                    MeshMaterial material;
+                    material.texture = tiles_[static_cast<std::size_t>(run.tile)];
+                    material.voxel_atlas.gutter =
+                        voxel::terrain_atlas_layout().gutter;
+                    material.tint = ws::ui::r2d::rgba(255, 255, 255);
+                    material.casts_shadow = false;
+                    material.receives_shadow = false;
+                    material.depth_write =
+                        chunk.render_class == voxel::RenderClass::opaque;
+                    r.draw_voxel_mesh(run.mesh, transform, material);
+                }
+                return;
+            }
             MeshMaterial material;
             material.texture = atlas_;
             material.voxel_atlas = voxel::terrain_atlas_layout();
@@ -684,14 +684,14 @@ private:
     ws::jobs::JobSystem jobs_;
     voxel::VoxelRenderer voxel_renderer_{jobs_};
     voxel::Player player_{};
-    struct GenericRun {
-        Mesh mesh{};
+    struct StandaloneRun {
+        VoxelMesh mesh{};
         int tile = 0;
     };
     std::array<ws::ui::r2d::Texture, voxel::atlas::kTileCount>
-        tiles_{};  // generic reference and HUD tile loads
+        tiles_{};  // standalone reference and HUD tile loads
     ws::ui::r2d::Texture atlas_{};
-    std::vector<std::vector<GenericRun>> generic_chunks_;
+    std::vector<std::vector<StandaloneRun>> standalone_chunks_;
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue queue_ = VK_NULL_HANDLE;
     VkPhysicalDevice phys_ = VK_NULL_HANDLE;
@@ -958,22 +958,22 @@ TEST_CASE("gpu: packed atlas and standalone real-world chunks match within one-L
         MESSAGE("no Vulkan device / surface - skipped");
         return;
     }
-    REQUIRE(rig.build_generic_world());
+    REQUIRE(rig.build_standalone_world());
     rig.render_world_comparison(false, "world_packed");
     const std::vector<unsigned char> packed = rig.pixels_copy();
-    rig.render_world_comparison(true, "world_generic");
-    const std::vector<unsigned char> generic = rig.pixels_copy();
+    rig.render_world_comparison(true, "world_standalone");
+    const std::vector<unsigned char> standalone = rig.pixels_copy();
 
-    REQUIRE(packed.size() == generic.size());
+    REQUIRE(packed.size() == standalone.size());
     std::size_t differing_bytes = 0;
     int largest_channel_delta = 0;
     for (std::size_t i = 0; i < packed.size(); ++i) {
-        if (packed[i] != generic[i]) {
+        if (packed[i] != standalone[i]) {
             ++differing_bytes;
         }
         largest_channel_delta = std::max(
             largest_channel_delta,
-            std::abs(static_cast<int>(packed[i]) - static_cast<int>(generic[i])));
+            std::abs(static_cast<int>(packed[i]) - static_cast<int>(standalone[i])));
     }
     MESSAGE("real-world differing bytes: ", differing_bytes,
             ", max channel delta: ", largest_channel_delta);

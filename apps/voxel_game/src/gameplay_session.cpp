@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "item_defs.hpp"
+#include "mesh_edit_sections.hpp"
 
 namespace voxel::session {
 namespace {
@@ -289,26 +290,9 @@ bool Session::overlaps_player_(int x, int y, int z) const {
 }
 
 void Session::note_edit_around(int x, int y, int z) {
-  // section_of floors on every axis: (-1,-1,-1) belongs to section
-  // (-1,-1,-1), not to a truncated zero address. Only resident neighbors are
-  // queued; their own load will mesh them when they arrive.
-  const auto cell = section_of(x, y, z, kChunkLayout);
-  const int cx = cell.section.x;
-  const int cy = cell.section.y;
-  const int cz = cell.section.z;
-  edits_.push_back(ChunkEdit{cx, cy, cz});
-  const auto queue_neighbor = [&](int ncx, int ncy, int ncz) {
-    if (ncy >= 0 && ncy < kVerticalSections &&
-        world_.has_chunk(ncx, ncz)) {
-      edits_.push_back(ChunkEdit{ncx, ncy, ncz});
-    }
-  };
-  if (cell.x == 0) queue_neighbor(cx - 1, cy, cz);
-  if (cell.x == kChunkSizeX - 1) queue_neighbor(cx + 1, cy, cz);
-  if (cell.y == 0) queue_neighbor(cx, cy - 1, cz);
-  if (cell.y == kChunkSizeY - 1) queue_neighbor(cx, cy + 1, cz);
-  if (cell.z == 0) queue_neighbor(cx, cy, cz - 1);
-  if (cell.z == kChunkSizeZ - 1) queue_neighbor(cx, cy, cz + 1);
+  for (const SectionCoord section : mesh_sections_for_edit(world_, x, y, z)) {
+    edits_.push_back(ChunkEdit{section.x, section.y, section.z});
+  }
 }
 
 }  // namespace voxel::session

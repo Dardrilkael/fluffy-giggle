@@ -1161,6 +1161,54 @@ VoxelMeshData gpu_voxel_quad() {
 
 }  // namespace
 
+TEST_CASE("gpu: packed AO attenuates numerically and reserved light stays inert") {
+    for_each_tier([](Rig& rig) {
+        Renderer2D& r = rig.r();
+        r.frame_begin(kW, kH);
+        r.begin(Camera3D{});
+        for (int index = 0; index < 5; ++index) {
+            auto quad = gpu_voxel_quad();
+            const int ao = index < 4 ? index : 3;
+            for (auto& vertex : quad.vertices) {
+                vertex.ao = static_cast<std::uint8_t>(ao);
+                vertex.light = index == 4 ? 255 : 0;
+            }
+            const auto mesh = r.create_voxel_mesh(quad);
+            REQUIRE(mesh);
+            Transform3D transform;
+            transform.translation[0] = static_cast<float>(index * 100 - 232);
+            transform.translation[1] = -32.0f;
+            r.draw_voxel_mesh(*mesh, transform, MeshMaterial{});
+        }
+        r.frame_end();
+        rig.render(rig.bindless() ? "voxel_ao_bindless" : "voxel_ao_chunked");
+
+        const int pixels_x[5] = {32, 96, 160, 224, 288};
+        const Rgba full = rig.px(pixels_x[3], 120);
+        CHECK_FALSE(near_clear(full));
+        for (int ao = 0; ao < 4; ++ao) {
+            const Rgba shaded = rig.px(pixels_x[ao], 120);
+            const int actual[3] = {shaded.r, shaded.g, shaded.b};
+            const int unoccluded[3] = {full.r, full.g, full.b};
+            const double scale = 0.45 + 0.55 * static_cast<double>(ao) / 3.0;
+            CAPTURE(ao);
+            CHECK(shaded.a == full.a);
+            for (int channel = 0; channel < 3; ++channel) {
+                CAPTURE(channel);
+                const int expected = static_cast<int>(
+                    static_cast<double>(unoccluded[channel]) * scale + 0.5);
+                CHECK(std::abs(actual[channel] - expected) <= 1);
+            }
+        }
+        const Rgba reserved_light = rig.px(pixels_x[4], 120);
+        CHECK(reserved_light.r == full.r);
+        CHECK(reserved_light.g == full.g);
+        CHECK(reserved_light.b == full.b);
+        CHECK(reserved_light.a == full.a);
+        CHECK(rig.validation_messages() == 0);
+    });
+}
+
 TEST_CASE("gpu: packed meshes share arena blocks and draw at nonzero offsets") {
     ws::gfx::BufferArenaDesc desc;
     desc.block_size = 512;  // two aligned 72-byte payloads per block

@@ -41,9 +41,64 @@ inline constexpr float kUVB[6][2][3] = {
     {{-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}},
 };
 
+struct FaceLighting {
+  std::array<std::uint8_t, 4> ao{3, 3, 3, 3};
+  std::array<std::uint8_t, 4> light{0, 0, 0, 0};
+};
+
+[[nodiscard]] inline bool uniform_lighting(const FaceLighting& lighting) {
+  const auto uniform = [](const std::array<std::uint8_t, 4>& values) {
+    return values[0] == values[1] && values[0] == values[2] &&
+           values[0] == values[3];
+  };
+  return uniform(lighting.ao) && uniform(lighting.light);
+}
+
+[[nodiscard]] inline bool same_lighting(const FaceLighting& left,
+                                        const FaceLighting& right) {
+  return left.ao == right.ao && left.light == right.light;
+}
+
+// The source face's exterior plane supplies all nine possible probes. With
+// the tangent bases above, corner 00 is (-U,-V), 10 (+U,-V), 11 (+U,+V)
+// and 01 (-U,+V). A one-cell snapshot halo is therefore sufficient even at
+// a section corner. Light stays reserved until Phase 5; keeping its complete
+// signature here now prevents a later light implementation merging unequal
+// quads accidentally.
+template <int SizeY>
+[[nodiscard]] FaceLighting face_lighting(
+    const BasicChunkMeshSnapshot<SizeY>& snapshot, int fi, int x, int y, int z) {
+  const FaceDir& face = kFaces[fi];
+  const int exterior[3] = {x + face.dx, y + face.dy, z + face.dz};
+  const int u[3] = {static_cast<int>(kUVB[fi][0][0]),
+                    static_cast<int>(kUVB[fi][0][1]),
+                    static_cast<int>(kUVB[fi][0][2])};
+  const int v[3] = {static_cast<int>(kUVB[fi][1][0]),
+                    static_cast<int>(kUVB[fi][1][1]),
+                    static_cast<int>(kUVB[fi][1][2])};
+  constexpr int signs[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+  const auto occludes = [&](int du, int dv) {
+    return block_def(snapshot.at(exterior[0] + du * u[0] + dv * v[0],
+                                 exterior[1] + du * u[1] + dv * v[1],
+                                 exterior[2] + du * u[2] + dv * v[2]))
+        .occludes;
+  };
+  FaceLighting lighting;
+  for (int corner = 0; corner < 4; ++corner) {
+    const int du = signs[corner][0];
+    const int dv = signs[corner][1];
+    const int side_u = occludes(du, 0) ? 1 : 0;
+    const int side_v = occludes(0, dv) ? 1 : 0;
+    const int diagonal = occludes(du, dv) ? 1 : 0;
+    lighting.ao[static_cast<std::size_t>(corner)] = static_cast<std::uint8_t>(
+        side_u != 0 && side_v != 0 ? 0 : 3 - side_u - side_v - diagonal);
+  }
+  return lighting;
+}
+
 inline void emit_quad(CpuMeshData& out, int fi, int tile, int ox, int oy,
                       int oz, int sa, int pu, int pv, int w, int h, int u_len,
-                      int v_len) {
+                      int v_len, const FaceLighting& lighting) {
   const FaceDir& face = kFaces[fi];
   const int ux = static_cast<int>(kUVB[fi][0][0]);
   const int uy = static_cast<int>(kUVB[fi][0][1]);
@@ -114,6 +169,8 @@ inline void emit_quad(CpuMeshData& out, int fi, int tile, int ox, int oy,
     vertex.uv[0] = signs[ci][0] * eu;
     vertex.uv[1] = (1.0f - signs[ci][1]) * ev;
     vertex.tile = static_cast<std::uint8_t>(tile);
+    vertex.ao = lighting.ao[static_cast<std::size_t>(ci)];
+    vertex.light = lighting.light[static_cast<std::size_t>(ci)];
     out.vertices.push_back(vertex);
   }
   out.indices.push_back(base + 0);
@@ -195,7 +252,8 @@ template <int SizeY>
 }
 
 template <int SizeY>
-void greedy_faces(const ClassifiedChunkFaces<SizeY>& faces, int fi, int cx,
+void greedy_faces(const BasicChunkMeshSnapshot<SizeY>& snapshot,
+                  const ClassifiedChunkFaces<SizeY>& faces, int fi, int cx,
                   int cy, int cz, std::vector<CpuMeshData>& outputs) {
   const FaceDir& face = kFaces[fi];
   const int ox = cx * kChunkSizeX;
@@ -236,6 +294,7 @@ void greedy_faces(const ClassifiedChunkFaces<SizeY>& faces, int fi, int cx,
 
   for (int sa = 0; sa < a_len; ++sa) {
     std::array<bool, kMaskCount> active_masks{};
+    std::array<FaceLighting, kMaxPlaneArea> lighting{};
     for (int pu = 0; pu < u_len; ++pu) {
       for (int pv = 0; pv < v_len; ++pv) {
         const auto cell = cell_of(sa, pu, pv);
@@ -251,6 +310,8 @@ void greedy_faces(const ClassifiedChunkFaces<SizeY>& faces, int fi, int cx,
         const std::size_t mask = render_class * atlas::kTileCount + tile;
         const std::size_t mask_index = static_cast<std::size_t>(pu) * v_len + pv;
         masks[mask][mask_index] = 1;
+        lighting[mask_index] =
+            face_lighting(snapshot, fi, cell[0], cell[1], cell[2]);
         active_masks[mask] = true;
       }
     }
@@ -264,9 +325,20 @@ void greedy_faces(const ClassifiedChunkFaces<SizeY>& faces, int fi, int cx,
         for (int pv = 0; pv < v_len; ++pv) {
           const std::size_t idx = static_cast<std::size_t>(pu) * v_len + pv;
           if (mask[idx] == 0) continue;
+          const FaceLighting& quad_lighting = lighting[idx];
+          // Repeating four unequal per-cell corner values over a larger quad
+          // is not bilinearly equivalent to the source faces. Keep those
+          // faces 1x1; uniform signatures merge only when every corner value
+          // (AO and reserved light) matches. Flat AO3/light0 planes therefore
+          // retain exactly the old greedy geometry.
+          const bool mergeable = uniform_lighting(quad_lighting);
+          const auto compatible = [&](std::size_t probe) {
+            return mergeable && mask[probe] != 0 &&
+                   same_lighting(quad_lighting, lighting[probe]);
+          };
           int w = 1;
           while (pu + w < u_len &&
-                 mask[idx + static_cast<std::size_t>(w) * v_len] != 0) {
+                 compatible(idx + static_cast<std::size_t>(w) * v_len)) {
             ++w;
           }
           int h = 1;
@@ -276,7 +348,7 @@ void greedy_faces(const ClassifiedChunkFaces<SizeY>& faces, int fi, int cx,
               const std::size_t probe =
                   static_cast<std::size_t>(pu + k) * v_len +
                   static_cast<std::size_t>(pv + h);
-              if (mask[probe] == 0) {
+              if (!compatible(probe)) {
                 grew = false;
                 break;
               }
@@ -291,7 +363,7 @@ void greedy_faces(const ClassifiedChunkFaces<SizeY>& faces, int fi, int cx,
           }
           if (render_class >= outputs.size()) continue;
           emit_quad(outputs[render_class], fi, tile, ox, oy, oz, sa, pu, pv,
-                    w, h, u_len, v_len);
+                    w, h, u_len, v_len, quad_lighting);
         }
       }
     }
@@ -315,7 +387,7 @@ void mesh_chunk_snapshot_for(const BasicChunkMeshSnapshot<SizeY>& snapshot,
   const meshing::ClassifiedChunkFaces<SizeY> cache =
       meshing::classify_chunk_faces(snapshot);
   for (int fi = 0; fi < 6; ++fi) {
-    meshing::greedy_faces<SizeY>(cache, fi, snapshot.cx, snapshot.cy,
+    meshing::greedy_faces<SizeY>(snapshot, cache, fi, snapshot.cx, snapshot.cy,
                                  snapshot.cz, class_meshes);
   }
 }

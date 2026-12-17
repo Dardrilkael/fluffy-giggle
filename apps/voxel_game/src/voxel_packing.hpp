@@ -60,8 +60,8 @@ namespace voxel {
       }
     }
     output.tile = input.tile;
-    output.ao = 3;
-    output.light = 0;
+    output.ao = input.ao;
+    output.light = input.light;
 
     int nonzero_axis = -1;
     float sign = 0.0f;

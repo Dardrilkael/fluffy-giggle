@@ -461,6 +461,42 @@ The twelve accepted captures, exact per-run values/ranges and all regressions
 are in `benchmark-results/voxel-t44/` and
 `AGENT_TASKS/reports/2026-12-16-voxel-t44-device-local-uploads/REPORT.md`.
 
+### 15 — four-corner AO and smooth-light mesh keys (T4.5)
+
+- [x] Compute four-corner AO from each visible face's exterior side/diagonal
+  probes using `BlockDef::occludes`; the existing one-cell halo covers section
+  corners and vertical boundaries. Preserve CPU AO/reserved-light bytes through
+  the unchanged 12-byte packed vertex format.
+- [x] Include complete AO/light signatures in greedy compatibility. Nonuniform
+  source faces remain 1×1; equal uniform signatures merge, flat AO3/light0
+  planes retain exact old positions/UVs, and different gradients never merge.
+- [x] Expand edit invalidation to a deterministic, deduplicated 27-cell
+  neighborhood of resident sections, covering diagonal chunks and adjacent
+  vertical sections without changing world storage or loading policy.
+- [x] Interpolate AO only in packed terrain shaders through the existing
+  location-0 normal varying's `w` component and attenuate albedo light by
+  `0.45 + 0.55 * AO/3`, leaving highlights separate, generic meshes unchanged
+  and reserved light inert. Regenerate committed SPIR-V with pinned glslang.
+- [x] Cover known occlusion, border halos, flat/golden merging, reserved-light
+  keys and resident edit dependencies headlessly. Real Vulkan readback checks
+  numeric AO0–AO3 attenuation and light inertness in both descriptor tiers;
+  AO-aware packed atlas/standalone world comparison stays within one channel
+  LSB, and AO3 generic/packed cubes remain byte-identical.
+- [x] Repeat the standard/extended Release protocol with the final shader.
+  Settled 512 retains 2,740 draws but triangles rise 105.78% and GPU p95
+  36.31%; startup packed bytes/meshing rise 112.07%/24.16%, and peak private
+  process memory rises 73.52%. All >5% p95 regressions, transient/memory limits
+  and four rejected separate-varying device-loss captures are recorded.
+- [ ] Propagate and shade real light in Phase 5; execute declared-target
+  frame/hitch, native visual, packed-shadow, production-streamer, long-soak and
+  device-matrix acceptance. Khronos validation is unavailable on the reference
+  host, and no image inspection or external acceptance is claimed.
+
+The twelve accepted captures, all percentiles/ranges, mesh/upload/memory costs
+and the controlled shader-interface investigation are in
+`benchmark-results/voxel-t45/` and
+`AGENT_TASKS/reports/2026-12-17-voxel-t45-ao-light-keys/REPORT.md`.
+
 ## Performance acceptance metrics
 
 | Metric | Purpose |

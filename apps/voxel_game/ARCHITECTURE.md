@@ -434,6 +434,75 @@ without a speculative cause. The complete p50/p95/p99, ranges, uploads, memory
 and reproduction protocol are in `benchmark-results/voxel-t44/`; declared-target
 frame/hitch and external acceptance remain open.
 
+## Four-corner AO and light-aware mesh keys (T4.5)
+
+Every visible source face acquires a four-corner `FaceLighting` signature. On
+the exterior plane, each corner probes its two tangent-adjacent side cells and
+diagonal cell. `BlockDef::occludes` defines opacity, so glass, leaves, ice and
+liquid do not darken a face like opaque blocks. With both sides blocked the
+corner is AO0; otherwise AO is `3 - side_u - side_v - diagonal`. The probes
+remain on that exterior plane and move at most one cell along either tangent,
+so the existing one-cell snapshot halo is sufficient even at a section corner.
+
+The packed vertex layout is unchanged: CPU `ao` and reserved `light` bytes now
+survive `pack_voxel_mesh` instead of being replaced by constants. Light remains
+zero until Phase 5, but its complete four-corner signature already participates
+in merge compatibility. Nonuniform-AO or nonuniform-light source faces stay
+1×1 quads: repeating their corner values over a larger rectangle would not be
+bilinearly equivalent. Uniform faces merge only when every AO/light corner,
+tile and render class matches. Thus an unoccluded flat plane retains its old
+greedy geometry, while equal nondefault uniform signatures can still merge.
+
+AO crosses diagonal chunk and vertical-section boundaries. An edit therefore
+maps its complete 27-cell neighborhood to unique resident section addresses,
+deterministically ordered and deduplicated, rather than dirtying only the owner
+and six face-adjacent sections. Unloaded neighbors mesh when loaded. This is a
+bounded conservative dependency expansion; world storage and `World::set_block`
+remain unchanged.
+
+`voxel.vert` forwards AO in `v_normal_ao.w`, sharing the existing location-0
+normal varying; the packed fragment input is `vec4`, while generic meshes keep
+their location-0 `vec3` normal. Only packed fragment variants consume AO,
+multiplying albedo lighting by `0.45 + 0.55 * AO/3`; AO3 is unchanged, AO0
+retains 45%, and the highlight remains added separately. Generic meshes use
+AO1-equivalent behavior, and reserved light is not shaded. Standalone packed
+reference tiles can request the same gutter-derived LOD ceiling as the generic
+reference without inventing atlas addressing; zero gutter metadata retains
+automatic LOD.
+
+Headless coverage is 29 UI mesh cases / 4,356 assertions and 86 voxel cases /
+618,020 assertions. It includes hand-derived occlusion configurations, negative
+section origins and corner halos, exact flat-plane positions/UVs, gradient
+splitting, equal nondefault merging, reserved-light keys and diagonal/vertical
+edit invalidation. Real Vulkan coverage is 14 UI mesh cases / 447 assertions,
+then five application cases / 3,859 default-bindless and 3,864 forced-chunked
+assertions, with no device skips. Numeric AO0–AO3 readback agrees within one
+channel LSB, light 255 is exactly inert at AO3, and the AO-aware packed
+atlas/standalone world comparison differs in 41 bytes by at most one channel
+LSB in both tiers. The generic/packed AO3 cube comparison remains byte-exact.
+No images were inspected; Khronos validation is unavailable on this host.
+
+Twelve final Release captures retain 2,740 settled-512 draws, 1,323 visible
+sections and 8,792 mesh records, but AO-preserving quads raise triangles from
+682,486 to 1,404,392 (+105.78%) and GPU p95 from 6.990 to 9.528 ms (+36.31%).
+Settled 256 update/wall/GPU p95 regresses 29.92%/10.44%/12.35%; transient 512
+GPU p95 regresses 33.85%; 128 GPU p95 rises 4.60%. Startup common-region packed
+bytes rise 112.07%, CPU meshing 24.16% and settled peak private process memory
+73.52% to 1,288.988 MiB. Against T4.1, startup meshing rises 30.31%; the extra
+quads nearly offset the packed-format byte saving. Standard 512 remains a
+streaming transient, process memory is not VRAM, and none of these results is
+declared-target acceptance.
+
+Four extended attempts with a separate location-4 AO varying failed with
+`VK_ERROR_DEVICE_LOST`; they are rejected evidence. A clean committed-T4.4
+control and a T4.5 build retaining the larger meshes but removing that AO
+interface both completed the same current-host workload. Sharing location-0
+normal `w` then completed the final captures. This supports an interface-
+specific workaround, not a proven driver, TDR, OOM or arena root cause. Exact
+metrics, rejected captures and reproduction commands are in
+`benchmark-results/voxel-t45/` and
+`AGENT_TASKS/reports/2026-12-17-voxel-t45-ao-light-keys/REPORT.md`.
+
 ## Staged, versioned production generation (T2.6)
 
 `ProductionTerrainGenerator` validates one typed sample and collapses it into a
