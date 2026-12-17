@@ -61,7 +61,8 @@ class ChunkSaveService {
   };
 
   ChunkSaveService(ws::settings::FileSystem& files, WorldIdentity identity,
-                   Config config = {});
+                   Config config);
+  ChunkSaveService(ws::settings::FileSystem& files, WorldIdentity identity);
   ~ChunkSaveService();
 
   ChunkSaveService(const ChunkSaveService&) = delete;

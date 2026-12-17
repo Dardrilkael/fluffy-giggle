@@ -30,6 +30,9 @@ ChunkStreamer::ChunkStreamer(ws::jobs::JobSystem& jobs, Generator generator,
   reset_generator(std::move(generator));
 }
 
+ChunkStreamer::ChunkStreamer(ws::jobs::JobSystem& jobs, Generator generator)
+    : ChunkStreamer(jobs, std::move(generator), Config{}, {}) {}
+
 ChunkStreamer::~ChunkStreamer() { clear(); }
 
 void ChunkStreamer::reset_generator(Generator generator,

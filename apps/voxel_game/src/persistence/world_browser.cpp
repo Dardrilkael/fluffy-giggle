@@ -43,6 +43,11 @@ WorldBrowser::WorldBrowser(ws::settings::FileSystem& files,
   if (!config_.make_id) config_.make_id = make_world_id;
 }
 
+WorldBrowser::WorldBrowser(ws::settings::FileSystem& files,
+                           std::string save_root,
+                           ws::platform::MessageBoxes& message_boxes)
+    : WorldBrowser(files, std::move(save_root), message_boxes, Config{}) {}
+
 WorldBrowser::~WorldBrowser() { jobs_.wait_all(); }
 
 ws::core::Status WorldBrowser::reload() { return submit({}); }
