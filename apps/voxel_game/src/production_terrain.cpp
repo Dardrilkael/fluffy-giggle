@@ -662,7 +662,6 @@ void ores_pass(GenerationContext& context,
       anchor->water_y > anchor->surface_y ||
       y < rule.minimum_surface_y || y > rule.maximum_surface_y ||
       y + rule.vertical_radius >= kWorldHeight ||
-      anchor->water_y > anchor->surface_y ||
       !rule.supports(anchor->biome) || !rule.supports(anchor->surface)) {
     return false;
   }

@@ -78,8 +78,16 @@ TEST_CASE("jittered neighboring islands cannot overlap and retain an ocean gap")
 
 TEST_CASE("island intersection handles negative coordinates without allocation") {
   const voxel::IslandLayout layout{77};
-  const auto negative = layout.cell(-3, -2);
+  std::optional<voxel::IslandDescriptor> negative;
+  for (std::int64_t z = -16; z < 0 && !negative; ++z) {
+    for (std::int64_t x = -16; x < 0; ++x) {
+      negative = layout.cell(x, z);
+      if (negative) break;
+    }
+  }
   REQUIRE(negative.has_value());
+  CHECK(negative->cell_x < 0);
+  CHECK(negative->cell_z < 0);
   const auto found = layout.intersecting(
       negative->origin_x + 100, negative->origin_z + 100,
       negative->origin_x + 200, negative->origin_z + 200);
