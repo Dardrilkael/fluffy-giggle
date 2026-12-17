@@ -881,6 +881,68 @@ TEST_CASE("archipelago chunks use v3 identity and empty cells are cheap ocean") 
   CHECK(spawn_neighborhood.required == 9u);
   CHECK(spawn_neighborhood.resident == 0u);
 
+  // Exercise the recommended two-island case end to end. For this fixed seed,
+  // cells (0,0) and (1,0) are both populated. Their guaranteed gap must remain
+  // analytic ocean, while the second island gets an independent cold sampler
+  // and hydrology graph when its first real chunk is requested.
+  const auto second_island = layout.cell(1, 0);
+  REQUIRE(second_island.has_value());
+  const std::int64_t first_east =
+      starting_island->origin_x + voxel::IslandLayout::kIslandSize;
+  const std::int64_t second_west = second_island->origin_x;
+  REQUIRE(second_west > first_east);
+  CHECK(second_west - first_east >= 2048);
+
+  const int ocean_x = static_cast<int>((first_east + second_west) / 2);
+  const int ocean_z = static_cast<int>(
+      starting_island->origin_z + voxel::IslandLayout::kIslandSize / 2);
+  const auto ocean_gap_address = ws::world::block_of(
+      ocean_x, 0, ocean_z, voxel::kChunkSizeX, voxel::kChunkSizeZ);
+  const auto gap_chunk = generator.generate(ocean_gap_address.chunk);
+  REQUIRE(gap_chunk.has_value());
+  const int gap_local_x =
+      ocean_x - ocean_gap_address.chunk.x * voxel::kChunkSizeX;
+  const int gap_local_z =
+      ocean_z - ocean_gap_address.chunk.z * voxel::kChunkSizeZ;
+  CHECK(cell(*gap_chunk, gap_local_x, 4, gap_local_z) == Block::sand);
+  CHECK(cell(*gap_chunk, gap_local_x, 5, gap_local_z) == Block::water);
+  CHECK(cell(*gap_chunk, gap_local_x, 12, gap_local_z) == Block::water);
+  CHECK(cell(*gap_chunk, gap_local_x, 13, gap_local_z) == Block::air);
+
+  const int second_spawn_x = static_cast<int>(
+      second_island->origin_x + voxel::IslandLayout::kIslandSize / 2);
+  const int second_spawn_z = static_cast<int>(
+      second_island->origin_z + voxel::IslandLayout::kIslandSize / 2);
+  const auto second_address = ws::world::block_of(
+      second_spawn_x, 0, second_spawn_z,
+      voxel::kChunkSizeX, voxel::kChunkSizeZ);
+  REQUIRE(generator.contains(second_address.chunk));
+  const auto second_cold_start = std::chrono::steady_clock::now();
+  const auto second_chunk = generator.generate(second_address.chunk);
+  const double second_cold_ms =
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - second_cold_start).count();
+  MESSAGE("second populated island cold chunk + hydrology initialization: ",
+          second_cold_ms, " ms");
+  REQUIRE(second_chunk.has_value());
+  CHECK(second_chunk->generator_version ==
+        voxel::terrain_world_profile::kArchipelagoGeneratorVersion);
+  const int second_local_x =
+      second_spawn_x - second_address.chunk.x * voxel::kChunkSizeX;
+  const int second_local_z =
+      second_spawn_z - second_address.chunk.z * voxel::kChunkSizeZ;
+  int second_ground_y = -1;
+  for (int y = voxel::kWorldHeight - 1; y >= 0; --y) {
+    const Block block = cell(*second_chunk, second_local_x, y, second_local_z);
+    if (block != Block::air && block != Block::water) {
+      second_ground_y = y;
+      break;
+    }
+  }
+  REQUIRE(second_ground_y >= 32);
+  CHECK(cell(*second_chunk, second_local_x, second_ground_y + 1,
+             second_local_z) == Block::air);
+
   // Exercise the generated coast, not only the pure lattice math. At 64 blocks
   // from the western edge this is inside the guaranteed 128-block ocean rim.
   const int rim_x = static_cast<int>(starting_island->origin_x + 64);
@@ -905,5 +967,8 @@ TEST_CASE("archipelago chunks use v3 identity and empty cells are cheap ocean") 
   const auto repeated_rim = generator.generate(rim_address.chunk);
   REQUIRE(repeated_rim.has_value());
   check_same_content(*rim_chunk, *repeated_rim);
+  const auto repeated_second = generator.generate(second_address.chunk);
+  REQUIRE(repeated_second.has_value());
+  check_same_content(*second_chunk, *repeated_second);
 }
 
