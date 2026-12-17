@@ -115,7 +115,7 @@ endif()
 # access. Streaming integration drives signed coordinates and the finite edge.
 ws_add_test(voxel_production_terrain
   SOURCES src/world.cpp src/production_terrain.cpp src/island_world.cpp
-          src/chunk_streamer.cpp
+          src/production_spawn.cpp src/chunk_streamer.cpp
           tests/test_production_terrain.cpp
   LINK ws::ui
   DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::rgba_terrain_core)

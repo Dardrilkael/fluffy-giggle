@@ -22,6 +22,7 @@
 
 #include "chunk_streamer.hpp"
 #include "production_terrain.hpp"
+#include "production_spawn.hpp"
 #include "terrain_mapping.hpp"
 
 namespace {
@@ -863,6 +864,22 @@ TEST_CASE("archipelago chunks use v3 identity and empty cells are cheap ocean") 
   REQUIRE(ground_y >= 32);  // the central landing shelf is at least 32 blocks high
   CHECK(cell(start_chunk, local_x, ground_y, local_z) != Block::water);
   CHECK(cell(start_chunk, local_x, ground_y + 1, local_z) == Block::air);
+
+  // Run the same safe-spawn search used by the loader against the archipelago
+  // generator. The center shelf is already hydrology-warm from the concurrent
+  // cold-start above, so this checks the full spawn/feature path without paying
+  // for another island graph.
+  const auto safe_spawn = voxel::find_production_spawn(
+      generator, spawn_x, spawn_z);
+  REQUIRE(safe_spawn.has_value());
+  CHECK(std::abs(safe_spawn->x - spawn_x) <= 64);
+  CHECK(std::abs(safe_spawn->z - spawn_z) <= 64);
+  CHECK(safe_spawn->ground_y >= 33);
+  const World empty_world;
+  const auto spawn_neighborhood =
+      voxel::production_spawn_neighborhood(empty_world, *safe_spawn);
+  CHECK(spawn_neighborhood.required == 9u);
+  CHECK(spawn_neighborhood.resident == 0u);
 
   // Exercise the generated coast, not only the pure lattice math. At 64 blocks
   // from the western edge this is inside the guaranteed 128-block ocean rim.
