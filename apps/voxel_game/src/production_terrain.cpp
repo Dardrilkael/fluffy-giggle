@@ -145,6 +145,9 @@ struct GenerationContext {
 
 }
 
+[[nodiscard]] std::uint16_t encode_height(
+    double height, const ws::rgba_terrain_core::TerrainSettings& settings);
+
 // A deterministic spawn shelf guarantees dry, solid terrain at the starting
 // island's center even when the island's natural sampler classifies that area
 // as ocean (ocean samples intentionally bypass WorldRegion influences).
@@ -988,9 +991,9 @@ ProductionTerrainGenerator::ProductionTerrainGenerator(
     ws::rgba_terrain_core::ChannelLayout layout,
     std::uint32_t generator_version)
     : sampler_(std::move(sampler)),
+      generator_version_(generator_version),
       settings_(std::move(settings)),
-      layout_(std::move(layout)),
-      generator_version_(generator_version) {
+      layout_(std::move(layout)) {
   if (generator_version_ != terrain_world_profile::kLegacyGeneratorVersion &&
       generator_version_ != terrain_world_profile::kArchipelagoGeneratorVersion) {
     throw std::invalid_argument("unsupported production terrain generator version");
