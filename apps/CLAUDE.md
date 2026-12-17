@@ -335,9 +335,19 @@ production plan; signed game X/Z is `[-2048,2047]`. One validated sampled-column
 cache feeds six pure ordered passes: sampled terrain/climate, biome surface,
 caves, ores, decorations/structures, then fluid fill. Ore and decoration rules
 are compiled data tables; region-seeded features write only their result
-chunk's cells, so shared structures are independent of job order. Chunks and
-preview metadata carry generator version 2 and content version 1; persistence
-migration policy remains Phase 3. T2.7 pins exact output across 20 seeded
+chunk's cells, so shared structures are independent of job order. Legacy chunks and RGBA preview metadata carry generator version 2 and content
+version 1. New archipelago chunks use generator version 3; the preview sidecar
+remains version 2 because it describes the legacy finite map export. The v3
+IslandLayout is a pure integer hash over (world seed, cell x/z): origin cell
+is guaranteed, other cells are selected at 62%, island size is 4096², pitch
+8192, jitter ±1024, and the minimum axis-aligned ocean gap is 2048. Each island
+gets an independent WorldPlan/hydrology grid with a 128-block ocean rim and
+384-block coastal ramp. Only two island samplers are retained in the LRU; open
+ocean chunks are filled analytically without hydrology. The worker-prepared
+ProductionTerrainGenerator is retained from safe-spawn selection into the
+streamer, so the island cache and first hydrology grid are reused instead of
+being rebuilt at gameplay entry. The v2 generator must remain available for
+existing saves and the finite production-walk benchmark. T2.7 pins exact output across 20 seeded
 request orders at each of 1, 2, 4 and default workers, cold/pre-warmed and
 copied samplers, cancellation/retry and World eviction/reload. T2.5 selects
 128-high columns with two independently meshed 16x64x16 sections: generation/eviction stay

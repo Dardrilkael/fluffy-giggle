@@ -40,8 +40,8 @@ struct SpawnNeighborhood {
   }
 };
 
-// The 3x3 columns around the player's center, clipped at the finite plan edge.
-// Cells outside the plan need no request: the collision boundary is solid.
+// The 3x3 columns around the player's center. Legacy finite worlds clip at their
+// saved plan edge; archipelago worlds require all nine streamed chunks.
 [[nodiscard]] SpawnNeighborhood production_spawn_neighborhood(
     const World& world, const ProductionSpawn& spawn) noexcept;
 

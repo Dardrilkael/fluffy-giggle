@@ -100,6 +100,10 @@ ChunkSaveService::ChunkSaveService(ws::settings::FileSystem& files,
   }
 }
 
+ChunkSaveService::ChunkSaveService(ws::settings::FileSystem& files,
+                                   WorldIdentity identity)
+    : ChunkSaveService(files, identity, Config{}) {}
+
 ChunkSaveService::~ChunkSaveService() {
   cancel();
   jobs_.wait_all();

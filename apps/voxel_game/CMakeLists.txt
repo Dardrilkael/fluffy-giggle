@@ -7,6 +7,7 @@ find_package(Threads REQUIRED)
 ws_add_app(voxel_game DEPENDS ws::ui ws::physics ws::audio ws::gameplay ws::world ws::jobs ws::settings ws::platform ws::rgba_terrain_core ws::image)
 target_sources(voxel_game PRIVATE
   src/terrain_import.cpp src/terrain_world_io.cpp src/production_terrain.cpp
+  src/island_world.cpp
   src/production_spawn.cpp src/gameplay_session.cpp src/screens.cpp
   src/menus.cpp src/hud.cpp src/world_loader.cpp src/audio_bridge.cpp
   src/persistence/chunk_codec.cpp src/persistence/region_store.cpp
@@ -17,6 +18,17 @@ target_link_libraries(voxel_game PRIVATE Threads::Threads)
 target_include_directories(voxel_game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 
+
+
+# Generator-v3's pure island lattice: hash stability, negative-coordinate
+# division, minimum ocean gaps and bounded lookup are tested without a renderer.
+ws_add_test(voxel_island_world
+  SOURCES src/island_world.cpp tests/test_island_world.cpp
+  LINK ws::core)
+if(TARGET test_voxel_island_world)
+  target_include_directories(test_voxel_island_world PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+endif()
 
 # The headless session suite (T1.3): the gameplay session driven by
 # scripted intents - walk, jump, mine, place, craft - with no window or
@@ -102,7 +114,8 @@ endif()
 # T2.4: production sampler regions become owned chunks without World or PNG
 # access. Streaming integration drives signed coordinates and the finite edge.
 ws_add_test(voxel_production_terrain
-  SOURCES src/world.cpp src/production_terrain.cpp src/chunk_streamer.cpp
+  SOURCES src/world.cpp src/production_terrain.cpp src/island_world.cpp
+          src/production_spawn.cpp src/chunk_streamer.cpp
           tests/test_production_terrain.cpp
   LINK ws::ui
   DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::rgba_terrain_core)
@@ -115,7 +128,8 @@ endif()
 
 # T2.8: safe sampler-only spawn and collision/entry boundaries.
 ws_add_test(voxel_production_spawn
-  SOURCES src/world.cpp src/production_terrain.cpp src/production_spawn.cpp
+  SOURCES src/world.cpp src/production_terrain.cpp src/island_world.cpp
+          src/production_spawn.cpp
           tests/test_production_spawn.cpp
   LINK ws::ui
   DEPENDS ws::physics ws::gameplay ws::world ws::jobs ws::rgba_terrain_core)
@@ -273,7 +287,7 @@ if(NOT ANDROID)
   target_link_libraries(voxel_chunk_layout_bench PRIVATE Threads::Threads)
 
   ws_add_app(voxel_production_terrain_bench
-    SOURCES src/world.cpp src/production_terrain.cpp
+    SOURCES src/world.cpp src/production_terrain.cpp src/island_world.cpp
             benchmarks/production_terrain_bench.cpp
     DEPENDS ws::ui ws::physics ws::gameplay ws::world ws::jobs
             ws::rgba_terrain_core)

@@ -249,7 +249,7 @@ TEST_CASE("terrain metadata records staged generator and content identity") {
   CHECK(parsed.has_world_identity);
   CHECK(parsed.world_seed == seed);
   CHECK(parsed.generator_version ==
-        voxel::terrain_world_profile::kGeneratorVersion);
+        voxel::terrain_world_profile::kTerrainMapGeneratorVersion);
   CHECK(parsed.settings.volume_height ==
         voxel::terrain_world_profile::kVolumeHeight);
 }

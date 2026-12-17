@@ -59,7 +59,11 @@ void WorldLoader::start_generation() {
     generation_job_ = std::async(std::launch::async, [files, seed]() {
       auto sampler = make_production_sampler(seed);
       terrain_world_io::generate_png_map(files, *sampler);
-      return Preparation{std::move(sampler), {}};
+      auto generator = std::make_shared<ProductionTerrainGenerator>(
+          sampler, terrain_world_profile::settings(),
+          terrain_world_profile::layout(),
+          terrain_world_profile::kLegacyGeneratorVersion);
+      return Preparation{std::move(generator), {}};
     });
   } catch (const std::exception& exception) {
     generation_in_progress_ = false;
@@ -68,34 +72,63 @@ void WorldLoader::start_generation() {
   }
 }
 
-void WorldLoader::start_play(int spawn_origin_x, int spawn_origin_z) {
+void WorldLoader::start_play(int spawn_origin_x, int spawn_origin_z,
+                             std::uint32_t generator_version) {
   if (generation_in_progress_) return;
   const std::uint32_t seed = world_seed_;
-  generation_status_ = "Preparing production terrain (one-time hydrology pre-warm)...";
+  if (generator_version != terrain_world_profile::kLegacyGeneratorVersion &&
+      generator_version != terrain_world_profile::kArchipelagoGeneratorVersion) {
+    generation_status_ = "Cannot open world: unsupported terrain generator version.";
+    return;
+  }
+  generation_status_ = generator_version ==
+                               terrain_world_profile::kArchipelagoGeneratorVersion
+      ? "Preparing deterministic archipelago..."
+      : "Preparing legacy finite terrain (one-time hydrology pre-warm)...";
   generation_in_progress_ = true;
   play_requested_ = true;
   try {
     generation_job_ = std::async(std::launch::async,
-                                 [seed, spawn_origin_x, spawn_origin_z]() {
-      auto sampler = make_production_sampler(seed);
-      ws::rgba_terrain_core::WorldDataMapImages maps;
-      const auto start = std::chrono::steady_clock::now();
-      (void)sampler->generate_rgba_region(
-          terrain_world_profile::kPreviewOriginX,
-          terrain_world_profile::kPreviewOriginZ, 1, 1,
-          terrain_world_profile::settings(), nullptr, nullptr, &maps);
-      ws::core::info("voxel: production hydrology pre-warm {:.2f} ms",
-                     std::chrono::duration<double, std::milli>(
-                         std::chrono::steady_clock::now() - start).count());
-      const ProductionTerrainGenerator generator{sampler};
-      auto spawn = find_production_spawn(generator, spawn_origin_x,
-                                         spawn_origin_z);
+                                 [seed, spawn_origin_x, spawn_origin_z,
+                                  generator_version]() {
+      const bool archipelago = generator_version ==
+          terrain_world_profile::kArchipelagoGeneratorVersion;
+      auto sampler = archipelago
+          ? make_archipelago_seed_sampler(seed)
+          : make_production_sampler(seed);
+      int spawn_x = spawn_origin_x;
+      int spawn_z = spawn_origin_z;
+      if (archipelago) {
+        const IslandLayout layout{seed};
+        const auto start_island = layout.cell(0, 0);
+        if (!start_island) {
+          throw std::runtime_error("starting island is missing from the deterministic layout");
+        }
+        spawn_x = static_cast<int>(start_island->origin_x +
+                                   IslandLayout::kIslandSize / 2);
+        spawn_z = static_cast<int>(start_island->origin_z +
+                                   IslandLayout::kIslandSize / 2);
+      } else {
+        ws::rgba_terrain_core::WorldDataMapImages maps;
+        const auto start = std::chrono::steady_clock::now();
+        (void)sampler->generate_rgba_region(
+            terrain_world_profile::kPreviewOriginX,
+            terrain_world_profile::kPreviewOriginZ, 1, 1,
+            terrain_world_profile::settings(), nullptr, nullptr, &maps);
+        ws::core::info("voxel: legacy production hydrology pre-warm {:.2f} ms",
+                       std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - start).count());
+      }
+      auto generator = std::make_shared<ProductionTerrainGenerator>(
+          sampler, terrain_world_profile::settings(),
+          terrain_world_profile::layout(), generator_version);
+      auto spawn = find_production_spawn(*generator, spawn_x, spawn_z);
       if (!spawn) {
         throw std::runtime_error(spawn.error().message);
       }
       ws::core::info("voxel: production spawn selected at {}, {}, {}",
                      spawn->x, spawn->ground_y, spawn->z);
-      return Preparation{std::move(sampler), *spawn};
+      return Preparation{std::move(generator), *spawn};
     });
   } catch (const std::exception& exception) {
     generation_in_progress_ = false;
@@ -117,8 +150,13 @@ WorldLoader::State WorldLoader::poll() {
   generation_in_progress_ = false;
   try {
     auto prepared = generation_job_.get();
-    production_sampler_ = std::move(prepared.sampler);
+    production_generator_ = std::move(prepared.generator);
+    if (!production_generator_) {
+      throw std::runtime_error("world preparation returned no production generator");
+    }
+    production_sampler_ = production_generator_->sampler();
     production_spawn_ = prepared.spawn;
+    production_generator_version_ = production_generator_->generator_version();
     if (play_requested_) {
       play_requested_ = false;
       generation_status_ = "Production terrain ready. Streaming spawn area...";

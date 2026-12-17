@@ -5,7 +5,11 @@
 #include <cassert>
 #include <cmath>
 #include <exception>
+#include <list>
+#include <limits>
+#include <mutex>
 #include <string>
+#include <stdexcept>
 #include <utility>
 
 #include <ws/jobs/errors.hpp>
@@ -14,6 +18,61 @@
 #include "terrain_mapping.hpp"
 
 namespace voxel {
+namespace {
+
+class IslandSamplerCache {
+ public:
+  [[nodiscard]] std::shared_ptr<const ws::rgba_terrain_core::WorldSampler>
+  acquire(const IslandDescriptor& island) {
+    std::lock_guard lock(mutex_);
+    const auto found = std::find_if(
+        entries_.begin(), entries_.end(), [&](const Entry& entry) {
+          return entry.cell_x == island.cell_x &&
+                 entry.cell_z == island.cell_z &&
+                 entry.seed == island.seed;
+        });
+    if (found != entries_.end()) {
+      entries_.splice(entries_.begin(), entries_, found);
+      return entries_.front().sampler;
+    }
+
+    auto plan = terrain_world_profile::make_world_plan(
+        IslandLayout::kIslandSize, IslandLayout::kIslandSize, island.seed);
+    // make_world_plan validates the settings and WorldSampler validates its
+    // owned copy. Avoid a third validation on every cold island miss.
+    // The app adds its guaranteed landing shelf to sampled maps after
+    // generation. Keep WorldSampler's climate/hydrology plan unmodified.
+    auto sampler =
+        std::make_shared<const ws::rgba_terrain_core::WorldSampler>(
+            std::move(plan));
+    entries_.push_front(
+        Entry{island.cell_x, island.cell_z, island.seed, sampler});
+    // WorldSampler owns immutable, potentially sizeable hydrology grids.
+    // Keep only the two most recently requested islands resident in the cache.
+    while (entries_.size() > 2u) entries_.pop_back();
+    return sampler;
+  }
+
+ private:
+  struct Entry {
+    std::int64_t cell_x = 0;
+    std::int64_t cell_z = 0;
+    std::uint64_t seed = 0;
+    std::shared_ptr<const ws::rgba_terrain_core::WorldSampler> sampler;
+  };
+
+  std::mutex mutex_;
+  std::list<Entry> entries_;
+};
+
+}  // namespace
+
+struct ProductionIslandWorldState {
+  explicit ProductionIslandWorldState(std::uint64_t seed) : layout(seed) {}
+  IslandLayout layout;
+  IslandSamplerCache cache;
+};
+
 namespace {
 
 enum class ProductionTerrainError : std::int32_t {
@@ -83,13 +142,88 @@ struct GenerationContext {
                                 ProductionPass pass) noexcept {
   return static_cast<std::uint8_t>(pass) <=
          static_cast<std::uint8_t>(final_pass);
+
 }
+
+[[nodiscard]] std::uint16_t encode_height(
+    double height, const ws::rgba_terrain_core::TerrainSettings& settings);
+
+// A deterministic spawn shelf guarantees dry, solid terrain at the starting
+// island's center even when the island's natural sampler classifies that area
+// as ocean (ocean samples intentionally bypass WorldRegion influences).
+void apply_landing_shelf(
+    ws::rgba_terrain_core::WorldDataMapImages& maps,
+    std::int64_t local_origin_x, std::int64_t local_origin_z,
+    const ws::rgba_terrain_core::TerrainSettings& settings) {
+  constexpr double kCoreRadius = 128.0;
+  constexpr double kOuterRadius = 512.0;
+  constexpr double kCoreHeight = 32.0;
+  constexpr double kRadiusSquared = kOuterRadius * kOuterRadius;
+  const double span = static_cast<double>(settings.max_height) -
+                      static_cast<double>(settings.min_height);
+  const double sea_level = static_cast<double>(settings.sea_level);
+
+  for (std::size_t z = 0; z < maps.elevation.height; ++z) {
+    for (std::size_t x = 0; x < maps.elevation.width; ++x) {
+      const std::int64_t local_x =
+          local_origin_x + static_cast<std::int64_t>(x);
+      const std::int64_t local_z =
+          local_origin_z + static_cast<std::int64_t>(z);
+      const double dx = static_cast<double>(
+          local_x - IslandLayout::kIslandSize / 2);
+      const double dz = static_cast<double>(
+          local_z - IslandLayout::kIslandSize / 2);
+      const double radius_squared = dx * dx + dz * dz;
+      if (radius_squared > kRadiusSquared) continue;
+
+      const double radius = std::sqrt(radius_squared);
+      const double t = std::clamp(
+          (radius - kCoreRadius) / (kOuterRadius - kCoreRadius), 0.0, 1.0);
+      const double smooth = t * t * (3.0 - 2.0 * t);
+      const double shelf_height = kCoreHeight - (kCoreHeight - sea_level) * smooth;
+      const std::size_t index = z * maps.elevation.width + x;
+      const double old_height = static_cast<double>(settings.min_height) +
+          static_cast<double>(maps.elevation.pixels[index]) / 65535.0 * span;
+      // The shelf is a minimum-height guarantee, not a blanket biome or
+      // hydrology override. Preserve naturally higher columns byte-for-byte.
+      if (old_height >= shelf_height) continue;
+
+      const std::uint16_t encoded = encode_height(shelf_height, settings);
+      maps.elevation.pixels[index] = encoded;
+      maps.lake_bed_elevation.pixels[index] = encoded;
+      maps.ocean_mask.pixels[index] = 0u;
+      maps.lake_mask.pixels[index] = 0u;
+      maps.lake_depth.pixels[index] = 0u;
+      maps.flow_accumulation.pixels[index] = 0u;
+      maps.river_strength.pixels[index] = 0u;
+      maps.river_influence.pixels[index] = 0u;
+      maps.stream_order.pixels[index] = 0u;
+      maps.river_class.pixels[index] = 0u;
+      maps.watershed_id.pixels[index] = 0u;
+      maps.drainage_direction.pixels[index] = 255u;
+      maps.feature_flags.pixels[index] = 0u;
+      maps.biome_id.pixels[index] = 12u;
+      maps.ecosystem_id.pixels[index] = 3u;
+      maps.material_id.pixels[index] = 4u;
+      maps.mountain_strength.pixels[index] = 0u;
+    }
+  }
+}
+
+[[nodiscard]] ws::core::Result<SampledField> sample_archipelago_field(
+    ProductionIslandWorldState& world,
+    const ws::rgba_terrain_core::TerrainSettings& settings,
+    ws::world::ChunkCoord address, const ws::jobs::CancelToken& cancel);
 
 [[nodiscard]] ws::core::Result<SampledField> sample_field(
     const ws::rgba_terrain_core::WorldSampler& sampler,
     const ws::rgba_terrain_core::TerrainSettings& settings,
     const ws::rgba_terrain_core::ChannelLayout& layout,
-    ws::world::ChunkCoord address, const ws::jobs::CancelToken& cancel) {
+    ws::world::ChunkCoord address, const ws::jobs::CancelToken& cancel,
+    ProductionIslandWorldState* island_world = nullptr) {
+  if (island_world != nullptr) {
+    return sample_archipelago_field(*island_world, settings, address, cancel);
+  }
   (void)layout;  // typed WorldDataMapImages use the sampler's fixed v2 layout
   using production_content::kFeatureHalo;
   constexpr std::int64_t plan_end_x =
@@ -191,6 +325,233 @@ struct GenerationContext {
                              "production column has no supporting terrain");
       }
       result.columns[x + z * volume.width] = column;
+    }
+  }
+  return ws::core::Result<SampledField>{std::move(result)};
+}
+
+
+[[nodiscard]] ws::core::Result<SampledColumn> collapse_column(
+    const ws::rgba_terrain_core::VoxelVolume& volume,
+    std::size_t x, std::size_t z) {
+  const auto& first = volume.at(x, 0, z);
+  SampledColumn column;
+  if (!terrain_mapping::map_biome(first.biome_id, column.biome)) {
+    return terrain_error(
+        ProductionTerrainError::unsupported_biome,
+        "unsupported biome ID " + std::to_string(first.biome_id));
+  }
+  column.feature_flags = first.feature_flags;
+  for (std::size_t y = 0; y < volume.height; ++y) {
+    const auto& voxel = volume.at(x, y, z);
+    if (voxel.biome_id != first.biome_id ||
+        voxel.feature_flags != first.feature_flags) {
+      return terrain_error(
+          ProductionTerrainError::inconsistent_column,
+          "column biome/feature metadata is inconsistent");
+    }
+    if (!terrain_mapping::supported_density(voxel)) {
+      return terrain_error(
+          ProductionTerrainError::unsupported_density,
+          "game blocks require full or empty density");
+    }
+    Block block = Block::air;
+    if (!terrain_mapping::map_voxel(voxel, block)) {
+      return terrain_error(
+          voxel.kind == ws::rgba_terrain_core::VoxelKind::Solid
+              ? ProductionTerrainError::unsupported_material
+              : ProductionTerrainError::invalid_volume,
+          voxel.kind == ws::rgba_terrain_core::VoxelKind::Solid
+              ? "unsupported solid material ID " +
+                    std::to_string(voxel.material_id)
+              : "unsupported voxel kind");
+    }
+    if (voxel.kind == ws::rgba_terrain_core::VoxelKind::Solid) {
+      column.surface_y = static_cast<int>(y);
+      column.surface = block;
+    } else if (voxel.kind == ws::rgba_terrain_core::VoxelKind::Water) {
+      column.water_y = static_cast<int>(y);
+    }
+  }
+  if (column.surface_y < 0) {
+    return terrain_error(ProductionTerrainError::invalid_volume,
+                         "production column has no supporting terrain");
+  }
+  return ws::core::Result<SampledColumn>{column};
+}
+
+[[nodiscard]] std::uint16_t encode_height(
+    double height, const ws::rgba_terrain_core::TerrainSettings& settings) {
+  const double span = static_cast<double>(settings.max_height) -
+                      static_cast<double>(settings.min_height);
+  const double normalized = std::clamp(
+      (height - static_cast<double>(settings.min_height)) / span, 0.0, 1.0);
+  return static_cast<std::uint16_t>(
+      std::floor(normalized * 65535.0 + 0.5));
+}
+
+// Each isolated plan gets an authored coast: a guaranteed ocean rim and a
+// 384-block height-limited ramp. This removes abrupt cut edges without
+// modifying the authoritative inland erosion or drainage solution.
+void apply_island_coast(
+    ws::rgba_terrain_core::WorldDataMapImages& maps,
+    std::int64_t local_origin_x, std::int64_t local_origin_z,
+    const ws::rgba_terrain_core::TerrainSettings& settings) {
+  const double sea_level = static_cast<double>(settings.sea_level);
+  constexpr double kOceanFloor = 4.0;
+  constexpr std::int64_t kCoastEnd =
+      IslandLayout::kForcedOceanRim + IslandLayout::kCoastalRamp;
+  for (std::size_t z = 0; z < maps.elevation.height; ++z) {
+    for (std::size_t x = 0; x < maps.elevation.width; ++x) {
+      const std::int64_t local_x =
+          local_origin_x + static_cast<std::int64_t>(x);
+      const std::int64_t local_z =
+          local_origin_z + static_cast<std::int64_t>(z);
+      const std::int64_t edge_distance = std::min({
+          local_x, local_z,
+          IslandLayout::kIslandSize - 1 - local_x,
+          IslandLayout::kIslandSize - 1 - local_z});
+      if (edge_distance >= kCoastEnd) continue;
+
+      const std::size_t index = z * maps.elevation.width + x;
+      const double old_normalized =
+          static_cast<double>(maps.elevation.pixels[index]) / 65535.0;
+      const double span = static_cast<double>(settings.max_height) -
+                          static_cast<double>(settings.min_height);
+      const double old_height =
+          static_cast<double>(settings.min_height) + old_normalized * span;
+      const double ramp = std::clamp(
+          static_cast<double>(edge_distance -
+                              IslandLayout::kForcedOceanRim) /
+              static_cast<double>(IslandLayout::kCoastalRamp),
+          0.0, 1.0);
+      double height = edge_distance <= IslandLayout::kForcedOceanRim
+          ? kOceanFloor
+          : std::min(old_height,
+                     kOceanFloor +
+                         (static_cast<double>(settings.max_height) -
+                          kOceanFloor) * ramp);
+      bool ocean = maps.ocean_mask.pixels[index] != 0u ||
+                   edge_distance <= IslandLayout::kForcedOceanRim ||
+                   height <= sea_level;
+      if (ocean) height = std::min(height, sea_level - 1.0);
+
+      const std::uint16_t encoded = encode_height(height, settings);
+      maps.elevation.pixels[index] = encoded;
+      maps.lake_bed_elevation.pixels[index] = encoded;
+      maps.ocean_mask.pixels[index] = ocean ? 255u : 0u;
+      // Beaches use one stable sandy surface and do not carry inland forest,
+      // mountain, river or lake metadata into the forced coastal transition.
+      maps.biome_id.pixels[index] = 0u;
+      maps.ecosystem_id.pixels[index] = 0u;
+      maps.material_id.pixels[index] = 4u;
+      maps.feature_flags.pixels[index] = 0u;
+      maps.mountain_strength.pixels[index] = 0u;
+      maps.lake_mask.pixels[index] = 0u;
+      maps.lake_depth.pixels[index] = 0u;
+      maps.flow_accumulation.pixels[index] = 0u;
+      maps.river_strength.pixels[index] = 0u;
+      maps.river_influence.pixels[index] = 0u;
+      maps.stream_order.pixels[index] = 0u;
+      maps.river_class.pixels[index] = 0u;
+      maps.watershed_id.pixels[index] = 0u;
+      maps.drainage_direction.pixels[index] = 255u;
+    }
+  }
+}
+
+[[nodiscard]] ws::core::Result<SampledField> sample_archipelago_field(
+    ProductionIslandWorldState& world,
+    const ws::rgba_terrain_core::TerrainSettings& settings,
+    ws::world::ChunkCoord address, const ws::jobs::CancelToken& cancel) {
+  using production_content::kFeatureHalo;
+  const std::int64_t chunk_x =
+      static_cast<std::int64_t>(address.x) * kChunkSizeX;
+  const std::int64_t chunk_z =
+      static_cast<std::int64_t>(address.z) * kChunkSizeZ;
+  const std::int64_t first_x = chunk_x - kFeatureHalo;
+  const std::int64_t first_z = chunk_z - kFeatureHalo;
+  const std::int64_t last_x = chunk_x + kChunkSizeX + kFeatureHalo;
+  const std::int64_t last_z = chunk_z + kChunkSizeZ + kFeatureHalo;
+
+  SampledField result;
+  result.origin_x = static_cast<int>(first_x);
+  result.origin_z = static_cast<int>(first_z);
+  result.width = static_cast<int>(last_x - first_x);
+  result.depth = static_cast<int>(last_z - first_z);
+  const SampledColumn ocean{
+      4, static_cast<int>(settings.sea_level), Block::sand,
+      Biome::plains, 0u};
+  result.columns.assign(
+      static_cast<std::size_t>(result.width) *
+          static_cast<std::size_t>(result.depth),
+      ocean);
+
+  const auto islands = world.layout.intersecting(
+      first_x, first_z, last_x, last_z);
+  if (islands.overflow) {
+    return terrain_error(ProductionTerrainError::sampling_failed,
+                         "chunk halo exceeds the bounded island-intersection query");
+  }
+  if (islands.empty()) {
+    // Open ocean is analytic: no WorldSampler, hydrology grid, or allocation
+    // proportional to world size is needed for an empty lattice cell.
+    return ws::core::Result<SampledField>{std::move(result)};
+  }
+  if (islands.size() != 1u) {
+    return terrain_error(
+        ProductionTerrainError::sampling_failed,
+        "one chunk halo intersected more than one archipelago island");
+  }
+  if (cancel.cancelled()) return ws::jobs::fail(ws::jobs::JobError::cancelled);
+
+  const IslandDescriptor& island = islands.front();
+  const std::int64_t sample_x = std::max(first_x, island.origin_x);
+  const std::int64_t sample_z = std::max(first_z, island.origin_z);
+  const std::int64_t sample_end_x = std::min(
+      last_x, island.origin_x + IslandLayout::kIslandSize);
+  const std::int64_t sample_end_z = std::min(
+      last_z, island.origin_z + IslandLayout::kIslandSize);
+  const std::size_t sample_width =
+      static_cast<std::size_t>(sample_end_x - sample_x);
+  const std::size_t sample_depth =
+      static_cast<std::size_t>(sample_end_z - sample_z);
+
+  const auto sampler = world.cache.acquire(island);
+  ws::rgba_terrain_core::WorldDataMapImages maps;
+  (void)sampler->generate_rgba_region(
+      sample_x - island.origin_x, sample_z - island.origin_z,
+      sample_width, sample_depth, settings, nullptr, nullptr, &maps);
+  if (cancel.cancelled()) return ws::jobs::fail(ws::jobs::JobError::cancelled);
+
+  apply_landing_shelf(maps, sample_x - island.origin_x,
+                       sample_z - island.origin_z, settings);
+  apply_island_coast(maps, sample_x - island.origin_x,
+                     sample_z - island.origin_z, settings);
+  const auto volume = ws::rgba_terrain_core::generate_voxel_volume(
+      maps, settings);
+  if (volume.width != sample_width || volume.depth != sample_depth ||
+      volume.height != static_cast<std::size_t>(kWorldHeight)) {
+    return terrain_error(ProductionTerrainError::invalid_volume,
+                         "island sampler produced unexpected dimensions");
+  }
+  // generate_voxel_volume validates the owned volume before returning it;
+  // avoid a second full voxel scan before collapsing it to sampled columns.
+
+  const std::size_t destination_x =
+      static_cast<std::size_t>(sample_x - first_x);
+  const std::size_t destination_z =
+      static_cast<std::size_t>(sample_z - first_z);
+  for (std::size_t z = 0; z < sample_depth; ++z) {
+    if (cancel.cancelled()) return ws::jobs::fail(ws::jobs::JobError::cancelled);
+    for (std::size_t x = 0; x < sample_width; ++x) {
+      auto column = collapse_column(volume, x, z);
+      if (!column) {
+        return ws::core::unexpected<ws::core::Error>(column.error());
+      }
+      result.columns[(destination_x + x) +
+                     (destination_z + z) *
+                         static_cast<std::size_t>(result.width)] = *column;
     }
   }
   return ws::core::Result<SampledField>{std::move(result)};
@@ -307,9 +668,9 @@ void ores_pass(GenerationContext& context,
     const production_content::DecorationRule& rule, int x, int y, int z) {
   const SampledColumn* anchor = field.at(x, z);
   if (anchor == nullptr || anchor->surface_y != y ||
+      anchor->water_y > anchor->surface_y ||
       y < rule.minimum_surface_y || y > rule.maximum_surface_y ||
       y + rule.vertical_radius >= kWorldHeight ||
-      anchor->water_y > anchor->surface_y ||
       !rule.supports(anchor->biome) || !rule.supports(anchor->surface)) {
     return false;
   }
@@ -566,17 +927,19 @@ void fluid_fill_pass(GenerationContext& context,
     const ws::rgba_terrain_core::WorldSampler& sampler,
     const ws::rgba_terrain_core::TerrainSettings& settings,
     const ws::rgba_terrain_core::ChannelLayout& layout,
-    ws::world::ChunkCoord address, const ws::jobs::CancelToken& cancel) {
+    ws::world::ChunkCoord address, const ws::jobs::CancelToken& cancel,
+    ProductionIslandWorldState* island_world, std::uint32_t generator_version) {
   if (cancel.cancelled()) return ws::jobs::fail(ws::jobs::JobError::cancelled);
-  if (!production_plan_contains(address)) {
+  if (island_world == nullptr && !production_plan_contains(address)) {
     return terrain_error(ProductionTerrainError::outside_plan,
                          "chunk lies outside the finite production plan");
   }
-  auto field = sample_field(sampler, settings, layout, address, cancel);
+  auto field = sample_field(sampler, settings, layout, address, cancel,
+                            island_world);
   if (!field) return ws::core::unexpected<ws::core::Error>(field.error());
 
   GenerationContext context{Chunk(address), std::move(*field)};
-  context.chunk.generator_version = terrain_world_profile::kGeneratorVersion;
+  context.chunk.generator_version = generator_version;
   context.chunk.content_version = terrain_world_profile::kContentVersion;
   context.subsurface_depth = settings.subsurface_depth;
   context.seed = generation_seed(sampler);
@@ -604,13 +967,43 @@ bool production_plan_contains(ws::world::ChunkCoord address) noexcept {
          z + kChunkSizeZ <= terrain_world_profile::kProductionDepth;
 }
 
+
+bool ProductionTerrainGenerator::contains(
+    ws::world::ChunkCoord address) const noexcept {
+  if (island_world_ == nullptr) return production_plan_contains(address);
+  using production_content::kFeatureHalo;
+  const std::int64_t x =
+      static_cast<std::int64_t>(address.x) * kChunkSizeX;
+  const std::int64_t z =
+      static_cast<std::int64_t>(address.z) * kChunkSizeZ;
+  constexpr std::int64_t kMin =
+      static_cast<std::int64_t>(std::numeric_limits<int>::min()) +
+      kFeatureHalo;
+  constexpr std::int64_t kMax =
+      static_cast<std::int64_t>(std::numeric_limits<int>::max()) -
+      kChunkSizeX - kFeatureHalo;
+  return x >= kMin && z >= kMin && x <= kMax && z <= kMax;
+}
+
 ProductionTerrainGenerator::ProductionTerrainGenerator(
     std::shared_ptr<const ws::rgba_terrain_core::WorldSampler> sampler,
     ws::rgba_terrain_core::TerrainSettings settings,
-    ws::rgba_terrain_core::ChannelLayout layout)
+    ws::rgba_terrain_core::ChannelLayout layout,
+    std::uint32_t generator_version)
     : sampler_(std::move(sampler)),
+      generator_version_(generator_version),
       settings_(std::move(settings)),
-      layout_(std::move(layout)) {}
+      layout_(std::move(layout)) {
+  if (generator_version_ != terrain_world_profile::kLegacyGeneratorVersion &&
+      generator_version_ != terrain_world_profile::kArchipelagoGeneratorVersion) {
+    throw std::invalid_argument("unsupported production terrain generator version");
+  }
+  if (generator_version_ == terrain_world_profile::kArchipelagoGeneratorVersion &&
+      sampler_) {
+    island_world_ = std::make_shared<ProductionIslandWorldState>(
+        sampler_->plan().seed);
+  }
+}
 
 ws::core::Result<Chunk> ProductionTerrainGenerator::generate(
     ws::world::ChunkCoord address, const ws::jobs::CancelToken& cancel) const {
@@ -625,8 +1018,13 @@ ws::core::Result<Chunk> ProductionTerrainGenerator::generate_to(
                          "production terrain requires a world sampler");
   }
   try {
+    if (!contains(address)) {
+      return terrain_error(ProductionTerrainError::outside_plan,
+                           "chunk address is outside the supported game-coordinate range");
+    }
     auto prepared = prepare_generation(*sampler_, settings_, layout_, address,
-                                       cancel);
+                                       cancel, island_world_.get(),
+                                       generator_version_);
     if (!prepared) {
       return ws::core::unexpected<ws::core::Error>(prepared.error());
     }
@@ -683,8 +1081,13 @@ ProductionTerrainGenerator::feature_sites(
                          "production terrain requires a world sampler");
   }
   try {
+    if (!contains(address)) {
+      return terrain_error(ProductionTerrainError::outside_plan,
+                           "feature query is outside the supported game-coordinate range");
+    }
     auto prepared = prepare_generation(*sampler_, settings_, layout_, address,
-                                       cancel);
+                                       cancel, island_world_.get(),
+                                       generator_version_);
     if (!prepared) {
       return ws::core::unexpected<ws::core::Error>(prepared.error());
     }
@@ -708,6 +1111,12 @@ std::shared_ptr<const ws::rgba_terrain_core::WorldSampler>
 make_production_sampler(std::uint32_t seed) {
   return std::make_shared<const ws::rgba_terrain_core::WorldSampler>(
       terrain_world_profile::make_production_plan(seed));
+}
+
+std::shared_ptr<const ws::rgba_terrain_core::WorldSampler>
+make_archipelago_seed_sampler(std::uint32_t seed) {
+  return std::make_shared<const ws::rgba_terrain_core::WorldSampler>(
+      terrain_world_profile::make_world_plan(1, 1, seed));
 }
 
 }  // namespace voxel

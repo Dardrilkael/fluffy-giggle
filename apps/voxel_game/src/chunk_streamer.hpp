@@ -53,7 +53,8 @@ class ChunkStreamer {
   };
 
   ChunkStreamer(ws::jobs::JobSystem& jobs, Generator generator,
-                Config config = {}, UnloadCallback on_unload = {});
+                Config config, UnloadCallback on_unload = {});
+  ChunkStreamer(ws::jobs::JobSystem& jobs, Generator generator);
   ~ChunkStreamer();
 
   ChunkStreamer(const ChunkStreamer&) = delete;

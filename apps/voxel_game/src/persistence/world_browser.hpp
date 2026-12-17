@@ -28,7 +28,9 @@ class WorldBrowser {
   };
 
   WorldBrowser(ws::settings::FileSystem& files, std::string save_root,
-               ws::platform::MessageBoxes& message_boxes, Config config = {});
+               ws::platform::MessageBoxes& message_boxes, Config config);
+  WorldBrowser(ws::settings::FileSystem& files, std::string save_root,
+               ws::platform::MessageBoxes& message_boxes);
   ~WorldBrowser();
 
   WorldBrowser(const WorldBrowser&) = delete;

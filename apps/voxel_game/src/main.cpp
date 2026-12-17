@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -220,7 +221,9 @@ class VoxelApp final : public ws::ui::App {
       // Start at the south edge so six metres/second for ten minutes remains
       // inside the finite plan while looking and walking toward negative Z.
       loader_.set_seed(kSeed);
-      loader_.start_play(0, kWalkSpawnOriginZ);
+      loader_.start_play(
+          0, kWalkSpawnOriginZ,
+          voxel::terrain_world_profile::kLegacyGeneratorVersion);
     }
     world_loaded_ =
         state_.current() != voxel::game::GameState::EntryMenu;
@@ -313,7 +316,7 @@ class VoxelApp final : public ws::ui::App {
       if (world_browser_.last_succeeded() && selected != nullptr) {
         active_world_ = *selected;
         loader_.set_seed(active_world_.seed);
-        loader_.start_play();
+        loader_.start_play(0, 0, active_world_.generator_version);
       }
     }
     const auto loader_state = loader_.poll();
@@ -547,14 +550,19 @@ class VoxelApp final : public ws::ui::App {
         const auto& position = session_snapshot_.player->position;
         const double x = std::floor(static_cast<double>(position.x));
         const double z = std::floor(static_cast<double>(position.z));
-        constexpr auto kMinX = voxel::terrain_world_profile::kProductionOriginX;
-        constexpr auto kMinZ = voxel::terrain_world_profile::kProductionOriginZ;
-        constexpr auto kMaxX = kMinX +
-            voxel::terrain_world_profile::kProductionWidth;
-        constexpr auto kMaxZ = kMinZ +
-            voxel::terrain_world_profile::kProductionDepth;
-        if (x >= static_cast<double>(kMinX) && x < static_cast<double>(kMaxX) &&
-            z >= static_cast<double>(kMinZ) && z < static_cast<double>(kMaxZ)) {
+        const bool representable =
+            x >= static_cast<double>(std::numeric_limits<int>::min()) &&
+            x <= static_cast<double>(std::numeric_limits<int>::max()) &&
+            z >= static_cast<double>(std::numeric_limits<int>::min()) &&
+            z <= static_cast<double>(std::numeric_limits<int>::max());
+        bool inside_world = false;
+        const auto prepared_generator = loader_.production_generator();
+        if (representable && prepared_generator) {
+          inside_world = prepared_generator->contains(ws::world::block_of(
+              static_cast<int>(x), 0, static_cast<int>(z),
+              voxel::kChunkSizeX, voxel::kChunkSizeZ).chunk);
+        }
+        if (inside_world) {
           // ground_y is only the descriptor's validity sentinel here. Exact Y,
           // velocity and look are restored from pending_saved_pose_ below.
           production_spawn_ = {static_cast<int>(x), 1, static_cast<int>(z)};
@@ -612,15 +620,15 @@ class VoxelApp final : public ws::ui::App {
 
   void start_production_world() {
     shutdown_persistence();
-    const auto sampler = loader_.sampler();
-    if (!sampler || loader_.production_spawn().ground_y < 0) {
-      loader_.set_status("Production terrain has no initialized sampler and spawn.");
+    const auto generator = loader_.production_generator();
+    if (!generator || loader_.production_spawn().ground_y < 0) {
+      loader_.set_status("Production terrain has no initialized generator and spawn.");
       return;
     }
     production_spawn_ = loader_.production_spawn();
-    const voxel::ProductionTerrainGenerator generator{sampler};
+    const std::uint32_t generator_version = generator->generator_version();
     const voxel::persistence::WorldIdentity identity{
-        loader_.seed(), voxel::terrain_world_profile::kGeneratorVersion,
+        loader_.seed(), generator_version,
         voxel::terrain_world_profile::kContentVersion};
     const bool managed_world = active_world_.id != 0;
     const std::string root = managed_world
@@ -657,19 +665,27 @@ class VoxelApp final : public ws::ui::App {
               address, cancel,
               [generator](ws::world::ChunkCoord requested,
                           const ws::jobs::CancelToken& token) {
-                return generator.generate(requested, token);
+                return generator->generate(requested, token);
               });
         },
-        voxel::production_plan_contains);
+        [generator](ws::world::ChunkCoord address) {
+          return generator->contains(address);
+        });
     voxel_renderer_.destroy_all();
     session_.world().reset_empty();
-    session_.world().set_horizontal_bounds(voxel::World::HorizontalBounds{
-        static_cast<int>(voxel::terrain_world_profile::kProductionOriginX),
-        static_cast<int>(voxel::terrain_world_profile::kProductionOriginZ),
-        static_cast<int>(voxel::terrain_world_profile::kProductionOriginX +
-                         voxel::terrain_world_profile::kProductionWidth),
-        static_cast<int>(voxel::terrain_world_profile::kProductionOriginZ +
-                         voxel::terrain_world_profile::kProductionDepth)});
+    if (generator->is_archipelago()) {
+      // Version 3 is an unbounded signed-coordinate world. Chunk residency is
+      // governed by streaming/admission, not a collision wall at a map edge.
+      session_.world().set_horizontal_bounds(std::nullopt);
+    } else {
+      session_.world().set_horizontal_bounds(voxel::World::HorizontalBounds{
+          static_cast<int>(voxel::terrain_world_profile::kProductionOriginX),
+          static_cast<int>(voxel::terrain_world_profile::kProductionOriginZ),
+          static_cast<int>(voxel::terrain_world_profile::kProductionOriginX +
+                           voxel::terrain_world_profile::kProductionWidth),
+          static_cast<int>(voxel::terrain_world_profile::kProductionOriginZ +
+                           voxel::terrain_world_profile::kProductionDepth)});
+    }
     voxel::ChunkStreamer::Config config;
     config.view_radius = std::max(1, static_cast<int>(
         settings_.render_distance / static_cast<float>(voxel::kChunkSizeX)));

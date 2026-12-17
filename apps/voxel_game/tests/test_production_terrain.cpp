@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <limits>
 #include <random>
 #include <string_view>
 #include <thread>
@@ -21,6 +22,7 @@
 
 #include "chunk_streamer.hpp"
 #include "production_terrain.hpp"
+#include "production_spawn.hpp"
 #include "terrain_mapping.hpp"
 
 namespace {
@@ -195,7 +197,7 @@ TEST_CASE("production staged chunks preserve canonical terrain and feature seams
     REQUIRE(generated.has_value());
     CHECK(generated->coord == address);
     CHECK(generated->generator_version ==
-          voxel::terrain_world_profile::kGeneratorVersion);
+          voxel::terrain_world_profile::kLegacyGeneratorVersion);
     CHECK(generated->content_version ==
           voxel::terrain_world_profile::kContentVersion);
     CHECK(generated->state.lifecycle == ws::world::ChunkLifecycle::kGenerating);
@@ -764,3 +766,209 @@ TEST_CASE("streamer finite admission never submits out-of-plan jobs") {
   CHECK(streamer.stats().requests == 4);
   CHECK(streamer.stats().failures == 0);
 }
+
+
+TEST_CASE("archipelago chunks use v3 identity and empty cells are cheap ocean") {
+  constexpr std::uint32_t seed = 0xA11CEu;
+  const auto seed_sampler = voxel::make_archipelago_seed_sampler(seed);
+  const voxel::ProductionTerrainGenerator generator{
+      seed_sampler, voxel::terrain_world_profile::settings(),
+      voxel::terrain_world_profile::layout(),
+      voxel::terrain_world_profile::kArchipelagoGeneratorVersion};
+  REQUIRE(generator.is_archipelago());
+  CHECK(generator.generator_version() ==
+        voxel::terrain_world_profile::kArchipelagoGeneratorVersion);
+  CHECK(generator.contains({0, 0}));
+  CHECK(generator.contains({100000, -100000}));
+  CHECK_FALSE(generator.contains({
+      std::numeric_limits<int>::max(), std::numeric_limits<int>::min()}));
+
+  const voxel::IslandLayout layout{seed};
+  bool found_empty = false;
+  std::int64_t ocean_x = 0;
+  std::int64_t ocean_z = 0;
+  for (std::int64_t z = 2; z < 20 && !found_empty; ++z) {
+    for (std::int64_t x = 2; x < 20; ++x) {
+      if (!layout.cell(x, z)) {
+        ocean_x = x * voxel::IslandLayout::kCellPitch;
+        ocean_z = z * voxel::IslandLayout::kCellPitch;
+        found_empty = true;
+        break;
+      }
+    }
+  }
+  REQUIRE(found_empty);
+  const auto intersections = layout.intersecting(
+      ocean_x - 8, ocean_z - 8, ocean_x + 24, ocean_z + 24);
+  REQUIRE_FALSE(intersections.overflow);
+  REQUIRE(intersections.empty());
+
+  const ws::world::ChunkCoord ocean_chunk{
+      static_cast<int>(ocean_x / voxel::kChunkSizeX),
+      static_cast<int>(ocean_z / voxel::kChunkSizeZ)};
+  const auto generated = generator.generate(ocean_chunk);
+  REQUIRE(generated.has_value());
+  CHECK(generated->generator_version ==
+        voxel::terrain_world_profile::kArchipelagoGeneratorVersion);
+  CHECK(cell(*generated, 0, 4, 0) == Block::sand);
+  CHECK(cell(*generated, 0, 5, 0) == Block::water);
+  CHECK(cell(*generated, 0, 12, 0) == Block::water);
+  CHECK(cell(*generated, 0, 13, 0) == Block::air);
+
+  const auto starting_island = layout.cell(0, 0);
+  REQUIRE(starting_island.has_value());
+  const int spawn_x = static_cast<int>(
+      starting_island->origin_x + voxel::IslandLayout::kIslandSize / 2);
+  const int spawn_z = static_cast<int>(
+      starting_island->origin_z + voxel::IslandLayout::kIslandSize / 2);
+  const auto start_address = ws::world::block_of(
+      spawn_x, 0, spawn_z, voxel::kChunkSizeX, voxel::kChunkSizeZ);
+  // The first request to this island initializes its whole-world hydrology
+  // graph. Race that cold path through original and copied generators: the
+  // shared island cache must publish one sampler and WorldSampler's call_once
+  // must build the immutable routing graph exactly once.
+  const voxel::ProductionTerrainGenerator copied_generator = generator;
+  std::array<std::unique_ptr<Chunk>, 4> concurrent_starts{};
+  std::array<bool, 4> concurrent_start_ok{};
+  std::array<std::thread, 4> start_workers{};
+  for (std::size_t i = 0; i < start_workers.size(); ++i) {
+    start_workers[i] = std::thread([&, i] {
+      const auto& selected = (i & 1u) == 0u ? generator : copied_generator;
+      auto generated_start = selected.generate(start_address.chunk);
+      if (generated_start) {
+        concurrent_starts[i] =
+            std::make_unique<Chunk>(std::move(*generated_start));
+        concurrent_start_ok[i] = true;
+      }
+    });
+  }
+  for (auto& worker : start_workers) worker.join();
+  for (std::size_t i = 0; i < concurrent_starts.size(); ++i) {
+    REQUIRE(concurrent_start_ok[i]);
+    REQUIRE(concurrent_starts[i] != nullptr);
+    check_same_content(*concurrent_starts[0], *concurrent_starts[i]);
+  }
+  const Chunk& start_chunk = *concurrent_starts[0];
+  CHECK(start_chunk.generator_version ==
+        voxel::terrain_world_profile::kArchipelagoGeneratorVersion);
+  const int local_x = spawn_x - start_address.chunk.x * voxel::kChunkSizeX;
+  const int local_z = spawn_z - start_address.chunk.z * voxel::kChunkSizeZ;
+  int ground_y = -1;
+  for (int y = voxel::kWorldHeight - 1; y >= 0; --y) {
+    const Block block = cell(start_chunk, local_x, y, local_z);
+    if (block != Block::air && block != Block::water) {
+      ground_y = y;
+      break;
+    }
+  }
+  REQUIRE(ground_y >= 32);  // the central landing shelf is at least 32 blocks high
+  CHECK(cell(start_chunk, local_x, ground_y, local_z) != Block::water);
+  CHECK(cell(start_chunk, local_x, ground_y + 1, local_z) == Block::air);
+
+  // Run the same safe-spawn search used by the loader against the archipelago
+  // generator. The center shelf is already hydrology-warm from the concurrent
+  // cold-start above, so this checks the full spawn/feature path without paying
+  // for another island graph.
+  const auto safe_spawn = voxel::find_production_spawn(
+      generator, spawn_x, spawn_z);
+  REQUIRE(safe_spawn.has_value());
+  CHECK(std::abs(safe_spawn->x - spawn_x) <= 64);
+  CHECK(std::abs(safe_spawn->z - spawn_z) <= 64);
+  CHECK(safe_spawn->ground_y >= 33);
+  const World empty_world;
+  const auto spawn_neighborhood =
+      voxel::production_spawn_neighborhood(empty_world, *safe_spawn);
+  CHECK(spawn_neighborhood.required == 9u);
+  CHECK(spawn_neighborhood.resident == 0u);
+
+  // Exercise the recommended two-island case end to end. For this fixed seed,
+  // cells (0,0) and (1,0) are both populated. Their guaranteed gap must remain
+  // analytic ocean, while the second island gets an independent cold sampler
+  // and hydrology graph when its first real chunk is requested.
+  const auto second_island = layout.cell(1, 0);
+  REQUIRE(second_island.has_value());
+  const std::int64_t first_east =
+      starting_island->origin_x + voxel::IslandLayout::kIslandSize;
+  const std::int64_t second_west = second_island->origin_x;
+  REQUIRE(second_west > first_east);
+  CHECK(second_west - first_east >= 2048);
+
+  const int ocean_x = static_cast<int>((first_east + second_west) / 2);
+  const int ocean_z = static_cast<int>(
+      starting_island->origin_z + voxel::IslandLayout::kIslandSize / 2);
+  const auto ocean_gap_address = ws::world::block_of(
+      ocean_x, 0, ocean_z, voxel::kChunkSizeX, voxel::kChunkSizeZ);
+  const auto gap_chunk = generator.generate(ocean_gap_address.chunk);
+  REQUIRE(gap_chunk.has_value());
+  const int gap_local_x =
+      ocean_x - ocean_gap_address.chunk.x * voxel::kChunkSizeX;
+  const int gap_local_z =
+      ocean_z - ocean_gap_address.chunk.z * voxel::kChunkSizeZ;
+  CHECK(cell(*gap_chunk, gap_local_x, 4, gap_local_z) == Block::sand);
+  CHECK(cell(*gap_chunk, gap_local_x, 5, gap_local_z) == Block::water);
+  CHECK(cell(*gap_chunk, gap_local_x, 12, gap_local_z) == Block::water);
+  CHECK(cell(*gap_chunk, gap_local_x, 13, gap_local_z) == Block::air);
+
+  const int second_spawn_x = static_cast<int>(
+      second_island->origin_x + voxel::IslandLayout::kIslandSize / 2);
+  const int second_spawn_z = static_cast<int>(
+      second_island->origin_z + voxel::IslandLayout::kIslandSize / 2);
+  const auto second_address = ws::world::block_of(
+      second_spawn_x, 0, second_spawn_z,
+      voxel::kChunkSizeX, voxel::kChunkSizeZ);
+  REQUIRE(generator.contains(second_address.chunk));
+  const auto second_cold_start = std::chrono::steady_clock::now();
+  const auto second_chunk = generator.generate(second_address.chunk);
+  const double second_cold_ms =
+      std::chrono::duration<double, std::milli>(
+          std::chrono::steady_clock::now() - second_cold_start).count();
+  MESSAGE("second populated island cold chunk + hydrology initialization: ",
+          second_cold_ms, " ms");
+  REQUIRE(second_chunk.has_value());
+  CHECK(second_chunk->generator_version ==
+        voxel::terrain_world_profile::kArchipelagoGeneratorVersion);
+  const int second_local_x =
+      second_spawn_x - second_address.chunk.x * voxel::kChunkSizeX;
+  const int second_local_z =
+      second_spawn_z - second_address.chunk.z * voxel::kChunkSizeZ;
+  int second_ground_y = -1;
+  for (int y = voxel::kWorldHeight - 1; y >= 0; --y) {
+    const Block block = cell(*second_chunk, second_local_x, y, second_local_z);
+    if (block != Block::air && block != Block::water) {
+      second_ground_y = y;
+      break;
+    }
+  }
+  REQUIRE(second_ground_y >= 32);
+  CHECK(cell(*second_chunk, second_local_x, second_ground_y + 1,
+             second_local_z) == Block::air);
+
+  // Exercise the generated coast, not only the pure lattice math. At 64 blocks
+  // from the western edge this is inside the guaranteed 128-block ocean rim.
+  const int rim_x = static_cast<int>(starting_island->origin_x + 64);
+  const int rim_z = static_cast<int>(
+      starting_island->origin_z + voxel::IslandLayout::kIslandSize / 2);
+  const auto rim_address = ws::world::block_of(
+      rim_x, 0, rim_z, voxel::kChunkSizeX, voxel::kChunkSizeZ);
+  const auto rim_chunk = generator.generate(rim_address.chunk);
+  REQUIRE(rim_chunk.has_value());
+  const int rim_local_x = rim_x - rim_address.chunk.x * voxel::kChunkSizeX;
+  const int rim_local_z = rim_z - rim_address.chunk.z * voxel::kChunkSizeZ;
+  CHECK(cell(*rim_chunk, rim_local_x, 4, rim_local_z) == Block::sand);
+  CHECK(cell(*rim_chunk, rim_local_x, 5, rim_local_z) == Block::water);
+  CHECK(cell(*rim_chunk, rim_local_x, 12, rim_local_z) == Block::water);
+  CHECK(cell(*rim_chunk, rim_local_x, 13, rim_local_z) == Block::air);
+
+  // Revisit the start and coast regions after the cold concurrent build.
+  // Output must not depend on the order in which regions are requested.
+  const auto repeated_start = generator.generate(start_address.chunk);
+  REQUIRE(repeated_start.has_value());
+  check_same_content(start_chunk, *repeated_start);
+  const auto repeated_rim = generator.generate(rim_address.chunk);
+  REQUIRE(repeated_rim.has_value());
+  check_same_content(*rim_chunk, *repeated_rim);
+  const auto repeated_second = generator.generate(second_address.chunk);
+  REQUIRE(repeated_second.has_value());
+  check_same_content(*second_chunk, *repeated_second);
+}
+
