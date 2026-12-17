@@ -343,8 +343,11 @@ is guaranteed, other cells are selected at 62%, island size is 4096², pitch
 8192, jitter ±1024, and the minimum axis-aligned ocean gap is 2048. Each island
 gets an independent WorldPlan/hydrology grid with a 128-block ocean rim and
 384-block coastal ramp. Only two island samplers are retained in the LRU; open
-ocean chunks are filled analytically without hydrology. The v2 generator must
-remain available for existing saves and the finite production-walk benchmark. T2.7 pins exact output across 20 seeded
+ocean chunks are filled analytically without hydrology. The worker-prepared
+ProductionTerrainGenerator is retained from safe-spawn selection into the
+streamer, so the island cache and first hydrology grid are reused instead of
+being rebuilt at gameplay entry. The v2 generator must remain available for
+existing saves and the finite production-walk benchmark. T2.7 pins exact output across 20 seeded
 request orders at each of 1, 2, 4 and default workers, cold/pre-warmed and
 copied samplers, cancellation/retry and World eviction/reload. T2.5 selects
 128-high columns with two independently meshed 16x64x16 sections: generation/eviction stay

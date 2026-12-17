@@ -323,8 +323,12 @@ neighboring islands cannot overlap and retain at least 2048 blocks of ocean.
 Each island owns a fresh 4096² WorldPlan and whole-island hydrology graph. The
 edge is forced to ocean for 128 blocks and tapered over the following 384
 blocks. The sampler LRU retains two recent islands; empty-ocean chunks do not
-instantiate a sampler. All island lookup is fixed-capacity (four candidates),
-and oversized queries fail closed.
+instantiate a sampler. Safe-spawn search uses the same ProductionTerrainGenerator
+that is then handed to the gameplay streamer, retaining the first island's
+hydrology cache and avoiding a duplicate build on entry. The origin island and
+each later island also get a small deterministic raised landing shelf. All
+island lookup is fixed-capacity (four candidates), and oversized queries fail
+closed.
 
 The chunk pipeline remains the same six staged passes. The v3 adapter supplies
 a sampled column field for the requested chunk plus its feature halo; island

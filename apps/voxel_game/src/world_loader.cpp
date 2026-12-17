@@ -115,16 +115,16 @@ void WorldLoader::start_play(int spawn_origin_x, int spawn_origin_z,
                        std::chrono::duration<double, std::milli>(
                            std::chrono::steady_clock::now() - start).count());
       }
-      const ProductionTerrainGenerator generator{
+      auto generator = std::make_shared<ProductionTerrainGenerator>(
           sampler, terrain_world_profile::settings(),
-          terrain_world_profile::layout(), generator_version};
-      auto spawn = find_production_spawn(generator, spawn_x, spawn_z);
+          terrain_world_profile::layout(), generator_version);
+      auto spawn = find_production_spawn(*generator, spawn_x, spawn_z);
       if (!spawn) {
         throw std::runtime_error(spawn.error().message);
       }
       ws::core::info("voxel: production spawn selected at {}, {}, {}",
                      spawn->x, spawn->ground_y, spawn->z);
-      return Preparation{std::move(sampler), *spawn, generator_version};
+      return Preparation{std::move(generator), *spawn};
     });
   } catch (const std::exception& exception) {
     generation_in_progress_ = false;
@@ -146,9 +146,13 @@ WorldLoader::State WorldLoader::poll() {
   generation_in_progress_ = false;
   try {
     auto prepared = generation_job_.get();
-    production_sampler_ = std::move(prepared.sampler);
+    production_generator_ = std::move(prepared.generator);
+    if (!production_generator_) {
+      throw std::runtime_error("world preparation returned no production generator");
+    }
+    production_sampler_ = production_generator_->sampler();
     production_spawn_ = prepared.spawn;
-    production_generator_version_ = prepared.generator_version;
+    production_generator_version_ = production_generator_->generator_version();
     if (play_requested_) {
       play_requested_ = false;
       generation_status_ = "Production terrain ready. Streaming spawn area...";

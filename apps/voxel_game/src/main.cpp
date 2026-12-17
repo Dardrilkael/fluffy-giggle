@@ -556,12 +556,9 @@ class VoxelApp final : public ws::ui::App {
             z >= static_cast<double>(std::numeric_limits<int>::min()) &&
             z <= static_cast<double>(std::numeric_limits<int>::max());
         bool inside_world = false;
-        if (representable && loader_.sampler()) {
-          const voxel::ProductionTerrainGenerator pose_generator{
-              loader_.sampler(), voxel::terrain_world_profile::settings(),
-              voxel::terrain_world_profile::layout(),
-              loader_.generator_version()};
-          inside_world = pose_generator.contains(ws::world::block_of(
+        const auto prepared_generator = loader_.production_generator();
+        if (representable && prepared_generator) {
+          inside_world = prepared_generator->contains(ws::world::block_of(
               static_cast<int>(x), 0, static_cast<int>(z),
               voxel::kChunkSizeX, voxel::kChunkSizeZ).chunk);
         }
@@ -623,16 +620,13 @@ class VoxelApp final : public ws::ui::App {
 
   void start_production_world() {
     shutdown_persistence();
-    const auto sampler = loader_.sampler();
-    if (!sampler || loader_.production_spawn().ground_y < 0) {
-      loader_.set_status("Production terrain has no initialized sampler and spawn.");
+    const auto generator = loader_.production_generator();
+    if (!generator || loader_.production_spawn().ground_y < 0) {
+      loader_.set_status("Production terrain has no initialized generator and spawn.");
       return;
     }
     production_spawn_ = loader_.production_spawn();
-    const std::uint32_t generator_version = loader_.generator_version();
-    const voxel::ProductionTerrainGenerator generator{
-        sampler, voxel::terrain_world_profile::settings(),
-        voxel::terrain_world_profile::layout(), generator_version};
+    const std::uint32_t generator_version = generator->generator_version();
     const voxel::persistence::WorldIdentity identity{
         loader_.seed(), generator_version,
         voxel::terrain_world_profile::kContentVersion};
@@ -671,15 +665,15 @@ class VoxelApp final : public ws::ui::App {
               address, cancel,
               [generator](ws::world::ChunkCoord requested,
                           const ws::jobs::CancelToken& token) {
-                return generator.generate(requested, token);
+                return generator->generate(requested, token);
               });
         },
         [generator](ws::world::ChunkCoord address) {
-          return generator.contains(address);
+          return generator->contains(address);
         });
     voxel_renderer_.destroy_all();
     session_.world().reset_empty();
-    if (generator.is_archipelago()) {
+    if (generator->is_archipelago()) {
       // Version 3 is an unbounded signed-coordinate world. Chunk residency is
       // governed by streaming/admission, not a collision wall at a map edge.
       session_.world().set_horizontal_bounds(std::nullopt);

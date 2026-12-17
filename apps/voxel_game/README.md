@@ -33,8 +33,9 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
   Each island has its own 4096² climate/erosion/hydrology plan and 128-block
   ocean rim plus 384-block coastal ramp. A two-entry LRU reuses recently visited
   island samplers; ocean-only chunks need no sampler or hydrology grid at all.
-  Play prepares the starting island, selects a deterministic safe spawn and
-  waits for the collision neighborhood before entering gameplay. Saved v2 worlds
+  Play prepares the starting island, selects a deterministic safe spawn, then
+  hands the same generator and warm two-entry cache to the streamer, avoiding a
+  second initial hydrology build. Saved v2 worlds
   continue using the finite generator. **Generate Optional PNG Preview** still
   exports the separate centered 256×256 legacy map for inspection.
 - **A first-person player**: WASD movement, mouse look, space jump

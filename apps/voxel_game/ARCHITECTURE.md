@@ -556,10 +556,13 @@ pitch, leaving at least 2048 blocks of ocean along every neighboring axis.
 Every island runs the existing sampler and whole-island D8 hydrology independently;
 its edge receives a 128-block ocean rim and a 384-block height ramp. A two-entry
 sampler LRU keeps hydrology memory bounded in normal play, while chunks in open
-ocean are synthesized without any WorldSampler. The sparse World remains
-horizontally unbounded in v3; streamer admission is bounded only by safe signed
-block-coordinate arithmetic. Existing v2 world identities keep the old finite
-admission and collision bounds.
+ocean are synthesized without any WorldSampler. Every island also receives a
+deterministic central landing shelf. The worker-prepared ProductionTerrainGenerator
+is retained from safe-spawn search into gameplay streaming, so its LRU and
+already-built starting-island hydrology are reused instead of rebuilt at entry.
+The sparse World remains horizontally unbounded in v3; streamer admission is
+bounded only by safe signed block-coordinate arithmetic. Existing v2 world
+identities keep the old finite admission and collision bounds.
 
 `terrain_world_io.cpp` owns the optional centered 256×256 preview under
 `worlds/generated-world/` and writes its RGBA v2 PNG + metadata pair. The
