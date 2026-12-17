@@ -24,8 +24,7 @@ target_include_directories(voxel_game PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 # division, minimum ocean gaps and bounded lookup are tested without a renderer.
 ws_add_test(voxel_island_world
   SOURCES src/island_world.cpp tests/test_island_world.cpp
-  LINK ws::ui
-  DEPENDS ws::core)
+  LINK ws::core)
 if(TARGET test_voxel_island_world)
   target_include_directories(test_voxel_island_world PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
