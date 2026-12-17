@@ -836,9 +836,33 @@ TEST_CASE("archipelago chunks use v3 identity and empty cells are cheap ocean") 
       break;
     }
   }
-  REQUIRE(ground_y > static_cast<int>(
-      voxel::terrain_world_profile::kSeaLevel));
+  REQUIRE(ground_y >= 32);  // the central landing shelf is at least 32 blocks high
   CHECK(cell(*start_chunk, local_x, ground_y, local_z) != Block::water);
   CHECK(cell(*start_chunk, local_x, ground_y + 1, local_z) == Block::air);
+
+  // Exercise the generated coast, not only the pure lattice math. At 64 blocks
+  // from the western edge this is inside the guaranteed 128-block ocean rim.
+  const int rim_x = static_cast<int>(starting_island->origin_x + 64);
+  const int rim_z = static_cast<int>(
+      starting_island->origin_z + voxel::IslandLayout::kIslandSize / 2);
+  const auto rim_address = ws::world::block_of(
+      rim_x, 0, rim_z, voxel::kChunkSizeX, voxel::kChunkSizeZ);
+  const auto rim_chunk = generator.generate(rim_address.chunk);
+  REQUIRE(rim_chunk.has_value());
+  const int rim_local_x = rim_x - rim_address.chunk.x * voxel::kChunkSizeX;
+  const int rim_local_z = rim_z - rim_address.chunk.z * voxel::kChunkSizeZ;
+  CHECK(cell(*rim_chunk, rim_local_x, 4, rim_local_z) == Block::sand);
+  CHECK(cell(*rim_chunk, rim_local_x, 5, rim_local_z) == Block::water);
+  CHECK(cell(*rim_chunk, rim_local_x, 12, rim_local_z) == Block::water);
+  CHECK(cell(*rim_chunk, rim_local_x, 13, rim_local_z) == Block::air);
+
+  // Revisit both areas after switching islands/regions. Output must not depend
+  // on sampler-cache eviction, request order, or whether hydrology was warm.
+  const auto repeated_start = generator.generate(start_address.chunk);
+  REQUIRE(repeated_start.has_value());
+  check_same_content(*start_chunk, *repeated_start);
+  const auto repeated_rim = generator.generate(rim_address.chunk);
+  REQUIRE(repeated_rim.has_value());
+  check_same_content(*rim_chunk, *repeated_rim);
 }
 

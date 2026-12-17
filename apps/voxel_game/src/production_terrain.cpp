@@ -180,29 +180,28 @@ void apply_landing_shelf(
       const std::size_t index = z * maps.elevation.width + x;
       const double old_height = static_cast<double>(settings.min_height) +
           static_cast<double>(maps.elevation.pixels[index]) / 65535.0 * span;
-      const double height = std::max(old_height, shelf_height);
-      const std::uint16_t encoded = encode_height(height, settings);
+      // The shelf is a minimum-height guarantee, not a blanket biome or
+      // hydrology override. Preserve naturally higher columns byte-for-byte.
+      if (old_height >= shelf_height) continue;
 
+      const std::uint16_t encoded = encode_height(shelf_height, settings);
       maps.elevation.pixels[index] = encoded;
       maps.lake_bed_elevation.pixels[index] = encoded;
       maps.ocean_mask.pixels[index] = 0u;
       maps.lake_mask.pixels[index] = 0u;
       maps.lake_depth.pixels[index] = 0u;
+      maps.flow_accumulation.pixels[index] = 0u;
       maps.river_strength.pixels[index] = 0u;
       maps.river_influence.pixels[index] = 0u;
       maps.stream_order.pixels[index] = 0u;
       maps.river_class.pixels[index] = 0u;
+      maps.watershed_id.pixels[index] = 0u;
       maps.drainage_direction.pixels[index] = 255u;
       maps.feature_flags.pixels[index] = 0u;
-
-      // Only cells raised by the shelf become sandy coastal biome. Higher
-      // natural terrain retains its existing biome and surface material.
-      if (old_height < shelf_height) {
-        maps.biome_id.pixels[index] = 12u;
-        maps.ecosystem_id.pixels[index] = 3u;
-        maps.material_id.pixels[index] = 4u;
-        maps.mountain_strength.pixels[index] = 0u;
-      }
+      maps.biome_id.pixels[index] = 12u;
+      maps.ecosystem_id.pixels[index] = 3u;
+      maps.material_id.pixels[index] = 4u;
+      maps.mountain_strength.pixels[index] = 0u;
     }
   }
 }
@@ -445,9 +444,14 @@ void apply_island_coast(
       maps.feature_flags.pixels[index] = 0u;
       maps.mountain_strength.pixels[index] = 0u;
       maps.lake_mask.pixels[index] = 0u;
+      maps.lake_depth.pixels[index] = 0u;
+      maps.flow_accumulation.pixels[index] = 0u;
       maps.river_strength.pixels[index] = 0u;
       maps.river_influence.pixels[index] = 0u;
       maps.stream_order.pixels[index] = 0u;
+      maps.river_class.pixels[index] = 0u;
+      maps.watershed_id.pixels[index] = 0u;
+      maps.drainage_direction.pixels[index] = 255u;
     }
   }
 }
