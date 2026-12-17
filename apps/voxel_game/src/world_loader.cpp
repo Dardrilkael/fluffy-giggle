@@ -59,7 +59,11 @@ void WorldLoader::start_generation() {
     generation_job_ = std::async(std::launch::async, [files, seed]() {
       auto sampler = make_production_sampler(seed);
       terrain_world_io::generate_png_map(files, *sampler);
-      return Preparation{std::move(sampler), {}};
+      auto generator = std::make_shared<ProductionTerrainGenerator>(
+          sampler, terrain_world_profile::settings(),
+          terrain_world_profile::layout(),
+          terrain_world_profile::kLegacyGeneratorVersion);
+      return Preparation{std::move(generator), {}};
     });
   } catch (const std::exception& exception) {
     generation_in_progress_ = false;
