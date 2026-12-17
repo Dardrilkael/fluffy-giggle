@@ -38,9 +38,10 @@ class IslandSamplerCache {
 
     auto plan = terrain_world_profile::make_world_plan(
         IslandLayout::kIslandSize, IslandLayout::kIslandSize, island.seed);
+    // make_world_plan validates the settings and WorldSampler validates its
+    // owned copy. Avoid a third validation on every cold island miss.
     // The app adds its guaranteed landing shelf to sampled maps after
     // generation. Keep WorldSampler's climate/hydrology plan unmodified.
-    plan.validate();
     auto sampler =
         std::make_shared<const ws::rgba_terrain_core::WorldSampler>(
             std::move(plan));
@@ -531,7 +532,8 @@ void apply_island_coast(
     return terrain_error(ProductionTerrainError::invalid_volume,
                          "island sampler produced unexpected dimensions");
   }
-  volume.validate();
+  // generate_voxel_volume validates the owned volume before returning it;
+  // avoid a second full voxel scan before collapsing it to sampled columns.
 
   const std::size_t destination_x =
       static_cast<std::size_t>(sample_x - first_x);
