@@ -307,3 +307,29 @@ interfaces are not proof of higher performance.
 - [Decoration placement](https://github.com/luanti-org/luanti/blob/master/src/mapgen/mg_decoration.cpp)
 - [Tool capabilities and wear](https://github.com/luanti-org/luanti/blob/master/src/tool.cpp)
 - [Client mesh worker](https://github.com/luanti-org/luanti/blob/master/src/client/mesh_generator_thread.cpp)
+
+
+## Generator v3 archipelago implementation (separate feature branch)
+
+The experimental v3 path is isolated from legacy v2 world identities. New
+managed worlds select v3; imported pre-archipelago saves and the finite-walk
+benchmark remain on v2. The optional RGBA map/sidecar generator identity stays
+at v2 because it describes the legacy finite preview format, not chunk topology.
+
+The v3 layout is stateless: (world seed, lattice x/z) determines occupancy,
+jitter and island seed. The origin cell is guaranteed; other cells use a fixed
+62% occupancy. Islands are 4096² on an 8192-block pitch with ±1024 jitter, so
+neighboring islands cannot overlap and retain at least 2048 blocks of ocean.
+Each island owns a fresh 4096² WorldPlan and whole-island hydrology graph. The
+edge is forced to ocean for 128 blocks and tapered over the following 384
+blocks. The sampler LRU retains two recent islands; empty-ocean chunks do not
+instantiate a sampler. All island lookup is fixed-capacity (four candidates),
+and oversized queries fail closed.
+
+The chunk pipeline remains the same six staged passes. The v3 adapter supplies
+a sampled column field for the requested chunk plus its feature halo; island
+sampler results are collapsed to the existing app-owned Block/Biome model.
+Persistence still stamps generator/content versions per chunk. v2 saved chunks
+are regenerated with the finite v2 sampler and finite world bounds; v3 uses
+streamer admission over the signed-int block-coordinate domain and no horizontal
+world bounds. Build/test status for this branch must be recorded after CI runs.

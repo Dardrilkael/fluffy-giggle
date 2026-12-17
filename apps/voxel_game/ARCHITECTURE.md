@@ -546,13 +546,20 @@ acceptance remain open.
 
 The app owns the adapter between `ws::rgba_terrain_core`'s generic
 voxel IDs and this game's `Block`/`Biome` vocabulary in
-`terrain_mapping.hpp`. Normal Play does not use the PNG importer: it samples
-a finite 4096×4096 plan directly into owned chunks, with one app-owned
-translation between signed game X/Z `[-2048,2047]` and nonnegative plan
-coordinates. Production chunks are `-128..127` on X/Z; the finite admission
-predicate refuses partial chunks at the boundary. Generic storage remains
-sparse and has no fixed extent; the limit belongs to this sampler policy.
-Larger globally eroded worlds require cached regional flow graphs.
+`terrain_mapping.hpp`. Normal Play does not use the PNG importer. Version 2 samples the original
+finite 4096×4096 plan directly into chunks, translating signed game X/Z
+`[-2048,2047]` into nonnegative plan coordinates. Version 3 uses the sparse
+IslandLayout lattice over signed-int game coordinates. Hashing cell coordinates
+and the world seed makes placement and island seeds independent of request
+order. Islands are 4096×4096; jitter is bounded to ±1024 around an 8192-block
+pitch, leaving at least 2048 blocks of ocean along every neighboring axis.
+Every island runs the existing sampler and whole-island D8 hydrology independently;
+its edge receives a 128-block ocean rim and a 384-block height ramp. A two-entry
+sampler LRU keeps hydrology memory bounded in normal play, while chunks in open
+ocean are synthesized without any WorldSampler. The sparse World remains
+horizontally unbounded in v3; streamer admission is bounded only by safe signed
+block-coordinate arithmetic. Existing v2 world identities keep the old finite
+admission and collision bounds.
 
 `terrain_world_io.cpp` owns the optional centered 256×256 preview under
 `worlds/generated-world/` and writes its RGBA v2 PNG + metadata pair. The

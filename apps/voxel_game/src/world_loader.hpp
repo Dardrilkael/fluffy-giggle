@@ -63,13 +63,19 @@ class WorldLoader {
   // Pre-warms production terrain without touching PNG files. Completion is
   // reported as ProductionReady; the owner thread then swaps the generator.
   // The optional origin is block-space and is used by the edge-to-edge walk.
-  void start_play(int spawn_origin_x = 0, int spawn_origin_z = 0);
+  void start_play(
+      int spawn_origin_x = 0, int spawn_origin_z = 0,
+      std::uint32_t generator_version =
+          terrain_world_profile::kArchipelagoGeneratorVersion);
   [[nodiscard]] std::shared_ptr<
       const ws::rgba_terrain_core::WorldSampler> sampler() const noexcept {
     return production_sampler_;
   }
   [[nodiscard]] const ProductionSpawn& production_spawn() const noexcept {
     return production_spawn_;
+  }
+  [[nodiscard]] std::uint32_t generator_version() const noexcept {
+    return production_generator_version_;
   }
 
   // Drives the job from the frame loop. PreviewReady fires exactly once
@@ -98,6 +104,8 @@ class WorldLoader {
   struct Preparation {
     std::shared_ptr<const ws::rgba_terrain_core::WorldSampler> sampler;
     ProductionSpawn spawn{};
+    std::uint32_t generator_version =
+        terrain_world_profile::kLegacyGeneratorVersion;
   };
 
   std::uint32_t world_seed_ = 0xC0FFEEu;
@@ -105,6 +113,8 @@ class WorldLoader {
   std::future<Preparation> generation_job_{};
   std::shared_ptr<const ws::rgba_terrain_core::WorldSampler> production_sampler_;
   ProductionSpawn production_spawn_{};
+  std::uint32_t production_generator_version_ =
+      terrain_world_profile::kLegacyGeneratorVersion;
   bool play_requested_ = false;
   std::string generation_status_;
 };

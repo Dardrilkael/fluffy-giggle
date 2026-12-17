@@ -174,7 +174,7 @@ void write_watershed_ids(
       << ", " << terrain_world_profile::kProductionDepth << "],\n"
       << "  \"world_seed\": " << seed << ",\n"
       << "  \"generator\": \"" << terrain_world_profile::kGeneratorIdentity << "\",\n"
-      << "  \"generator_version\": " << terrain_world_profile::kGeneratorVersion << ",\n"
+      << "  \"generator_version\": " << terrain_world_profile::kTerrainMapGeneratorVersion << ",\n"
       << "  \"content_version\": " << terrain_world_profile::kContentVersion << ",\n"
       << "  \"maps\": [\n";
 
@@ -324,7 +324,7 @@ void write_world_data_maps(
       << "region_origin_x=" << terrain_world_profile::kPreviewOriginX << "\n"
       << "region_origin_z=" << terrain_world_profile::kPreviewOriginZ << "\n"
       << "generator_id=" << terrain_world_profile::kGeneratorIdentity << "\n"
-      << "generator_version=" << terrain_world_profile::kGeneratorVersion << "\n"
+      << "generator_version=" << terrain_world_profile::kTerrainMapGeneratorVersion << "\n"
       << "content_version=" << terrain_world_profile::kContentVersion << "\n";
   return text.str();
 }

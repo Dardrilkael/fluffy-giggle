@@ -16,19 +16,27 @@ Jolt behind `ws::physics3d`, OpenAL Soft behind `ws::audio`.
   decoration/structure and fluid passes over one cached column field. Normal
   Play performs no PNG encoding, decoding or file I/O. Loading, saving and
   eviction remain column-granular; meshing and rendering use vertical section
-  addresses. The current production
-  plan is a finite 4096×4096-block world centered on signed game coordinates
-  `[-2048,2047]` (default seed `0xC0FFEE`).
+  addresses. The generator is versioned per saved world. New v3 worlds use a deterministic
+  archipelago over the signed game-coordinate domain; v2 worlds retain their
+  original finite 4096×4096 map centered on `[-2048,2047]` (default seed
+  `0xC0FFEE`).
 - **World management**: the title screen lists stable-ID worlds by last-played
   time, five per page. Type a name and choose a seed to create a world; select a
   row to load, rename or delete it. Renaming changes metadata, not the save
   directory. Delete asks for native confirmation and removes only files recorded
   for that world. **Import Current Seed** indexes an existing pre-T3.7
-  `saves/seed-<seed>` save without moving it. Play pre-warms shared plan
-  hydrology on a worker, selects a deterministic safe spawn when no valid saved
-  pose exists, and waits for the required collision neighborhood before entering
-  gameplay. **Generate Optional PNG Preview** separately exports a centered
-  256×256 region for inspection; it is never required to create or play a world.
+  `saves/seed-<seed>` save without moving it and keeps it on legacy v2 terrain.
+  New worlds use v3: an integer-hashed lattice places 4096×4096 islands on an
+  8192-block pitch with up to 1024 blocks of deterministic jitter, guaranteeing
+  at least 2048 blocks of ocean between neighboring islands. Cell (0,0) always
+  exists as the starting island; other cells are populated deterministically.
+  Each island has its own 4096² climate/erosion/hydrology plan and 128-block
+  ocean rim plus 384-block coastal ramp. A two-entry LRU reuses recently visited
+  island samplers; ocean-only chunks need no sampler or hydrology grid at all.
+  Play prepares the starting island, selects a deterministic safe spawn and
+  waits for the collision neighborhood before entering gameplay. Saved v2 worlds
+  continue using the finite generator. **Generate Optional PNG Preview** still
+  exports the separate centered 256×256 legacy map for inspection.
 - **A first-person player**: WASD movement, mouse look, space jump
   (~1.5 m apex — clears a full block with margin), shift sprint. The
   player uses a backend-independent swept-AABB character controller
@@ -393,11 +401,11 @@ production-plan task that changes ownership or behavior edits this list
   dirt instead of real items.
 - The voxel collision view reads the world's current chunk data on every
   query. Edits become collision-visible immediately; there is no
-  collision-mesh rebuild or per-voxel rigid-body lifecycle. Movement treats
-  unloaded, below-world and out-of-plan cells as solid so the player cannot
-  enter pending terrain or fall out of the finite plan. Interaction rays use a
-  separate visible-data policy: unloaded cells read as air and are not
-  targetable.
+  collision-mesh rebuild or per-voxel rigid-body lifecycle. Movement treats unloaded and below-world cells as solid so the player cannot
+  enter pending terrain. Legacy v2 also has a finite horizontal wall; v3
+  archipelago coordinates remain traversable across the signed-int block range.
+  Interaction rays use a separate visible-data policy: unloaded cells read as
+  air and are not targetable.
 
 **Rendering**
 - Rendering goes through the generic `ws::ui` r3d path: 32-byte

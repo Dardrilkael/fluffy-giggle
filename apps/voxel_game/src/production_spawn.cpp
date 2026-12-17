@@ -90,7 +90,7 @@ ws::core::Result<ProductionSpawn> find_production_spawn(
         }
         const ws::world::ChunkCoord address{origin.chunk.x + dx,
                                             origin.chunk.z + dz};
-        if (!production_plan_contains(address)) continue;
+        if (!generator.contains(address)) continue;
         auto generated = generator.generate(address, cancel);
         if (!generated) {
           return ws::core::unexpected<ws::core::Error>(generated.error());
@@ -144,12 +144,13 @@ SpawnNeighborhood production_spawn_neighborhood(
   if (spawn.ground_y < 1 || spawn.ground_y + 1 >= kWorldHeight) return result;
   const auto center = ws::world::block_of(spawn.x, 0, spawn.z,
                                           kChunkSizeX, kChunkSizeZ);
-  if (!production_plan_contains(center.chunk)) return result;
+  const bool finite_world = world.horizontal_bounds().has_value();
+  if (finite_world && !production_plan_contains(center.chunk)) return result;
   for (int dz = -1; dz <= 1; ++dz) {
     for (int dx = -1; dx <= 1; ++dx) {
       const ws::world::ChunkCoord address{center.chunk.x + dx,
                                           center.chunk.z + dz};
-      if (!production_plan_contains(address)) continue;
+      if (finite_world && !production_plan_contains(address)) continue;
       ++result.required;
       if (world.has_chunk(address.x, address.z)) ++result.resident;
     }

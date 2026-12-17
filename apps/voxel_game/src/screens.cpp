@@ -75,8 +75,9 @@ void request_selected_world(const Context& context) {
 }
 
 [[nodiscard]] voxel::persistence::WorldIdentity entry_identity(
-    const Context& context) {
-  return {context.loader->seed(), terrain_world_profile::kGeneratorVersion,
+    const Context& context,
+    std::uint32_t generator_version = terrain_world_profile::kGeneratorVersion) {
+  return {context.loader->seed(), generator_version,
           terrain_world_profile::kContentVersion};
 }
 
@@ -128,8 +129,9 @@ void execute_entry_action(const Context& context,
                                    entry_identity(context));
       break;
     case Kind::ImportLegacy:
-      (void)context.worlds->import_legacy(*context.world_name,
-                                          entry_identity(context));
+      (void)context.worlds->import_legacy(
+          *context.world_name,
+          entry_identity(context, terrain_world_profile::kLegacyGeneratorVersion));
       break;
     case Kind::RenameWorld:
       if (const auto* world = context.worlds->selected()) {

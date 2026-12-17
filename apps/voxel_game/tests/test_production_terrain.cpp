@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <limits>
 #include <random>
 #include <string_view>
 #include <thread>
@@ -195,7 +196,7 @@ TEST_CASE("production staged chunks preserve canonical terrain and feature seams
     REQUIRE(generated.has_value());
     CHECK(generated->coord == address);
     CHECK(generated->generator_version ==
-          voxel::terrain_world_profile::kGeneratorVersion);
+          voxel::terrain_world_profile::kLegacyGeneratorVersion);
     CHECK(generated->content_version ==
           voxel::terrain_world_profile::kContentVersion);
     CHECK(generated->state.lifecycle == ws::world::ChunkLifecycle::kGenerating);
@@ -764,3 +765,80 @@ TEST_CASE("streamer finite admission never submits out-of-plan jobs") {
   CHECK(streamer.stats().requests == 4);
   CHECK(streamer.stats().failures == 0);
 }
+
+
+TEST_CASE("archipelago chunks use v3 identity and empty cells are cheap ocean") {
+  constexpr std::uint32_t seed = 0xA11CEu;
+  const auto seed_sampler = voxel::make_archipelago_seed_sampler(seed);
+  const voxel::ProductionTerrainGenerator generator{
+      seed_sampler, voxel::terrain_world_profile::settings(),
+      voxel::terrain_world_profile::layout(),
+      voxel::terrain_world_profile::kArchipelagoGeneratorVersion};
+  REQUIRE(generator.is_archipelago());
+  CHECK(generator.generator_version() ==
+        voxel::terrain_world_profile::kArchipelagoGeneratorVersion);
+  CHECK(generator.contains({0, 0}));
+  CHECK(generator.contains({100000, -100000}));
+  CHECK_FALSE(generator.contains({
+      std::numeric_limits<int>::max(), std::numeric_limits<int>::min()}));
+
+  const voxel::IslandLayout layout{seed};
+  bool found_empty = false;
+  std::int64_t ocean_x = 0;
+  std::int64_t ocean_z = 0;
+  for (std::int64_t z = 2; z < 20 && !found_empty; ++z) {
+    for (std::int64_t x = 2; x < 20; ++x) {
+      if (!layout.cell(x, z)) {
+        ocean_x = x * voxel::IslandLayout::kCellPitch;
+        ocean_z = z * voxel::IslandLayout::kCellPitch;
+        found_empty = true;
+        break;
+      }
+    }
+  }
+  REQUIRE(found_empty);
+  const auto intersections = layout.intersecting(
+      ocean_x - 8, ocean_z - 8, ocean_x + 24, ocean_z + 24);
+  REQUIRE_FALSE(intersections.overflow);
+  REQUIRE(intersections.empty());
+
+  const ws::world::ChunkCoord ocean_chunk{
+      static_cast<int>(ocean_x / voxel::kChunkSizeX),
+      static_cast<int>(ocean_z / voxel::kChunkSizeZ)};
+  const auto generated = generator.generate(ocean_chunk);
+  REQUIRE(generated.has_value());
+  CHECK(generated->generator_version ==
+        voxel::terrain_world_profile::kArchipelagoGeneratorVersion);
+  CHECK(cell(*generated, 0, 4, 0) == Block::sand);
+  CHECK(cell(*generated, 0, 5, 0) == Block::water);
+  CHECK(cell(*generated, 0, 12, 0) == Block::water);
+  CHECK(cell(*generated, 0, 13, 0) == Block::air);
+
+  const auto starting_island = layout.cell(0, 0);
+  REQUIRE(starting_island.has_value());
+  const int spawn_x = static_cast<int>(
+      starting_island->origin_x + voxel::IslandLayout::kIslandSize / 2);
+  const int spawn_z = static_cast<int>(
+      starting_island->origin_z + voxel::IslandLayout::kIslandSize / 2);
+  const auto start_address = ws::world::block_of(
+      spawn_x, 0, spawn_z, voxel::kChunkSizeX, voxel::kChunkSizeZ);
+  const auto start_chunk = generator.generate(start_address.chunk);
+  REQUIRE(start_chunk.has_value());
+  CHECK(start_chunk->generator_version ==
+        voxel::terrain_world_profile::kArchipelagoGeneratorVersion);
+  const int local_x = spawn_x - start_address.chunk.x * voxel::kChunkSizeX;
+  const int local_z = spawn_z - start_address.chunk.z * voxel::kChunkSizeZ;
+  int ground_y = -1;
+  for (int y = voxel::kWorldHeight - 1; y >= 0; --y) {
+    const Block block = cell(*start_chunk, local_x, y, local_z);
+    if (block != Block::air && block != Block::water) {
+      ground_y = y;
+      break;
+    }
+  }
+  REQUIRE(ground_y > static_cast<int>(
+      voxel::terrain_world_profile::kSeaLevel));
+  CHECK(cell(*start_chunk, local_x, ground_y, local_z) != Block::water);
+  CHECK(cell(*start_chunk, local_x, ground_y + 1, local_z) == Block::air);
+}
+
