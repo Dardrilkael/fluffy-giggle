@@ -283,9 +283,9 @@ into one quad, and each emitted `CpuMeshVertex` and packed `VoxelVertex` retains
 its exact tile. The mesher returns three class-indexed outputs, including empty
 classes; world/upload ownership retains only nonempty classes. One section
 therefore owns at most three terrain meshes. All of them must pack and create
-before the previous complete section is replaced. Buffers remain host-visible,
-one allocation per mesh: T4.4 staging, device-local storage and suballocation
-are not part of this task.
+before the previous complete section is replaced. At this stage buffers remain
+host-visible, one allocation per mesh; T4.4 below replaces that storage without
+changing the class/atlas contract.
 
 The combined embedded sheet has 16 columns of 64-pixel source tiles, a
 four-pixel replicated gutter on every side, 72×72 cells and a 1152×144 extent
@@ -346,6 +346,93 @@ different transient workload: T4.3 integrates 20.18% more mesh jobs and reaches
 steady-state result. Full p50/p95/p99, ranges, uploads, memory and the rejected
 incomplete extended launch are in `benchmark-results/voxel-t43/`; declared-target
 acceptance remains open.
+
+## Device-local mesh storage and upload admission (T4.4)
+
+`ws::gfx::BufferDesc` now has a defaulted trailing memory profile. Existing
+`{size, usage}` callers retain sequential-write, persistently mapped host
+buffers; `device_local` requests VMA auto placement with an explicit
+device-local requirement. The Vulkan-free `ws::gfx::BufferArena` owns large
+device-local vertex/index blocks (16 MiB by default), a ring of four 1 MiB host
+staging buffers, command buffers and fences. A mesh payload is one stable
+allocation ID with a shared buffer handle, payload byte offset and size;
+vertices and indices are copied as consecutive parts. Both 32-byte generic and
+12-byte packed vertex runs preserve four-byte index alignment. Ordinary writes
+flush staging and submit transfer copies on the render queue; subsequent draws
+on that queue need no CPU wait for copy completion. A staging slot is reused
+only after its fence, with a wait only when every slot is pending. Oversized
+uploads grow retained staging after the old fence completes.
+
+The private pure suballocator uses deterministic aligned first-fit and adjacent
+coalescing. Compaction plans are overflow-checked. It relocates a sufficiently
+reclaimable block into a FRESH block rather than packing in place over ranges
+recorded frames may still reference. Device-to-device copies have explicit
+transfer-write/vertex-index-read to transfer-read dependencies, then
+transfer-write to vertex/index-read dependencies; queue order alone is not
+treated as a memory dependency. Failed compaction leaves the old allocations
+live and output vectors empty. A free tail is not fragmentation in the only
+block, but becomes reclaimable storage when another block exists.
+
+Each r3d `MeshEntry` retains its stable allocation ID, while recorded commands
+snapshot buffer, vertex-offset and index-offset values. Main and shadow passes
+bind the vertex run at its byte offset and the index buffer at its separate
+offset, so mesh-local indices need no draw vertex offset. Destroy queues only
+the suballocation for `frame_index + kMaxFramesInFlight + 1`. Compaction runs
+after a due release when that queue is empty, updates live command/entry
+offsets and puts the old whole buffer on a separate retirement queue. Idle
+frames do not scan all blocks for compaction. Internal test-only seams configure
+small arenas before init, inspect counters, force compaction and inject an
+upload-boundary failure; they are not installed public API.
+
+The app keeps mesh-job admission separate from upload admission.
+`MeshUploadBudget` defaults to 1 MiB per update, 4 MiB maximum carry and eight
+completed results per update. Carry and consumed-byte arithmetic saturate. One
+oversized result is admitted if it is the first result of an update, preventing
+starvation, and then exhausts that update's byte allowance. Stale results cost
+an integration slot but zero upload bytes. An idle update accumulates only its
+bounded allowance and performs no upload. `AsyncChunkMesher` caches terminal
+results in its existing address-keyed entries: a valid result stays ready until
+taken; failed/cancelled/stale results are consumed; a same-address request
+invalidates the cache and retains class vectors as scratch. An unadmitted
+result therefore creates no second unbounded app queue and no `ws::jobs` API
+change.
+
+All nonempty replacement classes are packed and created into renderer scratch
+before the old section is touched. Any packing or creation failure destroys
+only that partial replacement. Only after every class succeeds are old meshes
+destroyed and the new vector committed. A real-GPU test forces the second class
+to fail at the actual `Renderer2D::upload_mesh` boundary, checks every old
+handle and vector position, then disables injection and proves a complete retry
+retires those handles. This is deterministic replacement-path coverage, not a
+claim to force actual VMA allocation exhaustion.
+
+Headless verification is 22 gfx cases / 162 assertions, 29 UI mesh cases /
+4,356 assertions and 82 voxel cases / 581,457 assertions. Real Vulkan coverage
+runs 13 UI mesh cases / 389 assertions, then five voxel cases / 3,859 default
+bindless and 3,864 genuinely forced chunked assertions, with no device skips.
+The UI cases prove multi-block growth, staged nonzero offsets, pixel readback,
+relocation of shadow bindings, retirement/compaction and zero idle uploads.
+The app failure case preserves and then replaces the complete section. Khronos
+validation is unavailable on the AMD reference host; no validation-layer
+clearance or image inspection is claimed.
+
+Twelve accepted Release captures compare T4.4 with T4.3. Settled 512 retains
+2,740 draws, 1,323 visible sections and 8,792 mesh records. GPU p95 is
+6.972 -> 6.990 ms (+0.26%), but update/wall p95 is 12.322 -> 17.522 ms
+(+42.20%) and 14.476 -> 19.496 ms (+34.68%). Settled 128 update/wall p95
+regresses 48.28%/21.75%; settled 256 improves 19.97%/6.09%, with wide run
+ranges and increased p99. Standard 512 update/wall p95 regresses
+30.96%/24.43%, while its geometry and streaming progress differ and it never
+settles. Startup upload time rises at every distance and settled peak private
+process memory rises 4.46%; 128 falls 13.83% while 256 rises 31.20%. Process
+private bytes are not dedicated VRAM.
+
+The existing per-second counters do not separate per-mesh copy submission,
+fence acquisition and automatic compaction, and whole-command-buffer GPU
+timestamps cannot attribute CPU costs. These regressions are therefore recorded
+without a speculative cause. The complete p50/p95/p99, ranges, uploads, memory
+and reproduction protocol are in `benchmark-results/voxel-t44/`; declared-target
+frame/hitch and external acceptance remain open.
 
 ## Staged, versioned production generation (T2.6)
 

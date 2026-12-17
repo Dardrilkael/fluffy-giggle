@@ -30,7 +30,8 @@
 #include <volk.h>  // internal header: the Vk* types in signatures and
                   // storage below never reach apps - that surface is
                   // <ws/ui/renderer2d.hpp>.
-#include <ws/gfx/gpu.hpp>  // Gpu: the device layer's memory + object ops
+#include <ws/gfx/gpu.hpp>
+#include <ws/gfx/buffer_arena.hpp>  // Gpu: the device layer's memory + object ops
                            // (buffer/image create-destroy, flush, shader
                            // modules) this half draws its handles from - ui
                            // links no VMA since stage 3b phase C
@@ -155,15 +156,12 @@ struct MeshCommand {
     r3d::Transform3D transform{};
     std::uint32_t vertex_count = 0;  // the registry entry's, snapshotted
     std::uint32_t index_count = 0;   // (the flush's indexed draw)
-    // The GPU half (Phase 2): the mesh's raw VkBuffer handle (vertices at
-    // offset 0, u32 indices at gpu_index_offset, ONE buffer per mesh) and
-    // the byte offset of the index run. Snapshotted at record time - NOT
-    // looked up through the registry at flush - because the registry slot
-    // can be destroyed AND reused between a draw's record and the flush;
-    // destroy_mesh retires the buffer for kMaxFramesInFlight + 1 flushes,
-    // so a recorded draw's handle outlives anything that could replace its
-    // slot. 0 = no GPU copy (headless): the flush has nothing to bind.
+    // Shared device-local buffer and explicit vertex/index byte offsets.
+    // Snapshotted at record time - NOT looked up through the registry at
+    // flush - because a slot can be destroyed and reused, or compacted,
+    // after a draw was recorded. Suballocation retirement preserves the range.
     std::uint64_t gpu_buffer = 0;
+    std::uint64_t gpu_vertex_offset = 0;
     std::uint64_t gpu_index_offset = 0;
 };
 
@@ -424,6 +422,19 @@ public:
     const std::vector<std::uint32_t>& mesh_chunk_marks() const {
         return mesh_chunk_marks_;
     }
+    // Must precede init. The failure seam is internal-only: it lets the
+    // real replacement path exercise a mid-batch upload failure without
+    // asking a driver to run out of memory on demand.
+    void configure_mesh_arena_for_test(const gfx::BufferArenaDesc& desc) {
+        mesh_arena_desc_ = desc;
+    }
+    void fail_mesh_upload_after_for_test(std::uint32_t successful_uploads) {
+        mesh_uploads_before_test_failure_ = successful_uploads;
+    }
+    gfx::BufferArenaStats mesh_arena_stats_for_test() const {
+        return mesh_arena_.stats();
+    }
+    void compact_mesh_storage_for_test();
 
 private:
     void collect_gpu_timing(uint32_t frame_slot);
@@ -588,12 +599,11 @@ private:
         // The local bounding sphere, computed once at create_mesh.
         float bound_center[3] = {0.0f, 0.0f, 0.0f};
         float bound_radius = 0.0f;
-        // The GPU copy (Phase 2): one host-visible buffer holding the
-        // vertices, then the indices at gpu_index_offset. 0 = none (the
-        // headless renderer, or an empty index list). Raw 64-bit handles,
-        // the gfx::Gpu spelling (see TextureEntry).
+        // A device-local suballocation shared with other meshes. Vertices
+        // start at gpu_vertex_offset, indices immediately follow them.
         std::uint64_t gpu_buffer = 0;
-        std::uint64_t gpu_allocation = 0;
+        std::uint64_t gpu_allocation = 0;  // opaque BufferArena id
+        std::uint64_t gpu_vertex_offset = 0;
         std::uint64_t gpu_index_offset = 0;
     };
     // The generation check (the texture id check's mirror): false for
@@ -614,9 +624,8 @@ private:
     void record_mesh(const r3d::MeshMaterial& material,
                       const r3d::Transform3D& transform,
                       const MeshEntry& entry);
-    // Creates the GPU buffer for one registry entry (vertices + indices,
-    // host-visible, one allocation) and fills entry.gpu_*. False on
-    // failure (logged); the entry is left GPU-less.
+    // Stages one entry's vertex/index runs into a shared device-local arena.
+    // False on failure (logged); the entry is left GPU-less.
     bool upload_mesh(MeshEntry& entry);
     std::vector<MeshEntry> meshes_;
     std::vector<std::uint32_t> free_mesh_slots_;
@@ -745,14 +754,22 @@ private:
     };
     VkDescriptorPool scene_pool_ = VK_NULL_HANDLE;  // owns the scene sets
     std::vector<SceneSlot> scene_slots_;            // [frame slot]
-    // destroy_mesh's pending GPU frees: due once the submission clock
-    // reaches free_at (the texture retire queue's contract).
+    // Suballocation and whole-buffer retirement have distinct deadlines.
     struct MeshRetireEntry {
-        std::uint64_t buffer = 0;
         std::uint64_t allocation = 0;
         std::uint64_t free_at = 0;
     };
+    struct MeshBufferRetireEntry {
+        std::uint64_t buffer = 0;
+        std::uint64_t free_at = 0;
+    };
     std::vector<MeshRetireEntry> mesh_retire_queue_;
+    std::vector<MeshBufferRetireEntry> mesh_buffer_retire_queue_;
+    gfx::BufferArena mesh_arena_;
+    gfx::BufferArenaDesc mesh_arena_desc_{};
+    std::uint32_t mesh_uploads_before_test_failure_ = UINT32_MAX;
+    std::vector<gfx::BufferRelocation> mesh_relocation_scratch_;
+    std::vector<std::uint64_t> mesh_buffer_retire_scratch_;
     // frame_end's weave result, parallel to mesh_commands_ (see
     // mesh_chunk_marks()).
     std::vector<std::uint32_t> mesh_chunk_marks_;

@@ -65,13 +65,15 @@ core::Status Gpu::create_buffer(const BufferDesc& desc, BufferOut& out) const {
     info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     info.size = desc.size;
     info.usage = desc.usage;
-    // The one host-write profile ui uses (vertex/index arenas, upload
-    // staging): sequential writes, mapped at creation. vma may hand back
-    // non-coherent memory, so every writer still flushes explicitly
-    // (flush_buffer below).
+    // Host-write buffers stay persistently mapped. Device-local buffers have
+    // no host-access flags and are populated by BufferArena's staging copies.
     VmaAllocationCreateInfo alloc_info{};
-    alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                       VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    if (desc.memory == BufferMemoryProfile::host_write) {
+        alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                           VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    } else {
+        alloc_info.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    }
     alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
     VkBuffer buffer = VK_NULL_HANDLE;
     VmaAllocation allocation = VK_NULL_HANDLE;

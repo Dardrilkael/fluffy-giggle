@@ -260,8 +260,11 @@ core::Status Gpu::Impl::create_instance() {
     create_info.enabledExtensionCount =
         static_cast<uint32_t>(enabled_extensions.size());
     create_info.ppEnabledExtensionNames = enabled_extensions.data();
-    if (vkCreateInstance(&create_info, nullptr, &instance) != VK_SUCCESS) {
-        return core::fail(kErrInstance, "gfx", "vkCreateInstance failed");
+    const VkResult created = vkCreateInstance(&create_info, nullptr, &instance);
+    if (created != VK_SUCCESS) {
+        return core::fail(kErrInstance, "gfx",
+                          std::format("vkCreateInstance failed (VkResult {})",
+                                      static_cast<int>(created)));
     }
     volkLoadInstance(instance);
 

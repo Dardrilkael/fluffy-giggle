@@ -255,6 +255,9 @@ public:
         return counter_->count;
     }
     voxel::World& world() { return *world_; }
+    void rebuild_chunk(int cx, int cy, int cz) {
+        voxel_renderer_.rebuild_chunk(*world_, cx, cy, cz);
+    }
     voxel::Player& player() { return player_; }
     const std::vector<voxel::VoxelRenderer::ChunkMesh>& chunks() const {
         return voxel_renderer_.chunk_meshes();
@@ -1102,3 +1105,58 @@ TEST_CASE("gpu: the app's own frame - terrain, horizon, and the turn's direction
     CHECK(rig.validation_messages() == 0);
 }
 
+TEST_CASE("gpu: a failed multi-class replacement preserves the previous section") {
+    Rig rig;
+    if (!rig.up) {
+        MESSAGE("no Vulkan device / surface - skipped");
+        return;
+    }
+
+    const auto original = rig.chunks();
+    std::size_t section = original.size();
+    for (std::size_t i = 0; i + 1 < original.size(); ++i) {
+        if (original[i].cx == original[i + 1].cx &&
+            original[i].cy == original[i + 1].cy &&
+            original[i].cz == original[i + 1].cz) {
+            section = i;
+            break;
+        }
+    }
+    REQUIRE(section < original.size());
+    const int cx = original[section].cx;
+    const int cy = original[section].cy;
+    const int cz = original[section].cz;
+    const auto arena_before = rig.r().mesh_arena_stats_for_test();
+
+    // Permit exactly the first replacement class, then fail at the real
+    // Renderer2D upload boundary. The app must discard that partial set and
+    // leave every old handle and vector position untouched.
+    rig.r().fail_mesh_upload_after_for_test(1);
+    rig.rebuild_chunk(cx, cy, cz);
+    REQUIRE(rig.chunks().size() == original.size());
+    for (std::size_t i = 0; i < original.size(); ++i) {
+        CHECK(rig.chunks()[i].mesh.id == original[i].mesh.id);
+        CHECK(rig.chunks()[i].cx == original[i].cx);
+        CHECK(rig.chunks()[i].cy == original[i].cy);
+        CHECK(rig.chunks()[i].cz == original[i].cz);
+        CHECK(rig.chunks()[i].render_class == original[i].render_class);
+    }
+    const auto arena_failed = rig.r().mesh_arena_stats_for_test();
+    CHECK(arena_failed.uploads == arena_before.uploads + 1);
+    CHECK(arena_failed.used_bytes > arena_before.used_bytes);
+
+    // The failure is not a permanent wedge: a later complete replacement can
+    // succeed, and the previous section is retired only at that commit point.
+    rig.r().fail_mesh_upload_after_for_test(UINT32_MAX);
+    rig.rebuild_chunk(cx, cy, cz);
+    REQUIRE(rig.chunks().size() == original.size());
+    for (const auto& old : original) {
+        if (old.cx != cx || old.cy != cy || old.cz != cz) continue;
+        CHECK(std::none_of(rig.chunks().begin(), rig.chunks().end(),
+                           [&](const auto& current) {
+                               return current.mesh.id == old.mesh.id;
+                           }));
+    }
+    rig.render_frame("voxel_replacement_retry");
+    CHECK(rig.validation_messages() == 0);
+}

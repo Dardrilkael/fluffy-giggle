@@ -6,11 +6,18 @@
 // the CPU half. With the Khronos validation layer on, any validation
 // warning or error fails the case.
 //
-// It needs a Vulkan device (any: a software ICD such as lavapipe is enough)
-// and the VK_EXT_headless_surface instance extension, so it is opt-in
-// (WS_UI_GPU_TESTS) and SKIPS - with a message, not a failure - when no
-// device comes up. WS_GPU_TEST_DUMP=<dir> writes each frame as a .ppm.
+// It needs a Vulkan device (any: a software ICD such as lavapipe is enough),
+// so it is opt-in (WS_UI_GPU_TESTS) and SKIPS - with a message, not a failure -
+// when no device comes up. Non-Windows hosts use VK_EXT_headless_surface;
+// Windows falls back to a hidden one-pixel native surface without presenting.
+// WS_GPU_TEST_DUMP=<dir> writes each frame as a .ppm.
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define VK_USE_PLATFORM_WIN32_KHR
+#include <windows.h>
+#endif
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
@@ -19,6 +26,7 @@
 #include <ws/core/log.hpp>
 #include <ws/gfx/gpu.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -77,9 +85,38 @@ class Rig {
 public:
     bool up = false;
 
-    explicit Rig(bool force_chunked) {
+    explicit Rig(bool force_chunked,
+                 const ws::gfx::BufferArenaDesc* arena_desc = nullptr) {
         counter_ = std::make_shared<ValidationCounter>();
         ws::core::add_sink(counter_);
+#if defined(_WIN32)
+        // The reference AMD driver has Vulkan but no EXT_headless_surface.
+        // A hidden native surface works without presenting; rendering and
+        // readback still use only the offscreen target below.
+        if (!create_native_window()) return;
+        static const char* const kExts[] = {"VK_KHR_surface",
+                                            "VK_KHR_win32_surface"};
+        ws::gfx::SurfaceSource source;
+        source.instance_extensions = kExts;
+        source.instance_extension_count = 2;
+        source.user = hwnd_;
+        source.create_surface = [](void* instance, std::uint64_t* out, void* user) {
+            VkWin32SurfaceCreateInfoKHR info{};
+            info.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+            info.hinstance = GetModuleHandleW(nullptr);
+            info.hwnd = static_cast<HWND>(user);
+            VkSurfaceKHR surface = VK_NULL_HANDLE;
+            const auto vk_instance = static_cast<VkInstance>(instance);
+            const auto create = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
+                vkGetInstanceProcAddr(vk_instance, "vkCreateWin32SurfaceKHR"));
+            if (create == nullptr ||
+                create(vk_instance, &info, nullptr, &surface) != VK_SUCCESS) {
+                return false;
+            }
+            *out = ws::gfx::handle_to_u64(surface);
+            return true;
+        };
+#else
         static const char* const kExts[] = {"VK_KHR_surface",
                                             "VK_EXT_headless_surface"};
         ws::gfx::SurfaceSource source;
@@ -96,11 +133,19 @@ public:
             *out = ws::gfx::handle_to_u64(surface);
             return true;
         };
+#endif
         ws::gfx::DeviceOptions options;
         options.enable_validation = true;
         options.want_bindless = true;
         options.bindless_descriptor_limit = 1024;
-        if (!gpu_.init(source, options) || !gpu_.attach_surface()) {
+        const ws::core::Status context = gpu_.init(source, options);
+        if (!context) {
+            MESSAGE("gfx context unavailable: " << context.error().message);
+            return;
+        }
+        const ws::core::Status surface = gpu_.attach_surface();
+        if (!surface) {
+            MESSAGE("gfx device/surface unavailable: " << surface.error().message);
             return;
         }
         device_ = static_cast<VkDevice>(gpu_.device());
@@ -117,6 +162,7 @@ public:
         }
         bindless_ = tier.bindless;
         renderer_ = std::make_unique<Renderer2D>();
+        if (arena_desc != nullptr) renderer_->configure_mesh_arena_for_test(*arena_desc);
         if (!renderer_->init(device_, phys_, gpu_, queue_, family_, pass_,
                              VK_FORMAT_R8G8B8A8_UNORM, tier)) {
             return;
@@ -143,6 +189,9 @@ public:
             vkDestroyRenderPass(device_, pass_, nullptr);
         }
         gpu_.shutdown();
+#if defined(_WIN32)
+        if (hwnd_ != nullptr) DestroyWindow(hwnd_);
+#endif
         ws::core::remove_sink(counter_.get());
     }
 
@@ -225,6 +274,24 @@ public:
     }
 
 private:
+#if defined(_WIN32)
+    bool create_native_window() {
+        WNDCLASSA window_class{};
+        window_class.lpfnWndProc = DefWindowProcA;
+        window_class.hInstance = GetModuleHandleA(nullptr);
+        window_class.lpszClassName = "ws_ui_mesh_gpu";
+        if (RegisterClassA(&window_class) == 0 &&
+            GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            return false;
+        }
+        hwnd_ = CreateWindowExA(0, window_class.lpszClassName, "ui mesh GPU test",
+                                WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+                                window_class.hInstance, nullptr);
+        return hwnd_ != nullptr;
+    }
+    HWND hwnd_ = nullptr;
+#endif
+
     bool build_targets() {
         // Render pass: RGBA8 color (-> transfer src) + the Gpu's depth format.
         VkAttachmentDescription att[2]{};
@@ -387,9 +454,10 @@ bool near_clear(const Rgba& p) {
 // Each case runs under both texture tiers (chunked always; bindless when the
 // device offers it). A missing device skips with a message.
 template <class Body>
-void for_each_tier(Body&& body) {
+void for_each_tier(Body&& body,
+                   const ws::gfx::BufferArenaDesc* arena_desc = nullptr) {
     for (const bool force_chunked : {true, false}) {
-        Rig rig(force_chunked);
+        Rig rig(force_chunked, arena_desc);
         if (!rig.up) {
             MESSAGE("no Vulkan device / headless surface - skipped");
             return;
@@ -990,4 +1058,148 @@ TEST_CASE("gpu: shadows follow a moving caster") {
         }
         CHECK(rig.validation_messages() == 0);
     });
+}
+
+TEST_CASE("gpu: mesh arena grows, retires, compacts, and preserves shadow draws") {
+    ws::gfx::BufferArenaDesc desc;
+    desc.block_size = 2048;
+    desc.staging_capacity = 128;  // every cube grows the retained slot
+    desc.staging_slots = 2;
+    desc.alignment = 256;
+    for_each_tier([&desc](Rig& rig) {
+        Renderer2D& r = rig.r();
+        const auto cube = r.create_mesh(generate_cube(60.0f));
+        const auto filler = r.create_mesh(generate_cube(60.0f));
+        const auto spare = r.create_mesh(generate_cube(60.0f));
+        const auto plate = r.create_mesh(generate_plane(150.0f, 1));
+        REQUIRE(cube);
+        REQUIRE(filler);
+        REQUIRE(spare);
+        REQUIRE(plate);
+        CHECK(r.mesh_arena_stats_for_test().blocks == 2u);
+
+        r.frame_begin(kW, kH);
+        r.begin(Camera3D{});
+        for (const float x : {-75.0f, 0.0f, 75.0f}) {
+            Transform3D transform;
+            transform.translation[0] = x;
+            const Mesh handle = x < 0.0f ? *cube : (x == 0.0f ? *filler : *spare);
+            r.draw_mesh(handle, transform, MeshMaterial{});
+        }
+        r.frame_end();
+        REQUIRE(r.mesh_commands().size() == 3u);
+        const auto& first = r.mesh_commands()[0];
+        const auto& second = r.mesh_commands()[1];
+        const auto& third = r.mesh_commands()[2];
+        CHECK(first.gpu_buffer == second.gpu_buffer);
+        CHECK(third.gpu_buffer != first.gpu_buffer);
+        CHECK(first.gpu_vertex_offset == 0u);
+        CHECK(second.gpu_vertex_offset > first.gpu_vertex_offset);
+        CHECK(second.gpu_index_offset - second.gpu_vertex_offset == 24u * 32u);
+        const std::uint64_t original_cube_buffer = first.gpu_buffer;
+        rig.render(rig.bindless() ? "arena_growth_bindless" : "arena_growth_chunked");
+        CHECK_FALSE(near_clear(rig.px(85, 120)));
+        CHECK_FALSE(near_clear(rig.px(160, 120)));
+        CHECK_FALSE(near_clear(rig.px(235, 120)));
+
+        const ShadowScene scene{*cube, *plate};
+        REQUIRE(r.set_light(overhead_light(true)));
+        draw_shadow_scene(r, scene, true, true);
+        rig.render();
+        CHECK(rig.px(160, 125).r < 110);
+
+        REQUIRE(r.destroy_mesh(*filler));
+        const std::uint64_t uploads_before_idle = r.mesh_arena_stats_for_test().uploads;
+        for (int i = 0; i < 3; ++i) {
+            r.frame_begin(kW, kH);
+            r.frame_end();
+            rig.render();
+        }
+        const auto compacted = r.mesh_arena_stats_for_test();
+        CHECK(compacted.compactions >= 1u);
+        CHECK(compacted.capacity_bytes < 2u * desc.block_size);
+        CHECK(compacted.uploads == uploads_before_idle);
+
+        draw_shadow_scene(r, scene, true, true);
+        REQUIRE(r.mesh_commands().size() == 2u);
+        CHECK(r.mesh_commands()[1].gpu_buffer != original_cube_buffer);
+        rig.render(rig.bindless() ? "arena_compacted_bindless"
+                                  : "arena_compacted_chunked");
+        CHECK(rig.px(160, 125).r < 110);  // shadow binding followed the relocation
+        CHECK(rig.px(235, 125).r > 200);
+        CHECK(rig.px(160, 40).r > 200);
+
+        for (int i = 0; i < 3; ++i) {  // reclaim the old whole buffer as well
+            r.frame_begin(kW, kH);
+            r.frame_end();
+            rig.render();
+        }
+        CHECK(r.mesh_arena_stats_for_test().uploads == uploads_before_idle);
+        CHECK(rig.validation_messages() == 0);
+    }, &desc);
+}
+
+namespace {
+
+VoxelMeshData gpu_voxel_quad() {
+    VoxelMeshData data;
+    data.vertices.resize(4);
+    const std::uint16_t positions[4][3] = {
+        {0, 0, 0}, {64, 0, 0}, {64, 64, 0}, {0, 64, 0}};
+    for (std::size_t i = 0; i < data.vertices.size(); ++i) {
+        for (int axis = 0; axis < 3; ++axis) {
+            data.vertices[i].pos[axis] = positions[i][axis];
+        }
+        data.vertices[i].uv[0] = i == 1 || i == 2 ? 1 : 0;
+        data.vertices[i].uv[1] = i >= 2 ? 1 : 0;
+        data.vertices[i].face = VoxelFace::negative_z;
+        data.vertices[i].ao = 3;
+    }
+    data.indices = {0, 2, 1, 0, 3, 2};  // front face toward the default -Z eye
+    return data;
+}
+
+}  // namespace
+
+TEST_CASE("gpu: packed meshes share arena blocks and draw at nonzero offsets") {
+    ws::gfx::BufferArenaDesc desc;
+    desc.block_size = 512;  // two aligned 72-byte payloads per block
+    desc.staging_capacity = 32;
+    desc.staging_slots = 2;
+    desc.alignment = 256;
+    for_each_tier([](Rig& rig) {
+        Renderer2D& r = rig.r();
+        const auto first = r.create_voxel_mesh(gpu_voxel_quad());
+        const auto second = r.create_voxel_mesh(gpu_voxel_quad());
+        const auto third = r.create_voxel_mesh(gpu_voxel_quad());
+        REQUIRE(first);
+        REQUIRE(second);
+        REQUIRE(third);
+        CHECK(r.mesh_arena_stats_for_test().blocks == 2u);
+
+        r.frame_begin(kW, kH);
+        r.begin(Camera3D{});
+        std::size_t index = 0;
+        for (const VoxelMesh mesh : {*first, *second, *third}) {
+            Transform3D transform;
+            transform.translation[0] = static_cast<float>(index) * 100.0f - 132.0f;
+            transform.translation[1] = -32.0f;
+            r.draw_voxel_mesh(mesh, transform, MeshMaterial{});
+            ++index;
+        }
+        r.frame_end();
+        REQUIRE(r.mesh_commands().size() == 3u);
+        CHECK(r.mesh_commands()[0].gpu_buffer == r.mesh_commands()[1].gpu_buffer);
+        CHECK(r.mesh_commands()[2].gpu_buffer != r.mesh_commands()[0].gpu_buffer);
+        CHECK(r.mesh_commands()[1].gpu_vertex_offset == 256u);
+        CHECK(r.mesh_commands()[1].gpu_index_offset == 256u + 4u * 12u);
+        rig.render(rig.bindless() ? "arena_voxel_bindless" : "arena_voxel_chunked");
+        // The default projection places the three quad centers at these
+        // pixels. Sampling each interior proves both blocks and the nonzero
+        // vertex/index offsets supply valid geometry.
+        CHECK_FALSE(near_clear(rig.px(96, 120)));
+        CHECK_FALSE(near_clear(rig.px(160, 120)));
+        CHECK_FALSE(near_clear(rig.px(224, 120)));
+        CHECK(rig.validation_messages() == 0);
+    }, &desc);
 }

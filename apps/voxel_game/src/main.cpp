@@ -417,7 +417,7 @@ class VoxelApp final : public ws::ui::App {
         }
       }
     }
-    voxel_renderer_.process_completed(session_.world(), 2, &timings);
+    voxel_renderer_.process_completed(session_.world(), &timings);
 
     const r2d::FrameSize frame = r2d::frame_size();
     const float fw = frame.width, fh = frame.height;

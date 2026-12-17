@@ -34,6 +34,7 @@
 #include "player.hpp"
 #include "texture_atlas.hpp"
 #include "ui_theme.hpp"
+#include "upload_budget.hpp"
 #include "world.hpp"
 
 namespace voxel {
@@ -122,11 +123,14 @@ class VoxelRenderer {
   std::size_t request_dirty(World& world, std::size_t max_jobs = 4);
   // Updates the world-space X/Z origin used to prioritize queued mesh jobs.
   void set_priority_origin(float x, float z);
-  // Drains up to `max_jobs` finished CPU meshes into GPU meshes. A failed,
-  // cancelled or content-stale job returns the chunk to dirty instead of
-  // uploading it or stranding the lifecycle in meshing.
-  void process_completed(World& world, std::size_t max_jobs = 2,
+  // Admits completed meshes by packed upload bytes and a separate result cap.
+  // Unadmitted results stay cached at their mesher address for a later update.
+  void process_completed(World& world,
                          perf::FrameTimings* timings = nullptr);
+  void set_upload_budget(MeshUploadBudget budget) { upload_budget_ = budget; }
+  [[nodiscard]] const MeshUploadBudget& upload_budget() const {
+    return upload_budget_;
+  }
   void rebuild_all(World& world,
                    perf::FrameTimings* timings = nullptr);
   // ChunkStreamer's pre-unload callback: cancel/forget the CPU job and retire
@@ -199,6 +203,7 @@ class VoxelRenderer {
   // Atomic replacement staging; capacity is retained between chunk uploads.
   std::vector<ChunkMesh> replacement_scratch_;
   AsyncChunkMesher async_mesher_;
+  MeshUploadBudget upload_budget_{};
   float priority_x_ = 0.0f;
   float priority_z_ = 0.0f;
   std::vector<SectionCoord> dirty_scratch_;

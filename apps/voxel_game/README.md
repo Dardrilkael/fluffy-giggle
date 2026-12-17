@@ -439,9 +439,11 @@ production-plan task that changes ownership or behavior edits this list
   Crack/target overlays still use generic 32-byte `Vertex3D`. Both families
   share one directional light and one fitted orthographic shadow map (opt-in
   for benchmark experiments only, disabled in the normal scene). There is no
-  instancing, indirect draw, device-local suballocation or distant LOD yet
-  (plan Phase 4); mesh buffers remain host-visible, one allocation per mesh.
-  T2.5 chose two 16×64×16 sections per 128-high column; its CPU
+  instancing, indirect draw or distant LOD yet (plan Phase 4). Generic and
+  packed meshes share large device-local arena blocks with reusable fenced
+  staging, explicit vertex/index offsets and frames-in-flight retirement;
+  compaction relocates into fresh blocks rather than overwriting recorded
+  ranges. T2.5 chose two 16×64×16 sections per 128-high column; its CPU
   staging/visibility metrics are not GPU frame percentiles. Packed shadow
   compilation is lazy, and shadow-enabled correctness on the old-AMD reference
   driver remains unproven. Windows GPU readback checks packed/generic cubes,
@@ -467,6 +469,22 @@ production-plan task that changes ownership or behavior edits this list
   distance-64 regression still uses the legacy 64-high generator, so its
   startup/geometry figures are not interchangeable with the production-layout
   benchmark. No declared-target-GPU p95/p99 or hitch acceptance exists yet.
+- T4.4 replaces per-mesh host-visible allocations with shared device-local
+  arena storage and replaces the two-result upload rule with 1 MiB/update,
+  4 MiB bounded carry and eight results/update; an oversized first result still
+  makes progress. Terminal results remain cached until admitted, stale results
+  cost zero upload bytes, and a failed multi-class replacement preserves the
+  previous complete section. Headless and real-GPU tests cover budget carry,
+  growth, staged offsets, compaction, retirement, failure/retry and zero idle
+  uploads. Matching settled-512 Release captures retain 2,740 draws and GPU p95
+  changes only +0.26%, but update/wall p95 regresses from 12.322/14.476 to
+  17.522/19.496 ms (+42.20%/+34.68%). Settled 128 update/wall p95 also regresses
+  48.28%/21.75%; 256 improves both with wide run-to-run tails, and standard 512
+  remains a streaming transient. These are unresolved reference-host costs,
+  not a uniform optimization win. Per-mesh submission and automatic-compaction
+  attribution, dedicated VRAM, moving/edit workloads and declared-target
+  acceptance remain open. See `benchmark-results/voxel-t44/` for every
+  percentile, range, upload and process-memory value.
 
 **Input, UI, platforms**
 - Mouse look is free-cursor (window-edge clamped): the shell has no

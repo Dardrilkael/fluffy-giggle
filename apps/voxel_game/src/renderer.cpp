@@ -452,21 +452,17 @@ bool VoxelRenderer::upload_result(
   return true;
 }
 
-void VoxelRenderer::process_completed(World& world, std::size_t max_jobs,
+void VoxelRenderer::process_completed(World& world,
                                       perf::FrameTimings* timings) {
-  std::size_t count = 0;
+  upload_budget_.begin_update();
   world.for_each_chunk([&](int cx, int cz) {
     Chunk* chunk = world.find_chunk(cx, cz);
     if (chunk == nullptr) return;
-    for (int cy = 0; cy < kVerticalSections && count < max_jobs; ++cy) {
+    for (int cy = 0; cy < kVerticalSections; ++cy) {
       const std::uint32_t bit = section_bit(cy);
-      float mesh_ms = 0.0f;
-      std::uint32_t vertices = 0;
-      std::uint32_t indices = 0;
-      if (!async_mesher_.take_completed(cx, cy, cz, cpu_mesh_scratch_,
-                                        mesh_ms, vertices, indices)) {
-        // A consumed failure/cancellation, or admission displacement, leaves
-        // no handle. Its section still owes geometry and can be rescheduled.
+      const auto polled = async_mesher_.poll_completed(cx, cy, cz);
+      if (polled == AsyncChunkMesher::CompletionPoll::none) continue;
+      if (polled == AsyncChunkMesher::CompletionPoll::consumed) {
         if ((chunk->meshing_sections & bit) != 0 &&
             !async_mesher_.has_job(cx, cy, cz)) {
           chunk->meshing_sections &= ~bit;
@@ -475,7 +471,21 @@ void VoxelRenderer::process_completed(World& world, std::size_t max_jobs,
         }
         continue;
       }
-      ++count;  // one bounded completion integration, including a stale Result
+      const std::uint64_t bytes =
+          async_mesher_.completed_upload_bytes(cx, cy, cz);
+      const bool content_stale = (chunk->mesh_dirty_sections & bit) != 0;
+      // Stale results still consume an integration slot, but no upload bytes.
+      if (!upload_budget_.admit(content_stale ? 0 : bytes)) {
+        continue;  // remains cached at this address
+      }
+
+      float mesh_ms = 0.0f;
+      std::uint32_t vertices = 0;
+      std::uint32_t indices = 0;
+      if (!async_mesher_.take_completed(cx, cy, cz, cpu_mesh_scratch_,
+                                        mesh_ms, vertices, indices)) {
+        continue;
+      }
       if (timings != nullptr) {
         timings->cpu_mesh_ms += mesh_ms;
         timings->mesh_vertices += vertices;

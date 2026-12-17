@@ -227,10 +227,10 @@ ws::core::Status Renderer2D::destroy_mesh_entry(r3d::Mesh mesh,
     // LATER draw.
     if (entry.gpu_buffer != 0) {
         mesh_retire_queue_.push_back(
-            {entry.gpu_buffer, entry.gpu_allocation,
-             frame_index_ + kMaxFramesInFlight + 1});
+            {entry.gpu_allocation, frame_index_ + kMaxFramesInFlight + 1});
         entry.gpu_buffer = 0;
         entry.gpu_allocation = 0;
+        entry.gpu_vertex_offset = 0;
         entry.gpu_index_offset = 0;
     }
     entry.vertices.clear();
@@ -286,6 +286,7 @@ void Renderer2D::record_mesh(const r3d::MeshMaterial& material,
                                           : entry.vertices.size());
     cmd.index_count = static_cast<std::uint32_t>(entry.indices.size());
     cmd.gpu_buffer = entry.gpu_buffer;
+    cmd.gpu_vertex_offset = entry.gpu_vertex_offset;
     cmd.gpu_index_offset = entry.gpu_index_offset;
     mesh_commands_.push_back(cmd);
 }

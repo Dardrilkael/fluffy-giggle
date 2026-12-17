@@ -2214,6 +2214,114 @@ TEST_CASE("async mesher: a newer request invalidates a published result") {
     CHECK(result[tile].indices == expected[tile].indices);
 }
 
+TEST_CASE("upload budget: carries bytes, caps results, and admits one oversized first") {
+  voxel::MeshUploadBudget budget;
+  budget.bytes_per_update = 100;
+  budget.max_carried_bytes = 250;
+  budget.max_results = 2;
+  budget.begin_update();
+  CHECK(budget.available_bytes == 100);
+  CHECK(budget.admit(60));
+  CHECK(budget.available_bytes == 40);
+  CHECK_FALSE(budget.admit(60));
+  CHECK(budget.admit(40));
+  CHECK_FALSE(budget.admit(0));  // independent result cap
+  budget.begin_update();
+  CHECK(budget.available_bytes == 100);
+  CHECK(budget.admit(1000));     // explicit oversized-first progress rule
+  CHECK(budget.available_bytes == 0);
+  budget.begin_update();
+  CHECK(budget.admit(10));
+  budget.begin_update();
+  budget.begin_update();
+  budget.begin_update();
+  CHECK(budget.available_bytes == 250);
+  budget.bytes_per_update = UINT64_MAX;
+  budget.begin_update();
+  CHECK(budget.available_bytes == 250);  // saturating carry
+}
+
+TEST_CASE("async mesher: a ready result waits for byte admission without re-taking") {
+  voxel::World world;
+  voxel::Chunk& chunk = world.load_chunk(0, 0);
+  (void)chunk;
+  REQUIRE(world.set_block(2, 2, 2, voxel::Block::stone));
+  ws::jobs::JobSystem jobs;
+  voxel::AsyncChunkMesher mesher{jobs};
+  REQUIRE(mesher.request(world, 0, 0, 0));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  auto state = voxel::AsyncChunkMesher::CompletionPoll::none;
+  while (std::chrono::steady_clock::now() < deadline) {
+    state = mesher.poll_completed(0, 0, 0);
+    if (state != voxel::AsyncChunkMesher::CompletionPoll::none) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE(state == voxel::AsyncChunkMesher::CompletionPoll::ready);
+  const std::uint64_t bytes = mesher.completed_upload_bytes(0, 0, 0);
+  CHECK(bytes > 0);
+  CHECK(mesher.completed_upload_bytes(0, 0, 0) == bytes);
+  CHECK(mesher.poll_completed(0, 0, 0) ==
+        voxel::AsyncChunkMesher::CompletionPoll::ready);
+  CHECK(mesher.has_job(0, 0, 0));
+  CHECK(mesher.stats().completed == 1);
+  std::vector<voxel::CpuMeshData> result;
+  float mesh_ms = 0;
+  std::uint32_t vertices = 0, indices = 0;
+  REQUIRE(mesher.take_completed(0, 0, 0, result, mesh_ms, vertices, indices));
+  CHECK(mesher.completed_upload_bytes(0, 0, 0) == 0);
+  CHECK_FALSE(mesher.has_job(0, 0, 0));
+  CHECK(mesher.stats().completed == 0);
+}
+
+TEST_CASE("async mesher: a replacement invalidates its unadmitted cached result") {
+  voxel::World world;
+  (void)world.load_chunk(0, 0);
+  REQUIRE(world.set_block(2, 2, 2, voxel::Block::stone));
+  ws::jobs::JobSystem jobs;
+  voxel::AsyncChunkMesher mesher{jobs};
+  REQUIRE(mesher.request(world, 0, 0, 0));
+  const auto wait_ready = [&mesher]() {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+      const auto state = mesher.poll_completed(0, 0, 0);
+      if (state == voxel::AsyncChunkMesher::CompletionPoll::ready) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+  };
+  REQUIRE(wait_ready());
+  const std::uint64_t first_bytes = mesher.completed_upload_bytes(0, 0, 0);
+  CHECK(first_bytes > 0);
+
+  REQUIRE(world.set_block(3, 2, 2, voxel::Block::stone));
+  REQUIRE(mesher.request(world, 0, 0, 0));
+  CHECK(mesher.stats().stale_discarded == 1);
+  CHECK(mesher.completed_upload_bytes(0, 0, 0) == 0);
+  REQUIRE(wait_ready());
+  std::vector<voxel::CpuMeshData> result;
+  float mesh_ms = 0;
+  std::uint32_t vertices = 0, indices = 0;
+  REQUIRE(mesher.take_completed(0, 0, 0, result, mesh_ms, vertices, indices));
+  CHECK(mesher.stats().stale_discarded == 1);
+  CHECK(mesher.stats().completed == 0);
+}
+
+TEST_CASE("upload budget: an idle renderer performs no upload work") {
+  voxel::World world;
+  ws::jobs::JobSystem jobs;
+  voxel::VoxelRenderer renderer{jobs};
+  renderer.set_upload_budget({10, 25, 2, 0, 0});
+  for (int update = 0; update < 4; ++update) {
+    voxel::perf::FrameTimings timings;
+    renderer.process_completed(world, &timings);
+    CHECK(timings.upload_bytes == 0);
+    CHECK(timings.mesh_jobs == 0);
+    CHECK(timings.upload_ms == 0);
+  }
+  CHECK(renderer.upload_budget().available_bytes == 25);
+}
+
 TEST_CASE("async mesher: destruction safely joins pending workers") {
   voxel::World world;
   world.generate(0xA51C2u);

@@ -1142,6 +1142,12 @@ bool Renderer2D::create_pipeline(VkRenderPass render_pass) {
 // --- Renderer2D: the mesh path's device half (r3d, Phase 2) -------------------
 
 bool Renderer2D::create_mesh_resources() {
+    const ws::core::Status arena = mesh_arena_.init(*gpu_, mesh_arena_desc_);
+    if (!arena) {
+        ws::core::error("ui: r3d - mesh path disabled (buffer arena): {}",
+                        arena.error().message);
+        return false;
+    }
     // The shadow map's objects first: the scene layout below bakes the
     // comparison sampler in as an immutable sampler.
     if (!create_shadow_resources()) {
@@ -1287,18 +1293,22 @@ void Renderer2D::destroy_mesh_resources() {
     // own partial failures. The caller (shutdown) has already waited the
     // device idle, so nothing below is referenced by a submission.
     for (const MeshEntry& entry : meshes_) {
-        if (entry.gpu_buffer != 0) {
-            gpu_->destroy_buffer(entry.gpu_buffer, entry.gpu_allocation);
+        if (entry.gpu_allocation != 0) {
+            (void)mesh_arena_.release(entry.gpu_allocation);
         }
     }
     for (const MeshRetireEntry& retire : mesh_retire_queue_) {
-        gpu_->destroy_buffer(retire.buffer, retire.allocation);
+        (void)mesh_arena_.release(retire.allocation);
     }
     // The registry dies with its buffers: after a re-init, an old handle's
     // slot is out of the (empty) table and fails the alive check.
     meshes_.clear();
     free_mesh_slots_.clear();
     mesh_retire_queue_.clear();
+    mesh_buffer_retire_queue_.clear();
+    mesh_relocation_scratch_.clear();
+    mesh_buffer_retire_scratch_.clear();
+    mesh_arena_.shutdown();
     for (const SceneSlot& scene : scene_slots_) {
         if (scene.buffer != VK_NULL_HANDLE) {
             gpu_->destroy_buffer(gfx::handle_to_u64(scene.buffer),
@@ -1918,7 +1928,6 @@ void Renderer2D::record_shadow_pass(VkCommandBuffer cmd, uint32_t frame_slot) {
     const VkRect2D scissor{{0, 0}, {shadow_map_size_, shadow_map_size_}};
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-    const VkDeviceSize offset = 0;
     VkPipeline bound_shadow = VK_NULL_HANDLE;
     for (const MeshCommand& m : mesh_commands_) {
         if (!m.casts_shadow || m.gpu_buffer == 0 || m.index_count == 0) {
@@ -1947,7 +1956,7 @@ void Renderer2D::record_shadow_pass(VkCommandBuffer cmd, uint32_t frame_slot) {
         vkCmdPushConstants(cmd, shadow_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT,
                            0, static_cast<uint32_t>(sizeof push), &push);
         const VkBuffer buffer = gfx::handle_from_u64<VkBuffer>(m.gpu_buffer);
-        vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &offset);
+        vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &m.gpu_vertex_offset);
         vkCmdBindIndexBuffer(cmd, buffer, m.gpu_index_offset, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, m.index_count, 1, 0, 0, 0);
     }
@@ -1956,12 +1965,13 @@ void Renderer2D::record_shadow_pass(VkCommandBuffer cmd, uint32_t frame_slot) {
 }
 
 bool Renderer2D::upload_mesh(MeshEntry& entry) {
-    // One host-visible buffer: the vertices at 0, the u32 indices right
-    // after (32- and 12-byte strides both keep the index offset 4-aligned).
-    // Synchronous and valid from on_setup(), like a texture
-    // load. Host-visible rather than staged: a mesh is written once and
-    // read per draw, fine for UI-scale scenes; a device-local staged copy
-    // is the obvious later upgrade behind this one function.
+    // Both strides keep the immediately-following u32 index run 4-aligned.
+    // The staging ring submits on the render queue; later draws are ordered
+    // after these copies without a CPU wait for GPU completion.
+    if (mesh_uploads_before_test_failure_ == 0) return false;
+    if (mesh_uploads_before_test_failure_ != UINT32_MAX) {
+        --mesh_uploads_before_test_failure_;
+    }
     const bool voxel = entry.format == MeshFormat::voxel;
     const std::size_t vertex_count = voxel ? entry.voxel_vertices.size()
                                            : entry.vertices.size();
@@ -1971,41 +1981,73 @@ bool Renderer2D::upload_mesh(MeshEntry& entry) {
     const std::size_t vertex_bytes = vertex_count *
         (voxel ? sizeof(r3d::VoxelVertex) : sizeof(r3d::Vertex3D));
     const std::size_t index_bytes = entry.indices.size() * sizeof(std::uint32_t);
-    gfx::BufferOut buffer{};
-    const ws::core::Status created = gpu_->create_buffer(
-        {static_cast<std::uint64_t>(vertex_bytes + index_bytes),
-         VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT},
-        buffer);
-    if (!created) {
-        ws::core::error("ui: r3d - mesh buffer creation failed ({} vertices, "
+    const void* parts[] = {vertex_data, entry.indices.data()};
+    const std::uint64_t sizes[] = {vertex_bytes, index_bytes};
+    gfx::BufferAllocation allocation{};
+    const ws::core::Status uploaded = mesh_arena_.write(parts, sizes, 2, allocation);
+    if (!uploaded) {
+        ws::core::error("ui: r3d - mesh upload failed ({} vertices, "
                         "{} indices): {}",
                         vertex_count, entry.indices.size(),
-                        created.error().message);
+                        uploaded.error().message);
         return false;
     }
-    auto* bytes = static_cast<unsigned char*>(buffer.mapped);
-    std::memcpy(bytes, vertex_data, vertex_bytes);
-    std::memcpy(bytes + vertex_bytes, entry.indices.data(), index_bytes);
-    gpu_->flush_buffer(buffer.allocation, 0, vertex_bytes + index_bytes);
-    entry.gpu_buffer = buffer.buffer;
-    entry.gpu_allocation = buffer.allocation;
-    entry.gpu_index_offset = vertex_bytes;
-    name_object(VK_OBJECT_TYPE_BUFFER, buffer.buffer,
-                voxel ? "r3d voxel mesh" : "r3d mesh");
+    entry.gpu_buffer = allocation.buffer;
+    entry.gpu_allocation = allocation.id;
+    entry.gpu_vertex_offset = allocation.offset;
+    entry.gpu_index_offset = allocation.offset + vertex_bytes;
     return true;
 }
 
+void Renderer2D::compact_mesh_storage_for_test() {
+    // Relocating a retired-but-still-recorded range would lose its stable ID;
+    // wait until the ordinary allocation retire queue has drained completely.
+    if (!mesh_retire_queue_.empty()) return;
+    const ws::core::Status compacted = mesh_arena_.compact(
+        mesh_relocation_scratch_, mesh_buffer_retire_scratch_);
+    if (!compacted) {
+        ws::core::error("ui: r3d - mesh compaction failed: {}",
+                        compacted.error().message);
+        return;
+    }
+    for (const gfx::BufferRelocation& move : mesh_relocation_scratch_) {
+        for (MeshEntry& entry : meshes_) {
+            if (entry.gpu_allocation != move.id) continue;
+            entry.gpu_buffer = move.allocation.buffer;
+            entry.gpu_index_offset = move.allocation.offset +
+                                     (entry.gpu_index_offset - entry.gpu_vertex_offset);
+            entry.gpu_vertex_offset = move.allocation.offset;
+            break;
+        }
+    }
+    for (const std::uint64_t buffer : mesh_buffer_retire_scratch_) {
+        mesh_buffer_retire_queue_.push_back(
+            {buffer, frame_index_ + kMaxFramesInFlight + 1});
+    }
+}
+
 void Renderer2D::free_retired_meshes() {
-    // free_retired_textures' contract: due once the submission clock
-    // reaches free_at (destroy_mesh stamps now + kMaxFramesInFlight + 1).
+    bool released = false;
     for (auto it = mesh_retire_queue_.begin(); it != mesh_retire_queue_.end();) {
         if (frame_index_ < it->free_at) {
             ++it;
             continue;
         }
-        gpu_->destroy_buffer(it->buffer, it->allocation);
+        (void)mesh_arena_.release(it->allocation);
         it = mesh_retire_queue_.erase(it);
+        released = true;
     }
+    for (auto it = mesh_buffer_retire_queue_.begin();
+         it != mesh_buffer_retire_queue_.end();) {
+        if (frame_index_ < it->free_at) {
+            ++it;
+            continue;
+        }
+        (void)mesh_arena_.reclaim_retired_buffer(it->buffer);
+        it = mesh_buffer_retire_queue_.erase(it);
+    }
+    // Compaction is retirement-driven, not an idle-world scan over every mesh.
+    if (released && mesh_retire_queue_.empty()) compact_mesh_storage_for_test();
 }
 
 bool Renderer2D::upload_texture(const void* pixels, uint32_t width,
@@ -2670,7 +2712,7 @@ void Renderer2D::flush(VkCommandBuffer cmd, uint32_t frame_slot,
             static_cast<uint32_t>(sizeof push), &push);
 
         const VkBuffer buffer = gfx::handle_from_u64<VkBuffer>(m.gpu_buffer);
-        vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &offset);
+        vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &m.gpu_vertex_offset);
         vkCmdBindIndexBuffer(cmd, buffer, m.gpu_index_offset,
                              VK_INDEX_TYPE_UINT32);
         geometry = Geometry::mesh;

@@ -5,8 +5,9 @@ Guidance for Claude Code when working in this library. `libs/gfx` is the
 the instance, the surface (via callback), physical-device/queue selection,
 the device, the VMA allocator, — since phase B — the swapchain and
 frame sync, and — since phase C — the device-memory/object helpers
-(host-write buffers, images, shader modules) ui's renderer draws
-through. `ws::ui` is the only consumer — apps never include this lib.
+(host-write/device-local buffers, images, shader modules) plus the
+VMA-backed mesh buffer arena ui's renderer draws through. `ws::ui` is
+the only consumer — apps never include this lib.
 
 ## The one rule: no Vulkan vocabulary under include/
 
@@ -157,13 +158,39 @@ ABI-class rule above.
 `Gpu`'s memory/object methods (`src/memory.cpp`) are the ops ui's
 renderer needs — sized to exactly its use, nothing speculative:
 
-- **Buffers**: `create_buffer` is the one host-write profile ui has
-  (sequential writes, persistently mapped — the arena + upload-staging
-  shape); `flush_buffer` makes a buffer's writes visible over an
-  explicit `[offset, offset+size)` range, defaulting to the whole
-  allocation (vma may hand back non-coherent memory, so a writer flushes
-  after filling `mapped`); `destroy_buffer` takes the create's handle
-  pair.
+- **Buffers**: `BufferDesc.memory` selects `host_write` (sequential
+  writes, persistently mapped — the old arena + upload-staging shape) or
+  `device_local` (`VMA_MEMORY_USAGE_AUTO` plus an explicit device-local
+  required flag, not host mapped). The field is defaulted and trailing,
+  so existing `{size, usage}` callers retain host-write behavior.
+  `flush_buffer` makes a host buffer's writes visible over an explicit
+  `[offset, offset+size)` range, defaulting to the whole allocation
+  (VMA may hand back non-coherent memory, so a writer flushes after
+  filling `mapped`); `destroy_buffer` takes the create's handle pair.
+- **Mesh buffer arena**: `ws/gfx/buffer_arena.hpp` is Vulkan-free public
+  API over large device-local vertex/index blocks. Stable allocation IDs
+  resolve to shared buffer/byte-offset handles; one payload can contain
+  consecutive parts (vertices then indices). Defaults are 16 MiB blocks,
+  1 MiB staging, four fenced staging slots and 256-byte alignment.
+  Ordinary writes stage, flush and submit copies on the render queue;
+  later same-queue draws are ordered after them without a per-write GPU
+  wait. Acquisition polls fences and waits only if every slot is pending.
+  Oversized writes grow retained staging after its old fence completes.
+- **Retirement is the consumer's contract**: `release(id)` is called only
+  after recorded frames-in-flight no longer reference the allocation.
+  `compact()` relocates a sufficiently reclaimable block into a FRESH
+  block, returns ID -> new allocation mappings and defers the old whole
+  buffer to an explicit retired list. Never compact in place over ranges
+  recorded frames may still read. `reclaim_retired_buffer(buffer)` is the
+  matching frames-in-flight retirement point and accepts only buffers
+  returned by `compact()`. Failed compaction leaves outputs empty and
+  original allocations live. `shutdown()` requires an idle device.
+- **Suballocation**: private `src/buffer_suballocator.h` is pure C++:
+  deterministic first-fit, overflow-safe alignment, adjacent coalescing,
+  internal-fragmentation accounting and checked compaction plans. A free
+  tail is growth capacity in the only block but reclaimable storage when
+  another block exists. Compaction inserts the required transfer/read
+  memory dependencies; queue order alone is not treated as one.
 - **Images**: `create_image` is the one shape ui uploads — device-local
   2D sample targets (one layer, optimal tiling, starting undefined); the
   mip count is the descriptor's — 1 flat, or the full
@@ -177,12 +204,14 @@ renderer needs — sized to exactly its use, nothing speculative:
   device), then requires the device stage; every failure is a `Status`.
   The destroys and the flush are null-tolerant no-ops, so failure-path
   teardown calls them uniformly — and a dead Gpu makes them no-ops too.
+  Arena failures use category `gfx`, codes 504–507, and likewise return
+  `Status` without logging.
 
-Since this phase `ws::ui` links no vma target and no `vk_mem_alloc.h`
-include exists under `libs/ui`: r2d's arenas, staging buffers, textures
-and shader modules all come through these methods, and the public
-`allocator()` getter's only consumers are gfx's own TUs (this file's
-creates, the swapchain's depth image).
+Since this phase `ws::ui` links no VMA target and no `vk_mem_alloc.h`
+include exists under `libs/ui`: r2d's arenas, staging buffers, textures,
+mesh arena and shader modules all come through these methods, and the
+public `allocator()` getter's only consumers are gfx's own TUs (this
+file's creates, the swapchain's depth image).
 
 ## Layout
 
@@ -190,13 +219,16 @@ creates, the swapchain's depth image).
 libs/gfx/
   include/ws/gfx/gpu.hpp        # Gpu, SurfaceSource, DeviceOptions, DescriptorIndexing — PUBLIC, ws/core only
   include/ws/gfx/swapchain.hpp  # Swapchain + Frame + SwapchainOptions, AcquireStatus/PresentStatus, kMaxFramesInFlight
+  include/ws/gfx/buffer_arena.hpp # opaque mesh suballocation/staging/compaction, no Vulkan types
   src/gpu.cpp                   # the bootstrap: instance, selection, device, allocator, teardown
   src/gpu_choice.h              # pure, Vulkan-free decision helpers (the testable half)
   src/swapchain.cpp             # the presentation layer: swapchain, depth, render pass, framebuffers, frame sync
   src/swapchain_choice.h        # pure, Vulkan-free swapchain decisions (the testable half)
   src/memory.cpp                # device memory + object helpers: buffers, images, shader modules
+  src/buffer_arena.cpp          # VMA-backed device-local blocks + fenced staging ring
+  src/buffer_suballocator.h     # pure first-fit/coalescing/fragmentation/compaction planning
   src/vma_impl.cpp              # the workspace's single VMA_IMPLEMENTATION TU (moved from ui)
-  tests/test_gfx.cpp            # headless: the pure helpers + the null-state/lifecycle contracts
+  tests/test_gfx.cpp            # headless: pure helpers/suballocator + null-state/lifecycle contracts
 ```
 
 ## What is NOT here
@@ -213,8 +245,11 @@ ctest --preset debug -R gfx
 ```
 
 Headless by contract: the pure helpers (device choice + the swapchain
-choice tables), the source-shape guards, Gpu's/Swapchain's
-null-state/lifecycle-misuse paths and the phase-C memory/object guards
-(descriptor validation, the device-stage Status, null-tolerant
-destroys) run without a GPU, and no test fakes a Vulkan device — a
-machine-dependent probe is a bug, not coverage.
+choice tables + first-fit allocation/coalescing/fragmentation/compaction
+plans and arithmetic overflow), the source-shape guards,
+Gpu's/Swapchain's/BufferArena's null-state/lifecycle-misuse paths and the
+phase-C memory/object guards (descriptor validation, the device-stage
+Status, null-tolerant destroys) run without a GPU, and no test fakes a
+Vulkan device — a machine-dependent probe is a bug, not coverage. Real
+arena growth, staged offsets, compaction, retirement and idle behavior
+are exercised by ui's opt-in `test_ui_mesh_gpu`, not by a fake gfx test.

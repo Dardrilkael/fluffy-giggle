@@ -6,8 +6,10 @@
 
 #include "gpu_choice.h"        // internal: the pure decision helpers (src/)
 #include "swapchain_choice.h"  // internal: the swapchain decision helpers (src/)
+#include "buffer_suballocator.h"
 
 #include <ws/gfx/gpu.hpp>
+#include <ws/gfx/buffer_arena.hpp>
 #include <ws/gfx/swapchain.hpp>
 
 // gfx's own suite: what runs without a GPU - the pure decision helpers
@@ -406,6 +408,91 @@ TEST_CASE("destroy and flush are null-tolerant no-ops on a dead Gpu") {
     gpu.destroy_buffer(1, 2);
     gpu.destroy_image(1, 2);
     gpu.destroy_shader_module(1);
+}
+
+// --- Device-local suballocation: the pure half --------------------------------
+
+TEST_CASE("buffer suballocator is aligned, first-fit, and coalesces releases") {
+    ws::gfx::BufferSuballocator ranges(1024, 256);
+    ws::gfx::BufferRange a{}, b{}, c{}, overflow{};
+    REQUIRE(ranges.allocate(100, a));
+    REQUIRE(ranges.allocate(200, b));
+    REQUIRE(ranges.allocate(250, c));
+    CHECK(a.offset == 0);
+    CHECK(b.offset == 256);
+    CHECK(c.offset == 512);
+    CHECK(c.size == 256);
+    CHECK(ranges.fragmented_bytes(512) == 0);  // an unused tail is not a hole
+    CHECK_FALSE(ranges.allocate(300, overflow));  // only the 256-byte tail remains
+    ranges.release(b);
+    REQUIRE(ranges.allocate(200, overflow));      // first fit reuses b's hole
+    CHECK(overflow.offset == 256);
+    ranges.release(a);
+    ranges.release(overflow);
+    ranges.release(c);
+    REQUIRE(ranges.free_ranges().size() == 1);
+    CHECK(ranges.free_ranges()[0].offset == 0);
+    CHECK(ranges.free_ranges()[0].size == 1024);
+    CHECK(ranges.fragmented_bytes(768) == 768);  // the old live prefix is reclaimed
+    CHECK(ranges.fragmented_bytes(0) == 0);
+}
+
+TEST_CASE("buffer compaction plans are stable, packed, and non-overlapping") {
+    const std::vector<ws::gfx::BufferRange> live{{768, 256}, {0, 256}, {512, 256}};
+    const auto moves = ws::gfx::BufferSuballocator::compaction_plan(live, 256);
+    REQUIRE(moves.size() == 3);
+    CHECK(moves[0].from == 0);
+    CHECK(moves[0].to == 0);
+    CHECK(moves[1].from == 512);
+    CHECK(moves[1].to == 256);
+    CHECK(moves[2].from == 768);
+    CHECK(moves[2].to == 512);
+    ws::gfx::BufferSuballocator fragmented(1024, 256);
+    ws::gfx::BufferRange a{}, b{}, c{};
+    REQUIRE(fragmented.allocate(256, a));
+    REQUIRE(fragmented.allocate(256, b));
+    REQUIRE(fragmented.allocate(256, c));
+    fragmented.release(b);
+    CHECK(fragmented.fragmented_bytes(768) == 256);
+}
+
+TEST_CASE("buffer allocation arithmetic refuses overflow") {
+    constexpr std::uint64_t max = UINT64_MAX;
+    CHECK(ws::gfx::align_buffer_offset(max, 256) == max);
+    ws::gfx::BufferSuballocator huge(max, 256);
+    ws::gfx::BufferRange out{1, 2};
+    CHECK_FALSE(huge.allocate(max - 127, out));
+    CHECK(out.offset == 0);
+    CHECK(out.size == 0);
+    const std::vector<ws::gfx::BufferRange> live{{0, max - 255},
+                                                  {max - 255, 256}};
+    std::vector<ws::gfx::BufferMove> moves{{1, 2, 3}};
+    CHECK_FALSE(ws::gfx::BufferSuballocator::try_compaction_plan(
+        live, 256, moves));
+    CHECK(moves.empty());
+}
+
+TEST_CASE("buffer arena validates calls without faking a device") {
+    ws::gfx::Gpu gpu;
+    ws::gfx::BufferArena arena;
+    CHECK_FALSE(arena.init(gpu));
+    std::uint32_t bytes = 7;
+    const void* parts[] = {&bytes};
+    const std::uint64_t sizes[] = {sizeof bytes};
+    ws::gfx::BufferAllocation allocation{1, 2, 3, 4};
+    const auto written = arena.write(parts, sizes, 1, allocation);
+    CHECK_FALSE(written);
+    CHECK(allocation.id == 0);
+    CHECK_FALSE(arena.write(nullptr, nullptr, 0, allocation));
+    CHECK_FALSE(arena.release(1));
+    CHECK_FALSE(arena.reclaim_retired_buffer(2));
+    std::vector<ws::gfx::BufferRelocation> moves;
+    std::vector<std::uint64_t> retired;
+    CHECK_FALSE(arena.compact(moves, retired));
+    CHECK(moves.empty());
+    CHECK(retired.empty());
+    CHECK(arena.stats().blocks == 0);
+    arena.shutdown();
 }
 
 // --- Swapchain's null-state contract (no device, never created) ---------------

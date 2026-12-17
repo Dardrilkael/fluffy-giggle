@@ -491,8 +491,27 @@ reduce settled-512 draws 65.70% and update/wall p95 12.03%/24.36%, with GPU p95
 and a transient-512 GPU regression: the small-scene GPU cost is consistent with
 added atlas fragment work, but whole-command-buffer timestamps prove no stage
 attribution, and the 256 update-tail cause remains unresolved. Complete numbers
-and anomalies are in `benchmark-results/voxel-t43/`. Host-visible per-mesh buffers
-and external rendering acceptance remain unchanged; T4.4 has not started.
+and anomalies are in `benchmark-results/voxel-t43/`; those measurements predate
+T4.4's storage and upload-policy change.
+
+T4.4 adds Vulkan-free `ws::gfx::BufferArena`: stable IDs suballocate generic and
+packed meshes from large device-local blocks, with separate vertex/index byte
+offsets, reusable fenced staging and same-queue copies. r3d retires
+suballocations after frames in flight; compaction relocates into fresh blocks,
+updates main/shadow bindings and retires old whole buffers separately. The app
+replaces its two-result upload rule with 1 MiB/update, 4 MiB bounded carry and
+eight results/update (one oversized first result makes progress); stale results
+cost an integration slot but zero upload bytes. Terminal results remain cached
+in address-keyed mesher entries until admitted, and every replacement class
+must succeed before old geometry is destroyed. Deterministic failure injection
+proves a failed second class preserves the old section and a later retry
+commits. CPU suites cover carry/saturation/caching/idle behavior; real-GPU
+suites cover growth, staged offsets, compaction and retirement in both tiers.
+Twelve accepted Release captures retain 2,740 settled-512 draws and GPU p95
++0.26%, but update/wall p95 regresses 42.20%/34.68%; 128 update/wall and
+transient-512 update/wall also regress. The causes are unresolved, not inferred
+from whole-buffer timestamps. Full data is in `benchmark-results/voxel-t44/`;
+declared-target and external acceptance remain open.
 
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the

@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -80,9 +81,14 @@ class AsyncChunkMesher {
     } else {
       if (found->second.job.busy()) {
         ++coalesced_;
-      } else if (found->second.job.state() == ws::jobs::JobState::done) {
-        // A completed, untaken mesh is invalidated by the newer snapshot.
+      } else if (found->second.ready.has_value() ||
+                 found->second.job.state() == ws::jobs::JobState::done) {
+        // A cached or untaken terminal mesh is invalidated by the newer snapshot.
         ++stale_discarded_;
+      }
+      if (found->second.ready.has_value()) {
+        found->second.scratch = std::move(found->second.ready->classes);
+        found->second.ready.reset();
       }
       found->second.job.request_cancel();
     }
@@ -118,36 +124,58 @@ class AsyncChunkMesher {
     return request(world, cx, 0, cz);
   }
 
-  // Takes the newest completed Result directly from its job handle. There is
-  // deliberately no completion callback: polling is bounded by the renderer's
-  // upload budget and no worker ever calls into this object.
-  bool take_completed(int cx, int cy, int cz, std::vector<CpuMeshData>& out,
-                      float& mesh_ms, std::uint32_t& vertex_count,
-                      std::uint32_t& index_count) {
-    const SectionCoord address{cx, cy, cz};
-    auto found = entries_.find(address);
-    if (found == entries_.end()) return false;
+  // Converts a terminal handle at most once into the address-keyed ready cache.
+  // `ready` can wait for byte admission without a second unbounded app queue;
+  // `consumed` means a failed, cancelled, or stale result was discarded.
+  enum class CompletionPoll : std::uint8_t { none, ready, consumed };
+  CompletionPoll poll_completed(int cx, int cy, int cz) {
+    auto found = entries_.find(SectionCoord{cx, cy, cz});
+    if (found == entries_.end()) return CompletionPoll::none;
     Entry& entry = found->second;
+    if (entry.ready.has_value()) return CompletionPoll::ready;
     const ws::jobs::JobState state = entry.job.state();
     if (state != ws::jobs::JobState::done &&
         state != ws::jobs::JobState::failed &&
         state != ws::jobs::JobState::cancelled) {
-      return false;
+      return CompletionPoll::none;
     }
     auto result = entry.job.take();
     entry.job = {};
-    if (!result) return false;
+    if (!result) return CompletionPoll::consumed;
     if (result->revision != entry.revision) {
       ++stale_discarded_;
-      return false;
+      return CompletionPoll::consumed;
     }
-    out.swap(result->classes);
-    mesh_ms = result->mesh_ms;
-    vertex_count = result->vertex_count;
-    index_count = result->index_count;
-    // The consumer handed its previous class vectors back through `out`;
-    // retain them for this chunk's next job instead of allocating per edit.
-    entry.scratch.swap(result->classes);
+    entry.ready.emplace(std::move(*result));
+    return CompletionPoll::ready;
+  }
+
+  [[nodiscard]] std::uint64_t completed_upload_bytes(int cx, int cy, int cz) {
+    auto found = entries_.find(SectionCoord{cx, cy, cz});
+    if (found == entries_.end() || !found->second.ready.has_value()) return 0;
+    std::uint64_t bytes = 0;
+    for (const CpuMeshData& geometry : found->second.ready->classes) {
+      bytes += static_cast<std::uint64_t>(geometry.vertices.size()) * 12u +
+               static_cast<std::uint64_t>(geometry.indices.size()) * 4u;
+    }
+    return bytes;
+  }
+
+  bool take_completed(int cx, int cy, int cz, std::vector<CpuMeshData>& out,
+                      float& mesh_ms, std::uint32_t& vertex_count,
+                      std::uint32_t& index_count) {
+    auto found = entries_.find(SectionCoord{cx, cy, cz});
+    if (found == entries_.end() ||
+        poll_completed(cx, cy, cz) != CompletionPoll::ready) return false;
+    Entry& entry = found->second;
+    MeshResult result = std::move(*entry.ready);
+    entry.ready.reset();
+    out.swap(result.classes);
+    mesh_ms = result.mesh_ms;
+    vertex_count = result.vertex_count;
+    index_count = result.index_count;
+    // Retain the consumer's previous vectors for this section's next job.
+    entry.scratch.swap(result.classes);
     return true;
   }
 
@@ -162,7 +190,8 @@ class AsyncChunkMesher {
   // meshing section back into its dirty state instead of stranding it there.
   [[nodiscard]] bool has_job(int cx, int cy, int cz) const {
     const auto found = entries_.find(SectionCoord{cx, cy, cz});
-    return found != entries_.end() && !found->second.job.null();
+    return found != entries_.end() &&
+           (found->second.ready.has_value() || !found->second.job.null());
   }
 
   [[nodiscard]] bool has_job(int cx, int cz) const {
@@ -201,7 +230,8 @@ class AsyncChunkMesher {
     out.tracked = entries_.size();
     for (const auto& [address, entry] : entries_) {
       if (entry.job.busy()) ++out.queued;
-      if (entry.job.state() == ws::jobs::JobState::done) ++out.completed;
+      if (entry.ready.has_value() ||
+          entry.job.state() == ws::jobs::JobState::done) ++out.completed;
     }
     out.coalesced = coalesced_;
     out.stale_discarded = stale_discarded_;
@@ -223,6 +253,7 @@ class AsyncChunkMesher {
   struct Entry {
     std::uint64_t revision = 0;
     ws::jobs::JobHandle<MeshResult> job{};
+    std::optional<MeshResult> ready;
     std::vector<CpuMeshData> scratch;
   };
   using EntryBook = std::map<SectionCoord, Entry>;

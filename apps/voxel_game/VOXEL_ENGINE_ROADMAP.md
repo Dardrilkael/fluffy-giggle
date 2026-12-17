@@ -83,7 +83,9 @@ regression in edit-time p95 frame time.
 - [x] Immutable chunk-plus-halo snapshots before worker dispatch.
 - [x] Worker thread meshes snapshots only; no renderer/GPU access.
 - [x] Discard results whose source revision is stale.
-- [x] Render-thread upload with a two-chunk-per-frame job budget.
+- [x] Render-thread upload with bounded carry, a measured byte budget and an
+  independent completed-result cap (T4.4 supersedes the original two-result
+  limiter).
 - [x] Prioritize queued chunks by current player X/Z distance at worker dequeue time; initial generation remains synchronous.
 - [x] Join worker before releasing snapshots during shutdown.
 - [x] Extract the bounded worker queue into a CPU-only AsyncChunkMesher;
@@ -413,16 +415,51 @@ per-pass measurements. Later rendering tasks must compare against the matching
   changes +0.26%, and peak private process memory falls 1.14%. Settled 128/256
   GPU p95 instead regresses 52.89%/37.23%; their update/wall regressions and
   transient-512 GPU regression are retained and analyzed rather than hidden.
-- [ ] Isolate the unresolved reference-host 256 update-tail regression and
-  execute declared-target frame/hitch acceptance. The atlas's added fragment
-  work is consistent with the measured small-scene GPU cost, but whole-command-
-  buffer timestamps do not prove per-stage causation. Buffers remain host-visible;
-  T4.4 device-local/staging/suballocation work has not started.
+- [ ] Isolate the reference-host update-tail regressions and execute
+  declared-target frame/hitch acceptance. The atlas's added fragment work is
+  consistent with the measured small-scene GPU cost, but whole-command-buffer
+  timestamps do not prove per-stage causation. T4.4's captures below supersede
+  the buffer/upload policy, not this unresolved attribution work.
 
 The twelve accepted captures, all percentiles/ranges, upload accounting and the
 failed-then-repeated extended launch are recorded in
 `benchmark-results/voxel-t43/` and
 `AGENT_TASKS/reports/2026-12-15-voxel-t43-render-classes/REPORT.md`.
+
+### 14 — device-local mesh arenas and byte-budgeted uploads (T4.4)
+
+- [x] Add explicit host-write/device-local `ws::gfx` buffer profiles and a
+  Vulkan-free VMA-backed `BufferArena` with stable allocation IDs, shared
+  buffer/offset handles, deterministic first-fit/coalescing, reusable fenced
+  staging and overflow-checked fresh-block compaction plans.
+- [x] Upload generic and packed meshes into large device-local blocks; bind
+  explicit vertex/index offsets in main and shadow paths. Retire suballocations
+  after frames in flight, compact only after due releases, update live bindings
+  and retire old whole buffers separately. Idle frames perform no uploads or
+  all-block compaction scans.
+- [x] Replace the two-result upload limiter with 1 MiB/update, 4 MiB bounded
+  carry and eight results/update; one oversized first result makes progress.
+  Cache terminal results in existing address-keyed mesher entries until
+  admitted. Stale results consume an integration slot but no upload bytes.
+- [x] Preserve all-class atomic replacement. A deterministic second-class
+  upload failure leaves the old section handles/order intact; a later complete
+  retry retires the old handles only at commit. Growth, nonzero offsets,
+  compaction, retirement and idle behavior run on the real GPU in both tiers.
+- [x] Repeat the standard/extended Release protocol. Settled 512 retains 2,740
+  draws and 1,323 visible sections, with GPU p95 +0.26%, but update/wall p95
+  regresses 42.20%/34.68%; settled 128 update/wall p95 regresses
+  48.28%/21.75%, while 256 improves 19.97%/6.09% with wide run ranges. Standard
+  512 remains a different streaming transient. Startup upload cost and process
+  memory changes are retained in the complete comparison.
+- [ ] Profile and isolate the new owner-thread/upload p95 costs (including
+  per-mesh copy submissions and automatic compaction), then execute the
+  declared-target frame/hitch gate. Existing counters and whole-command-buffer
+  timestamps do not establish their cause; no performance acceptance is
+  inferred from structural completion.
+
+The twelve accepted captures, exact per-run values/ranges and all regressions
+are in `benchmark-results/voxel-t44/` and
+`AGENT_TASKS/reports/2026-12-16-voxel-t44-device-local-uploads/REPORT.md`.
 
 ## Performance acceptance metrics
 

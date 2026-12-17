@@ -89,9 +89,15 @@ Handle handle_from_u64(std::uint64_t value) {
 // Device-memory + object descriptors (phase C). The `usage`/`format`
 // fields carry the Vulkan enums as plain numbers - the consumer spells
 // them with its own Vulkan headers; no Vulkan type crosses the boundary.
+enum class BufferMemoryProfile : std::uint8_t {
+    host_write = 0,  // persistently mapped, sequential CPU writes
+    device_local,    // GPU-only; populated through BufferArena staging
+};
+
 struct BufferDesc {
     uint64_t size = 0;   // bytes
     uint32_t usage = 0;  // VkBufferUsageFlags
+    BufferMemoryProfile memory = BufferMemoryProfile::host_write;
 };
 
 // create_buffer's answer: the handles to keep and the write window.
@@ -176,8 +182,8 @@ public:
 
     // --- device memory + object helpers (phase C; src/memory.cpp) ---
     // The ops ui's renderer draws through, sized to exactly its use:
-    // buffers are host-write and persistently mapped (the arena + upload
-    // staging profile), images are device-local 2D sample targets. Each
+    // buffers select host-write (persistently mapped) or device-local memory;
+    // images are device-local 2D sample targets. Each
     // create clears its out record, validates the descriptor, then needs
     // the device stage - every failure is the Status above, never a
     // crash. The destroys and the flush are null-tolerant no-ops, so
