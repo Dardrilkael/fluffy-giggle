@@ -536,6 +536,23 @@ limits and the resolved separate-varying device-loss investigation are in
 `benchmark-results/voxel-t45/`. Khronos validation, native visual review and
 declared-target acceptance remain open.
 
+T4.6 retains section-frustum culling and adds snapshot-derived non-occluding
+component/face connectivity on mesh workers. The owner flood preserves
+independent entry-face visits, uses one-section worker scratch plus retained
+frame queue/epochs, and conservatively reopens all frustum-visible geometry
+for pending neighbors, blocked cameras or disabled mode; exposed surfaces skip
+the flood. Geometry, map-owned metadata and stable mesh links commit together
+after successful upload, with link retirement before unload erases nodes.
+Headless and both-tier Vulkan tests cover visible/leaky/enclosed/tunnel cases,
+exact sealed pixels and pending fallback. Final standard/settled A/B captures
+show sealed 128/256 p95 wins and settled 512 wall/GPU wins, but transient
+sealed update p95 and terrain CPU tails regress; every p95/p99 delta and two
+rejected extended `VkResult -4` attempts are documented. One-draw sealed-auto
+still spends 0.874 ms tail draw submission against 10.856 ms update, so no
+indirect draws were added. See `benchmark-results/voxel-t46/`; declared-target,
+native, moving/edit, per-pass, long-soak and device-matrix acceptance remain
+open.
+
 A normal desktop launch opens the title screen with no terrain world
 generated or loaded. **Play World** pre-warms shared sampler hydrology in the
 background, selects a deterministic safe spawn from final generated content

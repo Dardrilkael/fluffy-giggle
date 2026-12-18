@@ -63,7 +63,8 @@ class Driver {
             std::printf("phase,sec,fps,update_cpu_ms,wall_frame_ms,phys_ms,mesh_cpu_ms,"
                         "upload_cpu_ms,draw_submit_ms,gpu_frame_ms,gpu_samples,"
                         "upload_bytes,mesh_vertices,mesh_indices,mesh_jobs,staging_growths,"
-                        "draws,tris,bodies,meshes,chunkvis\n");
+                        "draws,tris,bodies,meshes,chunkvis,occlusion_status,"
+                        "occlusion_visited,occlusion_culled\n");
             std::fflush(stdout);
         }
     }
@@ -133,7 +134,7 @@ class Driver {
                 : last_report_ + 1.0f;
             std::printf("%s,%.1f,%.1f,"
                         "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,"
-                        "%u,%llu,%llu,%llu,%u,%u,%u,%u,%u,%u,%u\n",
+                        "%u,%llu,%llu,%llu,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
                         phase_name(), report_seconds,
                         static_cast<float>(frames_), acc_frame_ms_ / n,
                         acc_wall_frame_ms_ / n, acc_phys_ms_ / n,
@@ -147,7 +148,9 @@ class Driver {
                         static_cast<unsigned long long>(acc_mesh_vertices_),
                         static_cast<unsigned long long>(acc_mesh_indices_),
                         acc_mesh_jobs_, acc_growths_, c.draw_calls,
-                        c.triangles, c.bodies, c.meshes, c.chunk_vis);
+                        c.triangles, c.bodies, c.meshes, c.chunk_vis,
+                        c.occlusion_status, c.occlusion_visited,
+                        c.occlusion_culled);
             std::fflush(stdout);
             reset_report_window();
             last_report_ += 1.0f;
@@ -304,6 +307,18 @@ inline int bench_dimension_from_env(const char* name, int fallback,
     return value >= minimum && value <= maximum ? value : fallback;
 }
 
+// Automatic occlusion is the production default; off is a controlled A/B
+// diagnostic. The sealed scene is benchmark-only and never affects normal Play.
+inline bool bench_occlusion_enabled_from_env() {
+    const char* raw = env_value("WS_VOXEL_OCCLUSION");
+    return raw == nullptr || std::strcmp(raw, "off") != 0;
+}
+
+inline bool bench_sealed_scene_from_env() {
+    const char* raw = env_value("WS_VOXEL_BENCH_SCENE");
+    return raw != nullptr && std::strcmp(raw, "sealed") == 0;
+}
+
 inline ShadowFlags bench_shadow_flags_from_env() {
     const char* raw = env_value("WS_VOXEL_BENCH_SHADOW_MODE");
     return raw == nullptr ? ShadowFlags{} : shadow_flags_from_name(raw);
@@ -334,12 +349,14 @@ inline void begin_run(Driver& driver, ShadowFlags& shadow_flags,
   std::printf(
       "bench:config,mode=%s,seed=%u,render_distance=%.1f,"
       "width=%.0f,height=%.0f,warmup_s=%.1f,total_s=%.1f,"
-      "shadow_mode=%s\n",
+      "shadow_mode=%s,occlusion=%s,scene=%s\n",
       cfg.fixed_scene ? "scale" : "scripted",
       0xC0FFEEu /* the game's fixed seed, printed for the protocol */,
       render_distance, frame_width, frame_height,
       cfg.fixed_scene ? cfg.warmup_seconds : 0.0f, seconds,
-      shadow_mode_name(shadow_flags));
+      shadow_mode_name(shadow_flags),
+      bench_occlusion_enabled_from_env() ? "auto" : "off",
+      bench_sealed_scene_from_env() ? "sealed" : "terrain");
   std::fflush(stdout);
 }
 

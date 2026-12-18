@@ -102,6 +102,9 @@ struct Counters {
     std::uint32_t bodies = 0;
     std::uint32_t meshes = 0;
     std::uint32_t chunk_vis = 0;
+    std::uint32_t occlusion_status = 4;  // VoxelRenderer::OcclusionStatus
+    std::uint32_t occlusion_visited = 0;
+    std::uint32_t occlusion_culled = 0;
 };
 
 inline float ms_since(std::chrono::steady_clock::time_point t0,

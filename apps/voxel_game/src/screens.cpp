@@ -34,7 +34,8 @@ void draw_world_behind_ui(const Context& context, float frame_width,
   voxel::draw_world(*context.renderer, *context.terrain_atlas, cam,
                     frame_width / frame_height, nullptr,
                     context.shadow_flags->cast,
-                    context.shadow_flags->receive);
+                    context.shadow_flags->receive,
+                    &context.session->world());
   r2d::end();
 }
 
@@ -395,7 +396,8 @@ float draw_world_frame(const Context& context, float frame_width,
   voxel::draw_world(*context.renderer, *context.terrain_atlas, cam,
                     frame_width / frame_height, counters,
                     context.shadow_flags->cast,
-                    context.shadow_flags->receive);
+                    context.shadow_flags->receive,
+                    &context.session->world());
   voxel::draw_target_outline(*context.target_outline,
                              context.session->target(),
                              context.settings->color_palette);

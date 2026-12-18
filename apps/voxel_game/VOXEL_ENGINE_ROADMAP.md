@@ -497,6 +497,40 @@ and the controlled shader-interface investigation are in
 `benchmark-results/voxel-t45/` and
 `AGENT_TASKS/reports/2026-12-17-voxel-t45-ao-light-keys/REPORT.md`.
 
+### 16 — measured section culling (T4.6)
+
+- [x] Retain per-section frustum culling and derive deterministic non-occluding
+  component/face connectivity on mesh workers from the same immutable snapshot.
+  Preserve independent entry-face paths and solid-frontier visibility.
+- [x] Bound worker scratch to one section, retain frame queue/epoch scratch, and
+  conservatively reopen all frustum-visible geometry for pending neighbors,
+  blocked cameras and disabled mode. Skip flooding for exposed surface scenes.
+- [x] Commit replacement geometry, metadata and stable mesh links together;
+  preserve old complete state on failure and retire links before unload erases
+  their nodes. Append occlusion policy/visit/cull counters to benchmark CSV.
+- [x] Test air/solid/transparent, tunnels, visible/leaky/enclosed sections,
+  alternate entries, vertical connections, fallback, epoch wrap and capacity.
+  Both Vulkan tiers prove exact sealed off/on pixels and exact pending fallback.
+- [x] Capture three standard terrain/sealed A/B runs per distance and three
+  settled 512 runs per policy. Sealed 128/256 update/wall/GPU p95 improve
+  30.67/54.90/49.62% and 66.67/62.77/60.99%; settled sealed wall/GPU p95 improve
+  9.38/58.16%, but update p95 improves only 4.17% and transient update p95
+  regresses 9.21%. Terrain update/wall p95 regressions reach 115.43/42.89%
+  standard and 15.86/14.92% settled; all p95/p99 deltas are documented.
+- [x] Reassess draw submission after stable-link culling. Settled sealed-auto
+  submits one draw with 0.874 ms tail submission against 10.856 ms update, so
+  no GPU-driven indirect draw API is justified by the captured costs.
+- [ ] Execute declared-target frame/hitch, native visual/gameplay, moving/edit,
+  per-pass, dedicated-VRAM, long-soak and device-matrix acceptance. Khronos
+  validation is unavailable; two rejected extended `VkResult -4` attempts keep
+  reference-driver reliability open and no root cause or external acceptance
+  is claimed.
+
+The six accepted summaries, all metrics/ranges, raw-capture locations and
+reproduction commands are in `benchmark-results/voxel-t46/`; the delivery and
+verification record is
+`AGENT_TASKS/reports/2026-12-18-voxel-t46-measured-culling/REPORT.md`.
+
 ## Performance acceptance metrics
 
 | Metric | Purpose |

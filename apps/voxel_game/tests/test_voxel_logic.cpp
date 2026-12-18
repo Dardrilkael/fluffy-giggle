@@ -28,6 +28,7 @@
 #include "async_mesher.hpp"
 #include "bench.hpp"
 #include "chunk_mesher.hpp"
+#include "chunk_occlusion.hpp"
 #include "frustum.hpp"
 #include "perf.hpp"
 #include "menu.hpp"
@@ -2110,6 +2111,241 @@ TEST_CASE("meshing: cut-out blocks preserve opaque neighbor faces") {
   CHECK(ice_tile == 18);
   CHECK(face_count(3) == 6u);
   CHECK(face_count(ice_tile) == 5u);
+}
+
+namespace {
+
+using OcclusionSnapshot = voxel::BasicChunkMeshSnapshot<4>;
+
+void fill_occlusion_snapshot(OcclusionSnapshot& snapshot,
+                             voxel::Block block = voxel::Block::stone) {
+  for (int y = 0; y < OcclusionSnapshot::kSizeY; ++y)
+    for (int z = 0; z < voxel::kChunkSizeZ; ++z)
+      for (int x = 0; x < voxel::kChunkSizeX; ++x)
+        snapshot.blocks[OcclusionSnapshot::index(x, y, z)] = block;
+}
+
+void carve_occlusion_cell(OcclusionSnapshot& snapshot, int x, int y, int z,
+                          voxel::Block block = voxel::Block::air) {
+  snapshot.blocks[OcclusionSnapshot::index(x, y, z)] = block;
+}
+
+}  // namespace
+
+TEST_CASE("occlusion builder: air, solid and transparent sections") {
+  using voxel::occlusion::build_section_visibility;
+  using voxel::occlusion::face_bit;
+  OcclusionSnapshot snapshot;
+  auto visibility = build_section_visibility(snapshot);
+  CHECK(visibility.open_faces == 63);
+  CHECK(voxel::occlusion::exposed_surface(visibility));
+  for (int face = 0; face < 6; ++face) {
+    CHECK(visibility.connections[static_cast<std::size_t>(face)] == 63);
+  }
+
+  fill_occlusion_snapshot(snapshot);
+  visibility = build_section_visibility(snapshot);
+  CHECK(visibility.open_faces == 0);
+  CHECK(!voxel::occlusion::exposed_surface(visibility));
+  for (const auto connections : visibility.connections) CHECK(connections == 0);
+
+  fill_occlusion_snapshot(snapshot, voxel::Block::glass);
+  visibility = build_section_visibility(snapshot);
+  CHECK(visibility.open_faces == 63);
+  carve_occlusion_cell(snapshot, 2, 2, 2, voxel::Block::stone);
+  visibility = build_section_visibility(snapshot);
+  CHECK(visibility.open_faces == 63);
+  CHECK((visibility.open_faces & face_bit(0)) != 0);
+}
+
+TEST_CASE("occlusion builder: straight, bent, disconnected and vertical tunnels") {
+  using voxel::occlusion::build_section_visibility;
+  using voxel::occlusion::face_bit;
+  OcclusionSnapshot straight;
+  fill_occlusion_snapshot(straight);
+  for (int x = 0; x < voxel::kChunkSizeX; ++x) {
+    carve_occlusion_cell(straight, x, 1, 1);
+  }
+  auto visibility = build_section_visibility(straight);
+  constexpr std::uint8_t x_faces = face_bit(2) | face_bit(3);
+  CHECK(visibility.open_faces == x_faces);
+  CHECK(visibility.connections[3] == x_faces);
+  CHECK(visibility.connections[2] == x_faces);
+  CHECK(visibility.connections[0] == 0);
+
+  OcclusionSnapshot bent;
+  fill_occlusion_snapshot(bent);
+  for (int x = 0; x <= 8; ++x) carve_occlusion_cell(bent, x, 1, 1);
+  for (int z = 1; z < voxel::kChunkSizeZ; ++z) {
+    carve_occlusion_cell(bent, 8, 1, z);
+  }
+  visibility = build_section_visibility(bent);
+  constexpr std::uint8_t bent_faces = face_bit(3) | face_bit(4);
+  CHECK(visibility.open_faces == bent_faces);
+  CHECK(visibility.connections[3] == bent_faces);
+  CHECK(visibility.connections[4] == bent_faces);
+  CHECK(visibility.connections[2] == 0);
+
+  OcclusionSnapshot disconnected;
+  fill_occlusion_snapshot(disconnected);
+  for (int x = 0; x < voxel::kChunkSizeX; ++x) {
+    if (x != 8) carve_occlusion_cell(disconnected, x, 1, 1);
+  }
+  visibility = build_section_visibility(disconnected);
+  CHECK(visibility.open_faces == x_faces);
+  CHECK(visibility.connections[3] == face_bit(3));
+  CHECK(visibility.connections[2] == face_bit(2));
+
+  OcclusionSnapshot vertical;
+  fill_occlusion_snapshot(vertical);
+  for (int y = 0; y < OcclusionSnapshot::kSizeY; ++y) {
+    carve_occlusion_cell(vertical, 1, y, 1, voxel::Block::water);
+  }
+  visibility = build_section_visibility(vertical);
+  constexpr std::uint8_t y_faces = face_bit(0) | face_bit(1);
+  CHECK(visibility.open_faces == y_faces);
+  CHECK(visibility.connections[0] == y_faces);
+  CHECK(visibility.connections[1] == y_faces);
+}
+
+TEST_CASE("occlusion flood: enclosed, leaky and solid-frontier sections") {
+  using voxel::SectionCoord;
+  using voxel::occlusion::FloodScratch;
+  using voxel::occlusion::SectionMap;
+  using voxel::occlusion::SectionVisibility;
+  using voxel::occlusion::build_section_visibility;
+  using voxel::occlusion::face_bit;
+  using voxel::occlusion::flood_visible_sections;
+  using voxel::occlusion::visited;
+
+  OcclusionSnapshot enclosed_snapshot;
+  fill_occlusion_snapshot(enclosed_snapshot);
+  carve_occlusion_cell(enclosed_snapshot, 2, 2, 2);
+  const SectionVisibility enclosed = build_section_visibility(enclosed_snapshot);
+  CHECK(enclosed.open_faces == 0);
+  SectionMap sections;
+  sections.emplace(SectionCoord{0, 0, 0}, enclosed);
+  sections.emplace(SectionCoord{1, 0, 0}, SectionVisibility{});
+  sections.emplace(SectionCoord{0, 0, 1}, SectionVisibility{});
+  FloodScratch scratch;
+  REQUIRE(flood_visible_sections(sections, {0, 0, 0}, scratch));
+  CHECK(scratch.visited == 1);
+  CHECK(visited(sections, {0, 0, 0}, scratch));
+  CHECK(!visited(sections, {1, 0, 0}, scratch));
+  CHECK(!visited(sections, {0, 0, 1}, scratch));
+
+  OcclusionSnapshot tunnel_snapshot;
+  fill_occlusion_snapshot(tunnel_snapshot);
+  for (int x = 0; x < voxel::kChunkSizeX; ++x) {
+    carve_occlusion_cell(tunnel_snapshot, x, 1, 1);
+  }
+  const SectionVisibility tunnel = build_section_visibility(tunnel_snapshot);
+  sections.clear();
+  sections.emplace(SectionCoord{-1, 0, 0}, SectionVisibility{});
+  sections.emplace(SectionCoord{0, 0, 0}, tunnel);
+  sections.emplace(SectionCoord{1, 0, 0}, SectionVisibility{});
+  sections.emplace(SectionCoord{0, 0, 1}, SectionVisibility{});
+  REQUIRE(flood_visible_sections(sections, {0, 0, 0}, scratch));
+  CHECK(scratch.visited == 3);
+  CHECK(visited(sections, {-1, 0, 0}, scratch));
+  CHECK(visited(sections, {1, 0, 0}, scratch));
+  CHECK(!visited(sections, {0, 0, 1}, scratch));
+  const std::size_t retained_capacity = scratch.queue.capacity();
+  const std::uint64_t epoch = scratch.epoch;
+  REQUIRE(flood_visible_sections(sections, {0, 0, 0}, scratch));
+  CHECK(scratch.visited == 3);
+  CHECK(scratch.epoch == epoch + 1);
+  CHECK(scratch.queue.capacity() == retained_capacity);
+
+  scratch.epoch = std::numeric_limits<std::uint64_t>::max();
+  REQUIRE(flood_visible_sections(sections, {0, 0, 0}, scratch));
+  CHECK(scratch.epoch == 1);
+  CHECK(scratch.visited == 3);
+  CHECK(scratch.queue.capacity() == retained_capacity);
+
+  sections.erase(SectionCoord{1, 0, 0});
+  CHECK(!flood_visible_sections(sections, {0, 0, 0}, scratch));
+  CHECK(!flood_visible_sections(sections, {9, 0, 9}, scratch));
+}
+
+TEST_CASE("occlusion flood: independent entries and vertical connections") {
+  using voxel::SectionCoord;
+  using voxel::occlusion::FloodScratch;
+  using voxel::occlusion::SectionMap;
+  using voxel::occlusion::SectionVisibility;
+  using voxel::occlusion::face_bit;
+  using voxel::occlusion::flood_visible_sections;
+  using voxel::occlusion::visited;
+  const auto summary = [](std::uint8_t open, int entry, std::uint8_t exits) {
+    SectionVisibility result;
+    result.open_faces = open;
+    if (entry >= 0) {
+      result.connections[static_cast<std::size_t>(entry)] = exits;
+    }
+    return result;
+  };
+
+  SectionMap sections;
+  sections.emplace(SectionCoord{0, 0, 0},
+                   summary(face_bit(2) | face_bit(4), -1, 0));
+  sections.emplace(SectionCoord{1, 0, 0},
+                   summary(face_bit(3) | face_bit(4), 3,
+                           face_bit(3) | face_bit(4)));
+  sections.emplace(SectionCoord{0, 0, 1},
+                   summary(face_bit(2) | face_bit(5), 5,
+                           face_bit(2) | face_bit(5)));
+  sections.emplace(SectionCoord{1, 0, 1}, SectionVisibility{});
+  SectionVisibility& junction = sections.at(SectionCoord{1, 0, 1});
+  junction.open_faces = face_bit(2) | face_bit(3) | face_bit(4) | face_bit(5);
+  junction.connections[5] = face_bit(2) | face_bit(5);
+  junction.connections[3] = face_bit(3) | face_bit(4);
+  sections.emplace(SectionCoord{2, 0, 1}, SectionVisibility{});
+  sections.emplace(SectionCoord{1, 0, 2}, SectionVisibility{});
+  FloodScratch scratch;
+  REQUIRE(flood_visible_sections(sections, {0, 0, 0}, scratch));
+  CHECK(scratch.visited == 6);
+  CHECK(visited(sections, {2, 0, 1}, scratch));
+  CHECK(visited(sections, {1, 0, 2}, scratch));
+
+  OcclusionSnapshot vertical_snapshot;
+  fill_occlusion_snapshot(vertical_snapshot);
+  for (int y = 0; y < OcclusionSnapshot::kSizeY; ++y) {
+    carve_occlusion_cell(vertical_snapshot, 1, y, 1);
+  }
+  sections.clear();
+  sections.emplace(SectionCoord{0, 0, 0},
+                   voxel::occlusion::build_section_visibility(vertical_snapshot));
+  sections.emplace(SectionCoord{0, 1, 0}, SectionVisibility{});
+  REQUIRE(flood_visible_sections(sections, {0, 0, 0}, scratch));
+  CHECK(scratch.visited == 2);
+  CHECK(visited(sections, {0, 1, 0}, scratch));
+}
+
+TEST_CASE("occlusion renderer: disabled, exposed and blocked-camera fallback") {
+  voxel::World world;
+  (void)world.load_chunk(0, 0);
+  ws::jobs::JobSystem jobs;
+  voxel::VoxelRenderer renderer{jobs};
+  renderer.rebuild_chunk(world, 0, 0, 0);
+  ws::ui::r2d::Camera3D camera{};
+  camera.eye[0] = 2.5f;
+  camera.eye[1] = -2.5f;
+  camera.eye[2] = -2.5f;
+
+  renderer.refresh_occlusion(nullptr, camera);
+  CHECK(renderer.occlusion_stats().status ==
+        voxel::VoxelRenderer::OcclusionStatus::disabled);
+  renderer.refresh_occlusion(&world, camera);
+  CHECK(renderer.occlusion_stats().status ==
+        voxel::VoxelRenderer::OcclusionStatus::exposed);
+  REQUIRE(world.set_block(2, 2, 2, voxel::Block::stone));
+  renderer.refresh_occlusion(&world, camera);
+  CHECK(renderer.occlusion_stats().status ==
+        voxel::VoxelRenderer::OcclusionStatus::camera_blocked);
+  renderer.set_occlusion_enabled(false);
+  renderer.refresh_occlusion(&world, camera);
+  CHECK(renderer.occlusion_stats().status ==
+        voxel::VoxelRenderer::OcclusionStatus::disabled);
 }
 
 TEST_CASE("meshing: mixed materials produce one exact mesh per render class") {

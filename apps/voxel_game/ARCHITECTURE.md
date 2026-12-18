@@ -503,6 +503,74 @@ metrics, rejected captures and reproduction commands are in
 `benchmark-results/voxel-t45/` and
 `AGENT_TASKS/reports/2026-12-17-voxel-t45-ao-light-keys/REPORT.md`.
 
+## Measured section occlusion (T4.6)
+
+Per-section frustum culling remains the first visibility pass. In addition,
+each immutable meshing snapshot is reduced on its worker to connected
+non-occluding components, the six boundary faces each component touches, and
+the faces reachable from each entry face. Transparent cells participate like
+air. The frame flood starts at the camera section and follows those
+face-to-face connections; a solid frontier is visible but cannot propagate.
+Different entry faces retain independent visit states because one section-wide
+visited bit could suppress a valid path through another component.
+
+The worker scratch is bounded to one 16×64×16 section, with each cell queued
+at most once. Frame queue capacity and per-section epochs are retained, with
+at most six face entries plus the camera entry per section. An absent or
+pending reached neighbor rejects the whole flood and restores every
+frustum-visible section. A blocked/nonfinite camera and disabled mode are also
+conservative fallbacks; every fallback explicitly clears the preceding
+frame's occlusion bits. Automatic mode skips the flood when the camera section
+has sky and all four lateral exits. That exposed-surface heuristic avoids a
+whole-resident-world traversal where captures show no culling benefit.
+
+Geometry and visibility commit together only after every replacement GPU class
+succeeds. Each `ChunkMesh` then links to its stable `std::map`-owned
+`SectionVisibility`; vector relocation copies a valid link and the draw loop
+needs no metadata lookup. Failed replacements preserve old geometry, metadata
+and links. Unload erases mesh records before their metadata nodes. The sealed
+benchmark scene keeps the compatibility world resident but seals the camera
+in a 3×3×3 room, providing a deterministic enclosed A/B workload. Benchmark
+CSV appends policy status, visited and culled-section counters.
+
+CPU tests cover air/solid/transparent sections, straight/bent/disconnected/
+vertical tunnels, visible/leaky/enclosed cases, independent entries, solid
+frontiers, all fallback policies, retained queue capacity and epoch wrap.
+Real-Vulkan tests prove byte-identical sealed off/on output and exact
+frustum-only output, draw and visible-section restoration after a reached
+neighbor becomes pending, in both descriptor tiers with no device skips.
+Khronos validation remains unavailable and no images were inspected.
+
+Three final standard runs per distance and three settled 512 runs per policy
+came from one stable-link Release executable. Terrain automatic always reports
+`exposed`; sealed automatic reports `complete`, visits one section and submits
+one draw / 460 triangles. Standard sealed 128/256 update p95 improves
+30.67%/66.67%, wall p95 54.90%/62.77% and GPU p95 49.62%/60.99% against
+occlusion-off. Transient sealed 512 retains update p95 +9.21% and update/wall
+p99 +41.51%/+40.75%, while GPU p95 improves 47.45%. Standard 512 remains a
+streaming transient, not an equal-completed-work comparison.
+
+Settled sealed automatic culls 1,340 frustum-visible sections. Its update p95
+improves only 4.17%, wall p95 improves 9.38% and GPU p95 58.16%; last-five-
+second update/wall/draw/GPU means improve 24.50%/32.36%/63.79%/78.28%. Wide
+per-run CPU ranges and the settled update p99 +3.18% remain visible in the
+evidence. Terrain is not a culling win: standard update/wall p95 regress
+115.43%/24.70% at 128, 53.35%/42.89% at 256 and 31.24%/27.60% at transient
+512. Settled terrain update/wall p95 regress 15.86%/14.92%, with update/wall
+p99 +62.48%/+60.62% and GPU p95 +0.46%. Worker-inclusive settled startup
+meshing rises 29.04%. Every p95/p99 delta and run range is recorded in
+`benchmark-results/voxel-t46/`.
+
+Settled terrain tail draw submission is 2.113 ms against 11.750 ms update;
+sealed-auto submits one draw and tail draw submission is 0.874 ms against
+10.856 ms update. Draw submission is not the remaining top cost in the
+decisive enclosed capture, so no indirect-draw API was added. Two rejected
+extended attempts ended in `VkResult -4`; accepted retries completed, and no
+root cause is inferred. Declared-target, native, moving/edit, per-pass,
+long-soak and device-matrix acceptance remain open. Full reproduction and
+rejected-capture details are in `benchmark-results/voxel-t46/README.md` and
+`AGENT_TASKS/reports/2026-12-18-voxel-t46-measured-culling/REPORT.md`.
+
 ## Staged, versioned production generation (T2.6)
 
 `ProductionTerrainGenerator` validates one typed sample and collapses it into a

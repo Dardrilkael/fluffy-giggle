@@ -60,6 +60,7 @@
 #include "production_terrain.hpp"
 #include "renderer.hpp"
 #include "screens.hpp"
+#include "sealed_benchmark_scene.hpp"
 #include "settings_menu.hpp"
 #include "world_loader.hpp"
 #include "walk_bench.hpp"
@@ -180,6 +181,8 @@ class VoxelApp final : public ws::ui::App {
 
   void on_setup() override {
     install_job_system(jobs_);
+    voxel_renderer_.set_occlusion_enabled(
+        voxel::bench::bench_occlusion_enabled_from_env());
     if (state_.current() == voxel::game::GameState::EntryMenu) {
       (void)world_browser_.reload();
     }
@@ -197,6 +200,8 @@ class VoxelApp final : public ws::ui::App {
     const auto generation_start = std::chrono::steady_clock::now();
     const float bench_seconds = voxel::bench::bench_seconds_from_env();
     const bool production_walk = voxel::bench::bench_production_walk_from_env();
+    const bool sealed_benchmark = bench_seconds > 0.0f && !production_walk &&
+        voxel::bench::bench_sealed_scene_from_env();
     const bool terrain_requested = voxel::loader::WorldLoader::
         env_terrain_requested("WS_VOXEL_TERRAIN_PNG",
                               "WS_VOXEL_TERRAIN_META",
@@ -243,6 +248,14 @@ class VoxelApp final : public ws::ui::App {
       // is not represented by rigid bodies; the general physics world
       // remains available to other gameplay entities when they appear.
       session_.spawn();
+      if (sealed_benchmark) {
+        voxel::bench::make_sealed_scene(session_.world());
+        if (!voxel::bench::spawn_sealed_player(session_.player())) {
+          ws::core::error("voxel: sealed benchmark spawn failed");
+          dead_ = true;
+          return;
+        }
+      }
       voxel::perf::FrameTimings startup_metrics{};
       voxel_renderer_.rebuild_all(session_.world(), &startup_metrics);
       // The per-chunk averages divide by the loaded count, which follows

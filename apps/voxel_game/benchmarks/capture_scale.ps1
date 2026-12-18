@@ -17,6 +17,10 @@ param(
   [ValidateRange(240, 4320)]
   [int]$Height = 1080,
   [string]$OutputDirectory = "build\release\voxel-scale",
+  [ValidateSet("auto", "off")]
+  [string]$Occlusion = "auto",
+  [ValidateSet("terrain", "sealed")]
+  [string]$Scene = "terrain",
   [ValidateRange(30, 86400)]
   [int]$TimeoutSeconds = 600
 )
@@ -31,6 +35,7 @@ $names = @(
   "WS_VOXEL_BENCH", "WS_VOXEL_BENCH_MODE", "WS_VOXEL_BENCH_VSYNC",
   "WS_VOXEL_BENCH_DISTANCE", "WS_VOXEL_BENCH_SHADOW_MODE",
   "WS_VOXEL_BENCH_WIDTH", "WS_VOXEL_BENCH_HEIGHT",
+  "WS_VOXEL_OCCLUSION", "WS_VOXEL_BENCH_SCENE",
   "WS_VOXEL_TERRAIN_PNG", "WS_VOXEL_TERRAIN_META", "WS_VOXEL_TERRAIN_VOXELS"
 )
 $oldEnvironment = @{}
@@ -45,6 +50,8 @@ try {
   $env:WS_VOXEL_BENCH_SHADOW_MODE = "off"
   $env:WS_VOXEL_BENCH_WIDTH = [string]$Width
   $env:WS_VOXEL_BENCH_HEIGHT = [string]$Height
+  $env:WS_VOXEL_OCCLUSION = $Occlusion
+  $env:WS_VOXEL_BENCH_SCENE = $Scene
   foreach ($name in @("WS_VOXEL_TERRAIN_PNG", "WS_VOXEL_TERRAIN_META",
                       "WS_VOXEL_TERRAIN_VOXELS")) {
     Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue

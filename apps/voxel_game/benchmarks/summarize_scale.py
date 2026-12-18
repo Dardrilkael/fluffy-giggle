@@ -61,6 +61,11 @@ def read_run(run_dir):
                 "tris": int(values[17]),
                 "meshes": int(values[19]),
                 "chunkvis": int(values[20]),
+                # T4.5 and earlier rows end at chunkvis: they predate
+                # occlusion and therefore have the disabled/no-cull answer.
+                "occlusion_status": int(values[21]) if len(values) > 23 else 4,
+                "occlusion_visited": int(values[22]) if len(values) > 23 else 0,
+                "occlusion_culled": int(values[23]) if len(values) > 23 else 0,
             })
         elif line.startswith("bench:config,"):
             config = fields(line, "bench:config,")
@@ -111,6 +116,8 @@ def read_run(run_dir):
         "warmup_seconds": number(config["warmup_s"]),
         "total_seconds": number(config["total_s"]),
         "shadow_mode": config["shadow_mode"],
+        "occlusion": config.get("occlusion", "off"),
+        "scene": config.get("scene", "terrain"),
         "startup_generation_ms": float(startup[0]),
         "startup_mesh_ms": float(startup[1]),
         "startup_upload_ms": float(startup[2]),
@@ -145,6 +152,9 @@ def read_run(run_dir):
         "last_triangles": rows[-1]["tris"],
         "last_mesh_records": rows[-1]["meshes"],
         "last_visible_sections": rows[-1]["chunkvis"],
+        "last_occlusion_status": rows[-1]["occlusion_status"],
+        "last_occlusion_visited": rows[-1]["occlusion_visited"],
+        "last_occlusion_culled": rows[-1]["occlusion_culled"],
         "min_draws": min(row["draws"] for row in rows),
         "max_draws": max(row["draws"] for row in rows),
         "peak_working_set_bytes": max(int(row["working_set_bytes"])
@@ -191,6 +201,8 @@ def summarize(captures):
                 if key.endswith(("_p95_ms", "_p99_ms")):
                     entry[key + "_min"] = min(values)
                     entry[key + "_max"] = max(values)
+            elif all(value == values[0] for value in values):
+                entry[key] = values[0]
         result[str(distance)] = entry
     return result
 

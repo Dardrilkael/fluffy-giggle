@@ -35,6 +35,7 @@
 #include <doctest/doctest.h>
 
 #include "renderer.hpp"
+#include "sealed_benchmark_scene.hpp"
 
 #include <array>
 #include "voxel_packing.hpp"
@@ -263,6 +264,7 @@ public:
     const std::vector<voxel::VoxelRenderer::ChunkMesh>& chunks() const {
         return voxel_renderer_.chunk_meshes();
     }
+    voxel::VoxelRenderer& voxels() { return voxel_renderer_; }
     ws::ui::r2d::Texture tile_texture(int tile) const {
         return tiles_[static_cast<std::size_t>(tile)];
     }
@@ -271,7 +273,8 @@ public:
     // The app's own frame spell, verbatim from main.cpp's on_update()
     // (minus the HUD): sky, then begin_scene + draw_world.
     void render_frame(const char* dump_name,
-                      voxel::perf::Counters* counters = nullptr) {
+                      voxel::perf::Counters* counters = nullptr,
+                      bool with_occlusion = false) {
         Renderer2D& r = *renderer_;
         r.frame_begin(static_cast<float>(kW), static_cast<float>(kH));
 
@@ -285,7 +288,8 @@ public:
         const auto cam = voxel::begin_scene(player_);
         voxel::draw_world(voxel_renderer_, atlas_, cam,
                           static_cast<float>(kW) / static_cast<float>(kH),
-                          counters);
+                          counters, true, true,
+                          with_occlusion ? world_.get() : nullptr);
         ws::ui::r2d::end();
 
         r.frame_end();
@@ -1102,6 +1106,64 @@ TEST_CASE("gpu: the app's own frame - terrain, horizon, and the turn's direction
     CHECK(shift >= -110);
 
     // No validation noise while all of that happened.
+    CHECK(rig.validation_messages() == 0);
+}
+
+TEST_CASE("gpu: sealed-room occlusion is exact and pending neighbors reopen the world") {
+    Rig rig;
+    if (!rig.up) {
+        MESSAGE("no Vulkan device / surface - skipped");
+        return;
+    }
+
+    voxel::bench::make_sealed_scene(rig.world());
+    rig.rebuild_chunk(voxel::bench::kSealedSection.x,
+                      voxel::bench::kSealedSection.y,
+                      voxel::bench::kSealedSection.z);
+    REQUIRE(voxel::bench::spawn_sealed_player(rig.player()));
+
+    voxel::perf::Counters off;
+    rig.render_frame("voxel_occlusion_sealed_off", &off, false);
+    const std::vector<unsigned char> frustum_only = rig.pixels_copy();
+    CHECK(off.occlusion_status ==
+          static_cast<std::uint32_t>(voxel::VoxelRenderer::OcclusionStatus::disabled));
+
+    voxel::perf::Counters on;
+    rig.render_frame("voxel_occlusion_sealed_on", &on, true);
+    CHECK(on.occlusion_status ==
+          static_cast<std::uint32_t>(voxel::VoxelRenderer::OcclusionStatus::complete));
+    CHECK(on.occlusion_visited == 1);
+    CHECK(on.chunk_vis == 1);
+    CHECK(on.draw_calls < off.draw_calls);
+    CHECK(on.occlusion_culled > 0);
+    // Culling may remove work, never change the enclosed room's RGBA result.
+    CHECK(rig.pixels_copy() == frustum_only);
+
+    // Open the room toward +X, then remove that reachable neighbor's complete
+    // geometry and metadata. This deliberately follows a COMPLETE frame: the
+    // pending fallback must clear the old occluded bits, not merely avoid
+    // setting new ones. Both policies now own the same reduced GPU mesh set.
+    for (int x = voxel::bench::kSealedX + 2;
+         x < (voxel::bench::kSealedSection.x + 1) * voxel::kChunkSizeX; ++x) {
+        REQUIRE(rig.world().set_block(x, voxel::bench::kSealedY,
+                                      voxel::bench::kSealedZ,
+                                      voxel::Block::air));
+    }
+    rig.rebuild_chunk(voxel::bench::kSealedSection.x,
+                      voxel::bench::kSealedSection.y,
+                      voxel::bench::kSealedSection.z);
+    rig.voxels().unload_chunk(voxel::bench::kSealedSection.x + 1,
+                              voxel::bench::kSealedSection.z);
+    rig.render_frame("voxel_occlusion_pending_off", &off, false);
+    const std::vector<unsigned char> pending_frustum = rig.pixels_copy();
+    rig.render_frame("voxel_occlusion_pending_on", &on, true);
+    CHECK(on.occlusion_status ==
+          static_cast<std::uint32_t>(voxel::VoxelRenderer::OcclusionStatus::pending_neighbor));
+    CHECK(on.occlusion_visited == 0);
+    CHECK(on.occlusion_culled == 0);
+    CHECK(on.chunk_vis == off.chunk_vis);
+    CHECK(on.draw_calls == off.draw_calls);
+    CHECK(rig.pixels_copy() == pending_frustum);
     CHECK(rig.validation_messages() == 0);
 }
 

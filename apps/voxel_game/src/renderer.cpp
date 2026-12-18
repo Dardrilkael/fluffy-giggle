@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <chrono>
+#include <cmath>
 #include <initializer_list>
 #include <iterator>
 #include <limits>
@@ -351,6 +352,7 @@ std::size_t VoxelRenderer::request_dirty(World& world, std::size_t max_jobs) {
 
 bool VoxelRenderer::upload_result(
     int cx, int cy, int cz, const std::vector<CpuMeshData>& classes,
+    const occlusion::SectionVisibility& section_visibility,
     perf::FrameTimings* timings) {
   const auto upload_start = std::chrono::steady_clock::now();
   std::uint64_t upload_bytes = 0;
@@ -443,6 +445,15 @@ bool VoxelRenderer::upload_result(
       ++it;
     }
   }
+  // Geometry and visibility describe the same immutable snapshot. Replace the
+  // metadata only after every new GPU class exists, then link the staged run
+  // directly to its stable map node. Failed replacements never touch either
+  // the old meshes or the old metadata.
+  const auto metadata = section_visibility_.insert_or_assign(
+      SectionCoord{cx, cy, cz}, section_visibility);
+  for (ChunkMesh& chunk : replacement_scratch_) {
+    chunk.section_visibility = &metadata.first->second;
+  }
   chunk_meshes_.insert(
       chunk_meshes_.end(),
       std::make_move_iterator(replacement_scratch_.begin()),
@@ -482,8 +493,10 @@ void VoxelRenderer::process_completed(World& world,
       float mesh_ms = 0.0f;
       std::uint32_t vertices = 0;
       std::uint32_t indices = 0;
+      occlusion::SectionVisibility section_visibility;
       if (!async_mesher_.take_completed(cx, cy, cz, cpu_mesh_scratch_,
-                                        mesh_ms, vertices, indices)) {
+                                        mesh_ms, vertices, indices,
+                                        &section_visibility)) {
         continue;
       }
       if (timings != nullptr) {
@@ -498,7 +511,8 @@ void VoxelRenderer::process_completed(World& world,
         finish_meshing(*chunk);
         continue;
       }
-      if (!upload_result(cx, cy, cz, cpu_mesh_scratch_, timings)) {
+      if (!upload_result(cx, cy, cz, cpu_mesh_scratch_, section_visibility,
+                         timings)) {
         chunk->mesh_dirty_sections |= bit;
       }
       finish_meshing(*chunk);
@@ -518,7 +532,10 @@ void VoxelRenderer::rebuild_chunk(World& world, int cx, int cy, int cz,
   chunk->meshing_sections |= bit;
   chunk->mesh_dirty_sections &= ~bit;
   const auto mesh_start = std::chrono::steady_clock::now();
-  world.build_chunk_meshes(cx, cy, cz, cpu_mesh_scratch_);
+  const ChunkMeshSnapshot snapshot = world.snapshot_chunk(cx, cy, cz, 0);
+  mesh_chunk_snapshot(snapshot, cpu_mesh_scratch_);
+  const occlusion::SectionVisibility section_visibility =
+      occlusion::build_section_visibility(snapshot);
   if (timings != nullptr) {
     timings->cpu_mesh_ms += perf::ms_since(mesh_start);
     for (const CpuMeshData& geometry : cpu_mesh_scratch_) {
@@ -528,7 +545,8 @@ void VoxelRenderer::rebuild_chunk(World& world, int cx, int cy, int cz,
     ++timings->mesh_jobs;
   }
   chunk->meshing_sections &= ~bit;
-  if (!upload_result(cx, cy, cz, cpu_mesh_scratch_, timings)) {
+  if (!upload_result(cx, cy, cz, cpu_mesh_scratch_, section_visibility,
+                     timings)) {
     chunk->mesh_dirty_sections |= bit;
   }
   finish_meshing(*chunk);
@@ -557,6 +575,10 @@ void VoxelRenderer::unload_chunk(int cx, int cz) {
       ++it;
     }
   }
+  // Retire every mesh link before destroying the map nodes it addresses.
+  for (int cy = 0; cy < kVerticalSections; ++cy) {
+    section_visibility_.erase(SectionCoord{cx, cy, cz});
+  }
 }
 
 void VoxelRenderer::destroy_all() {
@@ -565,6 +587,10 @@ void VoxelRenderer::destroy_all() {
     if (chunk.mesh.id != 0u) (void)ws::ui::r3d::destroy_voxel_mesh(chunk.mesh);
   chunk_meshes_.clear();
   replacement_scratch_.clear();
+  section_visibility_.clear();
+  occlusion_scratch_.queue.clear();
+  occlusion_scratch_.epoch = 0;
+  occlusion_scratch_.visited = 0;
   // Retain CPU geometry and upload staging capacities for later rebuilds.
 }
 
@@ -602,6 +628,69 @@ void VoxelRenderer::refresh_frustum(const culling::Frustum& frustum) const {
       visibility_[i].in_frustum = visibility_[run_start].in_frustum;
     }
     visibility_[i].run = run_start;
+  }
+}
+
+void VoxelRenderer::refresh_occlusion(
+    const World* world, const ws::ui::r2d::Camera3D& camera) const {
+  occlusion_stats_ = {};
+  // A preceding complete flood may have hidden sections. Every fallback must
+  // explicitly reopen them before returning; "no new occlusion answer" is not
+  // permission to retain the previous frame's culling decision.
+  for (FrameVisibility& visibility : visibility_) visibility.occluded = false;
+  if (world == nullptr || !occlusion_enabled_) return;
+
+  const float game[3] = {camera.eye[0], -camera.eye[1], -camera.eye[2]};
+  if (!std::isfinite(game[0]) || !std::isfinite(game[1]) ||
+      !std::isfinite(game[2])) {
+    occlusion_stats_.status = OcclusionStatus::camera_blocked;
+    return;
+  }
+  const SectionCell cell = section_of(
+      static_cast<int>(std::floor(game[0])),
+      static_cast<int>(std::floor(game[1])),
+      static_cast<int>(std::floor(game[2])), kChunkLayout);
+  const auto initial = section_visibility_.find(cell.section);
+  if (initial == section_visibility_.end() ||
+      !world->has_chunk(cell.section.x, cell.section.z)) {
+    occlusion_stats_.status = OcclusionStatus::pending_neighbor;
+    return;
+  }
+  if (cell.section.y < 0 || cell.section.y >= kVerticalSections ||
+      block_def(world->block_at(static_cast<int>(std::floor(game[0])),
+                                static_cast<int>(std::floor(game[1])),
+                                static_cast<int>(std::floor(game[2]))))
+          .occludes) {
+    occlusion_stats_.status = OcclusionStatus::camera_blocked;
+    return;
+  }
+  if (occlusion::exposed_surface(initial->second)) {
+    occlusion_stats_.status = OcclusionStatus::exposed;
+    return;
+  }
+  if (!occlusion::flood_visible_sections(section_visibility_, cell.section,
+                                         occlusion_scratch_)) {
+    occlusion_stats_.status = OcclusionStatus::pending_neighbor;
+    return;
+  }
+
+  occlusion_stats_.status = OcclusionStatus::complete;
+  occlusion_stats_.visited =
+      static_cast<std::uint32_t>(occlusion_scratch_.visited);
+  // A section's classes are contiguous. Their stable metadata link was
+  // committed with the geometry, so applying the flood needs no map lookup.
+  for (std::size_t run = 0; run < chunk_meshes_.size();) {
+    const ChunkMesh& chunk = chunk_meshes_[run];
+    const bool reached = chunk.section_visibility != nullptr &&
+        chunk.section_visibility->epoch == occlusion_scratch_.epoch;
+    std::size_t end = run + 1;
+    while (end < chunk_meshes_.size() && visibility_[end].run == run) ++end;
+    const bool occluded = visibility_[run].in_frustum && !reached;
+    for (std::size_t index = run; index < end; ++index) {
+      visibility_[index].occluded = occluded;
+    }
+    if (occluded) ++occlusion_stats_.culled_sections;
+    run = end;
   }
 }
 
@@ -646,12 +735,15 @@ void draw_world(const VoxelRenderer& renderer,
                 ws::ui::r2d::Texture terrain_atlas,
                 const ws::ui::r2d::Camera3D& camera, float aspect,
                 perf::Counters* counters, bool cast_shadows,
-                bool receive_shadows) {
+                bool receive_shadows, const World* world) {
   const culling::Frustum fr = culling::extract_frustum(
       camera.eye, camera.target, camera.up, camera.fov_y, aspect,
       camera.near_z, camera.far_z);
-  // One section AABB covers its at-most-three class meshes.
+  // One section AABB covers its at-most-three class meshes. Occlusion runs
+  // afterward and may only remove sections; all fallback paths preserve this
+  // frustum answer, including transparent classes and shadow submissions.
   renderer.refresh_frustum(fr);
+  renderer.refresh_occlusion(world, camera);
 
   if (counters != nullptr) {
     counters->draw_calls = 0;
@@ -659,6 +751,11 @@ void draw_world(const VoxelRenderer& renderer,
     counters->chunk_vis = 0;
     counters->meshes = static_cast<std::uint32_t>(
         renderer.chunk_meshes().size());
+    const VoxelRenderer::OcclusionStats occlusion = renderer.occlusion_stats();
+    counters->occlusion_status =
+        static_cast<std::uint32_t>(occlusion.status);
+    counters->occlusion_visited = occlusion.visited;
+    counters->occlusion_culled = occlusion.culled_sections;
   }
 
   const std::vector<VoxelRenderer::FrameVisibility>& visibility =
@@ -702,7 +799,7 @@ void draw_world(const VoxelRenderer& renderer,
     const VoxelRenderer::ChunkMesh& chunk = meshes[index];
     if (chunk.index_count != 0 &&
         chunk.render_class == RenderClass::opaque &&
-        visibility[index].in_frustum) {
+        visibility[index].in_frustum && !visibility[index].occluded) {
       draw_chunk(index);
     }
   }
@@ -715,7 +812,7 @@ void draw_world(const VoxelRenderer& renderer,
     for (std::size_t index = 0; index < meshes.size(); ++index) {
       const VoxelRenderer::ChunkMesh& chunk = meshes[index];
       if (chunk.index_count != 0 && chunk.render_class == render_class &&
-          visibility[index].in_frustum) {
+          visibility[index].in_frustum && !visibility[index].occluded) {
         ordered.push_back(VoxelRenderer::AlphaEntry{&chunk, index});
       }
     }

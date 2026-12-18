@@ -14,6 +14,7 @@
 
 #include <ws/jobs/job_system.hpp>
 
+#include "chunk_occlusion.hpp"
 #include "world.hpp"
 
 namespace voxel {
@@ -106,6 +107,8 @@ class AsyncChunkMesher {
           result.revision = input.snapshot.revision;
           const auto mesh_start = std::chrono::steady_clock::now();
           mesh_chunk_snapshot(input.snapshot, result.classes);
+          result.visibility =
+              occlusion::build_section_visibility(input.snapshot);
           result.mesh_ms = std::chrono::duration<float, std::milli>(
               std::chrono::steady_clock::now() - mesh_start).count();
           for (const CpuMeshData& geometry : result.classes) {
@@ -163,7 +166,8 @@ class AsyncChunkMesher {
 
   bool take_completed(int cx, int cy, int cz, std::vector<CpuMeshData>& out,
                       float& mesh_ms, std::uint32_t& vertex_count,
-                      std::uint32_t& index_count) {
+                      std::uint32_t& index_count,
+                      occlusion::SectionVisibility* visibility = nullptr) {
     auto found = entries_.find(SectionCoord{cx, cy, cz});
     if (found == entries_.end() ||
         poll_completed(cx, cy, cz) != CompletionPoll::ready) return false;
@@ -174,6 +178,7 @@ class AsyncChunkMesher {
     mesh_ms = result.mesh_ms;
     vertex_count = result.vertex_count;
     index_count = result.index_count;
+    if (visibility != nullptr) *visibility = result.visibility;
     // Retain the consumer's previous vectors for this section's next job.
     entry.scratch.swap(result.classes);
     return true;
@@ -181,8 +186,10 @@ class AsyncChunkMesher {
 
   bool take_completed(int cx, int cz, std::vector<CpuMeshData>& out,
                       float& mesh_ms, std::uint32_t& vertex_count,
-                      std::uint32_t& index_count) {
-    return take_completed(cx, 0, cz, out, mesh_ms, vertex_count, index_count);
+                      std::uint32_t& index_count,
+                      occlusion::SectionVisibility* visibility = nullptr) {
+    return take_completed(cx, 0, cz, out, mesh_ms, vertex_count, index_count,
+                          visibility);
   }
 
   // True while this address still owns a live or untaken terminal handle.
@@ -244,6 +251,7 @@ class AsyncChunkMesher {
     float mesh_ms = 0.0f;
     std::uint32_t vertex_count = 0;
     std::uint32_t index_count = 0;
+    occlusion::SectionVisibility visibility{};
     std::vector<CpuMeshData> classes;
   };
   struct Job {

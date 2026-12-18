@@ -507,6 +507,23 @@ production-plan task that changes ownership or behavior edits this list
   in `benchmark-results/voxel-t45/`; this is not a uniform performance win.
   Khronos validation, native visual review, declared-target performance and
   other external acceptance remain open.
+- T4.6 retains per-section frustum culling and adds worker-derived connected
+  face visibility for enclosed scenes. The frame flood preserves independent
+  entry-face paths, uses retained/bounded scratch, and conservatively restores
+  all frustum-visible geometry for pending neighbors or blocked cameras.
+  Exposed surface scenes skip flooding. Geometry and snapshot-derived metadata
+  commit together; stable mesh links avoid frame-loop map lookups. Sealed-room
+  off/on output and pending fallback are pixel-exact in both Vulkan descriptor
+  tiers. Automatic mode is a measured policy, not a uniform win: standard
+  sealed 128/256 update/wall/GPU p95 improve 30.67/54.90/49.62% and
+  66.67/62.77/60.99%, while transient sealed 512 update p95 regresses 9.21%.
+  Settled sealed wall/GPU p95 improve 9.38/58.16%, but update p95 improves only
+  4.17% with wide run variation. Terrain update/wall p95 regress 15.86/14.92%
+  settled, with larger small-scene and p99 regressions. Settled sealed-auto
+  tail draw submission is 0.874 ms against 10.856 ms update, so indirect draws
+  were not added. Every delta, startup cost and rejected extended device-loss
+  capture is in `benchmark-results/voxel-t46/`. Declared-target, native,
+  moving/edit, per-pass and long-soak acceptance remain open.
 
 **Input, UI, platforms**
 - Mouse look is free-cursor (window-edge clamped): the shell has no

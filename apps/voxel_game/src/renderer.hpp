@@ -27,6 +27,7 @@
 #include <ws/gameplay/tool_capabilities.hpp>
 
 #include "async_mesher.hpp"
+#include "chunk_occlusion.hpp"
 #include "crack_atlas.hpp"
 #include "frustum.hpp"
 #include "localized_font.hpp"
@@ -101,6 +102,10 @@ class VoxelRenderer {
     RenderClass render_class = RenderClass::opaque;
     ws::ui::r3d::VoxelMesh mesh{};
     std::uint32_t index_count = 0;
+    // std::map nodes are stable until their section unloads. This link is set
+    // only when geometry and its snapshot-derived visibility commit together;
+    // vector relocation therefore copies a valid link, never a mesh address.
+    const occlusion::SectionVisibility* section_visibility = nullptr;
   };
 
   explicit VoxelRenderer(ws::jobs::JobSystem& jobs);
@@ -128,6 +133,8 @@ class VoxelRenderer {
   void process_completed(World& world,
                          perf::FrameTimings* timings = nullptr);
   void set_upload_budget(MeshUploadBudget budget) { upload_budget_ = budget; }
+  void set_occlusion_enabled(bool enabled) { occlusion_enabled_ = enabled; }
+  [[nodiscard]] bool occlusion_enabled() const { return occlusion_enabled_; }
   [[nodiscard]] const MeshUploadBudget& upload_budget() const {
     return upload_budget_;
   }
@@ -171,10 +178,30 @@ class VoxelRenderer {
   // a const renderer and these are the frame's answers, not state.
   struct FrameVisibility {
     bool in_frustum = false;
+    bool occluded = false;
     std::size_t run = 0;
   };
   // Rebuilds the visibility scratch from this frame's frustum.
   void refresh_frustum(const culling::Frustum& frustum) const;
+  enum class OcclusionStatus : std::uint32_t {
+    complete = 0,
+    exposed = 1,
+    camera_blocked = 2,
+    pending_neighbor = 3,
+    disabled = 4,
+  };
+  struct OcclusionStats {
+    OcclusionStatus status = OcclusionStatus::disabled;
+    std::uint32_t visited = 0;
+    std::uint32_t culled_sections = 0;
+  };
+  // Automatic mode skips exposed surface sections. A complete enclosed flood
+  // culls unreachable sections; every other answer retains frustum visibility.
+  void refresh_occlusion(const World* world,
+                         const ws::ui::r2d::Camera3D& camera) const;
+  [[nodiscard]] OcclusionStats occlusion_stats() const noexcept {
+    return occlusion_stats_;
+  }
   [[nodiscard]] const std::vector<FrameVisibility>& frame_visibility()
       const noexcept {
     return visibility_;
@@ -193,6 +220,7 @@ class VoxelRenderer {
  private:
   bool upload_result(int cx, int cy, int cz,
                      const std::vector<CpuMeshData>& classes,
+                     const occlusion::SectionVisibility& section_visibility,
                      perf::FrameTimings* timings = nullptr);
 
   std::vector<ChunkMesh> chunk_meshes_;
@@ -212,6 +240,10 @@ class VoxelRenderer {
   mutable std::vector<FrameVisibility> visibility_;
   mutable std::vector<bool> counted_;
   mutable std::vector<AlphaEntry> alpha_scratch_;
+  mutable occlusion::SectionMap section_visibility_;
+  mutable occlusion::FloodScratch occlusion_scratch_;
+  mutable OcclusionStats occlusion_stats_{};
+  bool occlusion_enabled_ = true;
   ws::ui::r3d::Mesh crack_overlay_mesh_{};
   std::array<ws::ui::r2d::Texture, crack_atlas::kStageCount>
       crack_overlay_textures_{};
@@ -226,6 +258,7 @@ void draw_world(const VoxelRenderer& renderer,
                 ws::ui::r2d::Texture terrain_atlas,
                 const ws::ui::r2d::Camera3D& camera, float aspect,
                 perf::Counters* counters = nullptr,
-                bool cast_shadows = true, bool receive_shadows = true);
+                bool cast_shadows = true, bool receive_shadows = true,
+                const World* world = nullptr);
 
 }  // namespace voxel
